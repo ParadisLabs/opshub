@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "node scripts/deploy-worker.mjs",
     "test": "node --test test/*.test.mjs",
     "test:jobs": "node test/jobs.test.mjs",
     "test:dashboard": "node test/dashboard.test.mjs",
@@ -15,6 +15,8 @@
     "preflight": "node scripts/preflight.mjs",
     "deploy:worker": "node scripts/deploy-worker.mjs",
     "deploy:worker:dry": "node scripts/deploy-worker.mjs --dry-run",
+    "deploy:secrets": "node scripts/sync-worker-secrets.mjs",
+    "deploy:secrets:dry": "node scripts/sync-worker-secrets.mjs --dry-run",
     "provision:r2": "node scripts/provision-r2.mjs"
   },
   "dependencies": {

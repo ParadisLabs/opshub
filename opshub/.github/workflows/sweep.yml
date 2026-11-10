@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 3
     steps:
       - name: fire due reminders
+        env:
+          HUB_URL: ${{ secrets.HUB_URL }}
         run: |
           set -euo pipefail
           code=$(curl -s -o /tmp/out -w "%{http_code}" -X POST "$HUB_URL/sweep")

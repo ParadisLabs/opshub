@@ -115,8 +115,9 @@ else pass("secret scan", `${scanned} tracked files clean`);
 
 // ---- environment (names only) --------------------------------------------
 const REQUIRED = [
-  "HUB_WEBHOOK_SECRET", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "HUB_GITHUB_TOKEN",
-  "GROQ_API_KEY", "GEMINI_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
+  "HUB_WEBHOOK_SECRET", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "OPSHUB_GITHUB_TOKEN",
+  "HUB_URL", "R2_BUCKET_NAME", "GROQ_API_KEY", "GEMINI_API_KEY",
+  "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
 ];
 const missing = REQUIRED.filter((k) => !String(process.env[k] || "").trim());
 if (missing.length) warn("environment", `not set here: ${missing.join(", ")}`);

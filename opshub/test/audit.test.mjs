@@ -22,7 +22,7 @@ function fakeFetch({ failRepo = null } = {}) {
     if (String(url).includes("/hub.example/dashboard/data")) {
       return { ok: true, status: 200, json: async () => ({ jobs: [] }) };
     }
-    const repo = REPOS.find((r) => String(url).includes(`/repos/landryparadis012-git/${r}`));
+    const repo = REPOS.find((r) => String(url).includes(`/repos/ParadisLabs/${r}`));
     if (!repo) throw new Error("unexpected url " + url);
     if (repo === failRepo) throw new Error("simulated API outage");
     if (String(url).endsWith(`/${repo}`)) {

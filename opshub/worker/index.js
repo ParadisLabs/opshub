@@ -180,12 +180,12 @@ function errorName(e) {
   return e && e.name ? e.name : "network error";
 }
 
-async function dispatchGitHubDetailed(token, repo, eventType, payload) {
+async function dispatchGitHubDetailed(token, repo, eventType, payload, owner = "ParadisLabs") {
   let last = "";
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const resp = await fetch(
-        "https://api.github.com/repos/landryparadis012-git/" + repo + "/dispatches",
+        "https://api.github.com/repos/" + owner + "/" + repo + "/dispatches",
         {
           method: "POST",
           headers: {
@@ -210,8 +210,8 @@ async function dispatchGitHubDetailed(token, repo, eventType, payload) {
   return { ok: false, error: last || "dispatch failed", attempts: 3 };
 }
 
-async function dispatchGitHub(token, repo, eventType, payload) {
-  return (await dispatchGitHubDetailed(token, repo, eventType, payload)).ok;
+async function dispatchGitHub(token, repo, eventType, payload, owner = "ParadisLabs") {
+  return (await dispatchGitHubDetailed(token, repo, eventType, payload, owner)).ok;
 }
 
 async function callGroq(groqKey, messages) {
@@ -730,9 +730,9 @@ async function newsAlerts(ctx) {
       }
 
       if (!(await kvGet(db, guardKey))) {
-        const token = ctx.env.HUB_GITHUB_TOKEN;
+        const token = ctx.env.OPSHUB_GITHUB_TOKEN;
         if (!token) {
-          console.error("Pre-news ICC guard dispatch skipped: HUB_GITHUB_TOKEN unavailable");
+          console.error("Pre-news ICC guard dispatch skipped: OPSHUB_GITHUB_TOKEN unavailable");
         } else {
           const ok = await dispatchGitHub(token, "icc-engine", "icc.news_guard", {
             reason: "pre-news guard",
@@ -870,9 +870,9 @@ async function newsPost(ctx) {
       // successful message must never suppress retries of a failed GitHub
       // dispatch. The sweep retries this for the rest of the 45m event window.
       if (!(await kvGet(db, dispatchKey))) {
-        const token = ctx.env.HUB_GITHUB_TOKEN;
+        const token = ctx.env.OPSHUB_GITHUB_TOKEN;
         if (!token) {
-          console.error("Post-news ICC dispatch skipped: HUB_GITHUB_TOKEN unavailable");
+          console.error("Post-news ICC dispatch skipped: OPSHUB_GITHUB_TOKEN unavailable");
         } else {
           const ok = await dispatchGitHub(token, "icc-engine", "icc.news.shadow", {
             reason: "post-news read-only shadow scan",
@@ -1181,8 +1181,8 @@ async function areaText(q) {
 // ---------------- report data (REAL, cached) ----------------
 async function repoStatuses(ctx) {
   const db = ctx.env.DB;
-  const token = ctx.env.HUB_GITHUB_TOKEN;
-  const owner = ctx.env.GITHUB_OWNER || "landryparadis012-git";
+  const token = ctx.env.OPSHUB_GITHUB_TOKEN;
+  const owner = ctx.env.GITHUB_OWNER || "ParadisLabs";
   if (!token) return null;
   try {
     const hit = await kvGet(db, "repostatus");
@@ -1361,8 +1361,8 @@ function extractEvidence(rawText) {
 async function failureWatch(ctx, opts) {
   opts = opts || {};
   const db = ctx.env.DB;
-  const token = ctx.env.HUB_GITHUB_TOKEN;
-  const owner = ctx.env.GITHUB_OWNER || "landryparadis012-git";
+  const token = ctx.env.OPSHUB_GITHUB_TOKEN;
+  const owner = ctx.env.GITHUB_OWNER || "ParadisLabs";
   const dryRun = opts.dryRun === true || opts.dry_run === "1" || opts.dry_run === "true";
   const sinceHours = Number(opts.sinceHours || 26);
   if (!db) return { found: 0, reports: [], skipped: "no_db" };
@@ -1964,8 +1964,8 @@ async function handleCommand(text, chatId, ctx, settings) {
     if (!requested.length) {
       return "Usage: /run trendscope | /run truecrime | /run history | /run icc | /run flip | /run benji | /run all";
     }
-    const token = ctx.env.HUB_GITHUB_TOKEN;
-    if (!token) return "Cannot dispatch: HUB_GITHUB_TOKEN is not configured on the hub.";
+    const token = ctx.env.OPSHUB_GITHUB_TOKEN;
+    if (!token) return "Cannot dispatch: OPSHUB_GITHUB_TOKEN is not configured on the hub.";
     const lines = [];
     for (const target of requested) {
       const spec = DISPATCH_TARGETS[target];
@@ -2471,11 +2471,12 @@ app.post("/sweep", async (ctx) => {
     // and nothing is queued/running, re-dispatch it ourselves.
     let icc = "skipped";
     try {
-      const token = ctx.env.HUB_GITHUB_TOKEN;
+      const token = ctx.env.OPSHUB_GITHUB_TOKEN;
 
       if (token) {
 
-        const j = await ghGet("/repos/landryparadis012-git/icc-engine/actions/runs?per_page=3", token);
+        const owner = ctx.env.GITHUB_OWNER || "ParadisLabs";
+        const j = await ghGet(`/repos/${owner}/icc-engine/actions/runs?per_page=3`, token);
         const runs = j.workflow_runs || [];
         const active = runs.some((r) => r.status === "queued" || r.status === "in_progress");
         const last = runs[0] ? Date.parse(runs[0].created_at) : 0;
@@ -2508,7 +2509,7 @@ app.post("/ingest", async (ctx) => {
     const raw = await ctx.req.text();
     let body;
     try { body = JSON.parse(raw); } catch (_) { return ctx.json({ error: "bad json" }, 400); }
-    const token = ctx.env.HUB_GITHUB_TOKEN;
+    const token = ctx.env.OPSHUB_GITHUB_TOKEN;
 
     const secret = ctx.env.HUB_WEBHOOK_SECRET;
     if (!secret) {
@@ -2603,7 +2604,7 @@ app.post("/emit", async (ctx) => {
       return ctx.json({ status: "accepted", stored: false }, 200);
     }
 
-    const token = ctx.env.HUB_GITHUB_TOKEN;
+    const token = ctx.env.OPSHUB_GITHUB_TOKEN;
     if (token && body.repo) {
       await dispatchGitHub(token, body.repo, "legacy.produce", body.client_payload);
     }
@@ -2838,8 +2839,8 @@ app.post("/debug-dispatch", async (ctx) => {
   try {
     const body = await ctx.req.json();
     const repo = body.repo || "faceless-studio";
-    const token = ctx.env.HUB_GITHUB_TOKEN;
-    if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN not set" }, 500);
+    const token = ctx.env.OPSHUB_GITHUB_TOKEN;
+    if (!token) return ctx.json({ error: "OPSHUB_GITHUB_TOKEN not set" }, 500);
     const success = await dispatchGitHub(token, repo, "opshub.produce", body.client_payload);
     return ctx.json({ success });
   } catch (e) {

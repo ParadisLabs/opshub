@@ -20,7 +20,7 @@ export const STUDIOS = [
   {
     key: "turkce",
     brand: "true_crime",
-    repo: "landryparadis012-git/faceless-turkce-studio",
+    repo: "ParadisLabs/faceless-turkce-studio",
     label: "True Crime (Turkish)",
     language: "tr",
     maxEpisodes: 8,
@@ -28,7 +28,7 @@ export const STUDIOS = [
   {
     key: "english",
     brand: "trendscope",
-    repo: "landryparadis012-git/faceless-studio",
+    repo: "ParadisLabs/faceless-studio",
     label: "TrendScope (English)",
     language: "en",
     maxEpisodes: 8,
@@ -36,7 +36,7 @@ export const STUDIOS = [
   {
     key: "history",
     brand: "deep_history",
-    repo: "landryparadis012-git/deep-history-studio",
+    repo: "ParadisLabs/deep-history-studio",
     label: "Deep History English",
     language: "en",
     maxEpisodes: 0,
@@ -247,7 +247,7 @@ export const dispatch = internalAction({
     const studio = studioByKey(a.studioKey);
     if (!studio) return { ok: false, error: `Unknown studio "${a.studioKey}"` };
     const kind = a.kind ?? "run";
-    const token = process.env.OPSHUB_GITHUB_TOKEN || process.env.GITHUB_DISPATCH_TOKEN;
+    const token = process.env.OPSHUB_GITHUB_TOKEN;
 
     if (!token) {
       await ctx.runMutation(internal.dispatch.record, {

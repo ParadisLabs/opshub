@@ -35,7 +35,7 @@ const { classifyFailure, extractEvidence, parseNum, verifySignature } =
   await import("../worker/index.js");
 
 const SECRET = "test-hub-secret";
-const OWNER = "landryparadis012-git";
+const OWNER = "ParadisLabs";
 
 // ---- D1 adapter over node:sqlite -----------------------------------------
 function d1(sqlite) {

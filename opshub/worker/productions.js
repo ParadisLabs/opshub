@@ -291,8 +291,8 @@ export function registerProductionRoutes(app, deps) {
     if (!jobId) return ctx.json({ error: "job_id required" }, 400);
     if (body.format && !["short", "documentary"].includes(body.format))
       return ctx.json({ error: "unknown format" }, 400);
-    const token = ctx.env.HUB_GITHUB_TOKEN;
-    if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN not configured" }, 400);
+    const token = ctx.env.OPSHUB_GITHUB_TOKEN;
+    if (!token) return ctx.json({ error: "OPSHUB_GITHUB_TOKEN not configured" }, 400);
     try {
       await ensureTables(ctx.env.DB);
       const created = await createProduction(ctx.env.DB, {

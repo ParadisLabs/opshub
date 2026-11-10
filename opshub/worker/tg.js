@@ -64,7 +64,7 @@ bot.post("/trigger/:repo", async (ctx) => {
   const response = await fetch(`https://api.github.com/repos/${ctx.env.GITHUB_OWNER}/${repo}/dispatches`, {
     method: "POST",
     headers: {
-      "Authorization": `token ${ctx.env.HUB_GITHUB_TOKEN}`,
+      "Authorization": `token ${ctx.env.OPSHUB_GITHUB_TOKEN}`,
       "Accept": "application/vnd.github+json",
     },
     body: JSON.stringify({

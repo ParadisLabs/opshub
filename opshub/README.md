@@ -19,18 +19,21 @@ The primary human interface is **Telegram**. The web API (`/ingest`, `/emit`, et
 
 ```bash
 cd opshub
-wrangler deploy
+npm run deploy:worker:dry   # build/validate only
+# Only after explicit authorization:
+npm run deploy:worker
 ```
 
-### 2. Set secrets in all 5 repos
+### 2. Organization secrets
 
-Add these **GitHub Actions secrets** to each repo (icc-engine, faceless-studio, faceless-turkce-studio, deep-history-studio, business-flip-):
+The 13 organization secrets are the source of truth. The Worker deploy workflow reads
+`OPSHUB_GITHUB_TOKEN` (not `HUB_GITHUB_TOKEN`) and `R2_BUCKET_NAME` from `secrets.*`:
 
 | Secret name | Value |
 |---|---|
 | `HUB_URL` | `https://<your-hub>.freebuff.dev` (or your preview URL) |
 | `HUB_WEBHOOK_SECRET` | a shared secret string (e.g. `ops-hub-secret-2026`) |
-| `HUB_GITHUB_TOKEN` | a PAT with `repo`, `workflow`, `admin:repo_hook` scopes |
+| `OPSHUB_GITHUB_TOKEN` | a PAT with `repo`, `workflow`, `admin:repo_hook` scopes |
 | `TELEGRAM_BOT_TOKEN` | your shared Telegram bot token |
 
 ### 3. Verify the bot

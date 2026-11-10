@@ -40,27 +40,28 @@ Set each with `wrangler secret put <NAME>` from `opshub/` (or Sites → Secrets)
 | `TELEGRAM_BOT_TOKEN` | `/approve` `/cancel` `/status` commands and alerts | Worker |
 | `TELEGRAM_WEBHOOK_SECRET` | `x-telegram-bot-api-secret-token` verification | Worker + GitHub |
 | `TELEGRAM_CHAT_ID` | the only chat allowed to command the hub | Worker + GitHub |
-| `HUB_GITHUB_TOKEN` | repository_dispatch to the studios (repo scope) | Worker |
+| `OPSHUB_GITHUB_TOKEN` | repository_dispatch to the studios (repo scope) | Worker |
 | `CLOUDFLARE_API_TOKEN` | deploy, D1/R2 provisioning | your shell only |
 | `CLOUDFLARE_ACCOUNT_ID` | same | your shell only |
 | `GROQ_API_KEY`, `GEMINI_API_KEY` | studios (not the hub) | studio repos |
-| `HUB_URL` | hub origin the studios report to | studio GitHub secrets |
-| `D1_DATABASE_ID` | deploy-time injection; never committed | deploy environment |
-| `R2_BUCKET_NAME` | R2 bucket for renders/manifests (default `files`) | deploy environment |
+| `HUB_URL` | hub origin the studios report to | organization secret |
+| `D1_DATABASE_ID` | deploy-time injection; never committed | organization secret |
+| `R2_BUCKET_NAME` | existing `opshub-db` bucket, injected into the R2 binding | organization secret |
 | `RETENTION_DAYS` | manual retention window (default 90); approved jobs preserved | Worker var/secret |
 
 Repository variables already in `wrangler.jsonc`: `GITHUB_OWNER`, `FILES_BUCKET`.
 
-## 3. Provision storage
+## 3. Existing storage
+
+The D1 database `opshub-db` and R2 bucket `opshub-db` already exist. Do not
+create duplicates. Export the D1 id from the organization secret; the
+committed config intentionally keeps `database_id` empty so no resource id is
+hardcoded.
 
 ```bash
-# D1 — create once, then export the real id. The committed config intentionally
-# has an empty database_id; no resource id is invented or checked in.
-npx wrangler@4 d1 create opshub
-export D1_DATABASE_ID="<the id printed by d1 create or d1 list>"
-
-# R2 — idempotent, fails closed without credentials
-cd opshub && npm run provision:r2 && cd ..
+export D1_DATABASE_ID="<existing opshub-db database id from the organization secret>"
+export R2_BUCKET_NAME="opshub-db"
+cd opshub && npx wrangler@4 r2 bucket list && cd ..
 ```
 
 The schema is created by the worker on first request (`ensureTables`), proven
@@ -78,14 +79,17 @@ Expected: `dispatched, events, jobs, kv, productions, reminders, tgacks` plus
 
 ```bash
 cd opshub
-npm run preflight                       # must be 0 FAIL; requires D1_DATABASE_ID in env
+npm run preflight                       # must be 0 FAIL; requires D1_DATABASE_ID and R2_BUCKET_NAME
 npm run deploy:worker:dry               # build/validate only
 # Only after explicit authorization:
 npm run deploy:worker
+node scripts/sync-worker-secrets.mjs --dry-run
 ```
 
 `npm run deploy:worker` injects `D1_DATABASE_ID` and `R2_BUCKET_NAME` into a
-temporary config and never prints credentials. The Convex backend is deployed by
+temporary config and never prints credentials. The deploy workflow then syncs
+the Worker runtime secrets from the same organization-secret environment;
+values are piped to `wrangler secret put` and never written to disk. The Convex backend is deployed by
 `.github/workflows/deploy.yml`; the Worker and Convex are separate deployments.
 
 Then verify against the deployed origin (`HUB` below):
@@ -102,7 +106,7 @@ secret is missing and the hub is open.
 
 ## 5. Register and verify the Telegram webhook
 
-Run **Actions → Register Telegram webhook** with the four repository secrets
+Run **Actions → Register Telegram webhook** with the four organization secrets
 set (`HUB_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`,
 `TELEGRAM_CHAT_ID`). The script checks DNS, the hub `/health` response,
 Telegram's `ok=true`, and `getWebhookInfo` URL/allowed updates; it exits non-zero

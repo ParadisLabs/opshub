@@ -26,7 +26,7 @@ exact values needed to leave mock mode. **Do not paste secrets into chat or code
 | `TELEGRAM_CHAT_ID` | Telegram | numeric chat id | delivery |
 | `HUB_URL` | OpsHub | `https://<hub-host>` | event feed + job status |
 | `HUB_WEBHOOK_SECRET` | OpsHub | HMAC key for `/ingest`, `/jobs` | auth |
-| `HUB_GITHUB_TOKEN` | GitHub | classic PAT with `repo` (or fine-grained: Contents read/write + Actions read/write) | dispatch + status |
+| `OPSHUB_GITHUB_TOKEN` | GitHub | classic PAT with `repo` (or fine-grained: Contents read/write + Actions read/write) | dispatch + status |
 
 ## Required only for stock media
 
@@ -56,7 +56,7 @@ Publishing stays disabled in code regardless of credentials
 4. Generate `HUB_WEBHOOK_SECRET` once (for example `openssl rand -hex 32`) and store it
    in OpsHub Sites secrets and every studio's Actions secrets.
 5. Set `HUB_URL` in each studio to the deployed hub origin.
-6. Add `HUB_GITHUB_TOKEN` to the OpsHub environment for dispatching.
+6. Add `OPSHUB_GITHUB_TOKEN` to the OpsHub environment for dispatching.
 7. Deploy OpsHub, then verify:
 
 ```bash
@@ -77,8 +77,8 @@ curl -s https://<hub>/api-readiness | python3 -m json.tool   # names only, no va
 
 - No live AI generation has been executed in this workspace (no credentials).
 - No public publishing path is enabled, by design.
-- R2 (`FILES`) bucket is configured but not provisioned; renders currently live
-  only in the studio workspace.
+- R2 (`FILES`) is bound to the existing `opshub-db` bucket. Live uploads have
+  not been exercised here; renders currently live only in the studio workspace.
 
 ## Dashboard and verification tools
 

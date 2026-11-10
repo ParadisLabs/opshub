@@ -206,7 +206,7 @@ describe("dispatch honesty + readiness", () => {
     const res = await signedPost("/dispatch", { job_id: "d-1", studio: "trendscope" }, env);
     assert.equal(res.status, 400);
     const body = await res.json();
-    assert.match(body.error, /HUB_GITHUB_TOKEN/);
+    assert.match(body.error, /OPSHUB_GITHUB_TOKEN/);
     const jobs = await signedGet("/jobs", env);
     assert.deepEqual((await jobs.json()).jobs, []);
   });
@@ -237,7 +237,7 @@ describe("telegram /run all: independent jobs and failure isolation", () => {
     }, env).then((r) => r.json());
 
   test("creates six targets and isolates one dispatch failure", async () => {
-    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-token" });
+    const { env, sqlite } = makeEnv({ OPSHUB_GITHUB_TOKEN: "test-token" });
     await signedGet("/jobs", env); // ensureTables
 
     const original = globalThis.fetch;
@@ -279,7 +279,7 @@ describe("telegram /run all: independent jobs and failure isolation", () => {
   });
 
   test("an unknown studio is refused without creating a job", async () => {
-    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-token" });
+    const { env, sqlite } = makeEnv({ OPSHUB_GITHUB_TOKEN: "test-token" });
     await signedGet("/jobs", env);
     const reply = (await telegram("/run nonsense", env)).reply;
     assert.match(reply, /Usage: \/run/);
@@ -289,7 +289,7 @@ describe("telegram /run all: independent jobs and failure isolation", () => {
 
   test("rejects a chat that is not the configured operator", async () => {
     const { env, sqlite } = makeEnv({
-      TELEGRAM_CHAT_ID: "42", HUB_GITHUB_TOKEN: "test-token",
+      TELEGRAM_CHAT_ID: "42", OPSHUB_GITHUB_TOKEN: "test-token",
     });
     await signedGet("/jobs", env);
     const res = await app.request("/_telegram?echo=1", {
@@ -303,7 +303,7 @@ describe("telegram /run all: independent jobs and failure isolation", () => {
   });
 
   test("duplicate /run all is deduplicated while jobs are active", async () => {
-    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-token" });
+    const { env, sqlite } = makeEnv({ OPSHUB_GITHUB_TOKEN: "test-token" });
     await signedGet("/jobs", env);
     const original = globalThis.fetch;
     let dispatches = 0;
@@ -326,7 +326,7 @@ describe("telegram /run all: independent jobs and failure isolation", () => {
   });
 
   test("engine targets dispatch independently and Benji is visibly unavailable", async () => {
-    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-token" });
+    const { env, sqlite } = makeEnv({ OPSHUB_GITHUB_TOKEN: "test-token" });
     await signedGet("/jobs", env);
     const original = globalThis.fetch;
     const calls = [];

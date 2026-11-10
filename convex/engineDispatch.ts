@@ -4,12 +4,12 @@ import { internal } from "./_generated/api";
 
 const ENGINES = {
   icc: {
-    repo: "landryparadis012-git/icc-engine",
+    repo: "ParadisLabs/icc-engine",
     eventType: "icc.run",
     label: "ICC Free Engine",
   },
   flip: {
-    repo: "landryparadis012-git/business-flip-",
+    repo: "ParadisLabs/business-flip-",
     eventType: "opshub.flip",
     label: "Business Flip",
   },
@@ -29,7 +29,7 @@ export const dispatchEngine = internalAction({
     if (!engine.repo || !engine.eventType) {
       return { ok: false, engine: key, error: "no Free Benji repository or workflow is connected" };
     }
-    const token = process.env.OPSHUB_GITHUB_TOKEN || process.env.GITHUB_DISPATCH_TOKEN;
+    const token = process.env.OPSHUB_GITHUB_TOKEN;
     if (!token) return { ok: false, engine: key, error: "OPSHUB_GITHUB_TOKEN is not set" };
     try {
       const response = await fetch(`https://api.github.com/repos/${engine.repo}/dispatches`, {

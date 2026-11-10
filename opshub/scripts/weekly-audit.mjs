@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const OWNER = "landryparadis012-git";
+const OWNER = "ParadisLabs";
 export const REPOS = [
   "opshub",
   "faceless-studio",

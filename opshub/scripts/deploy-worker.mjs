@@ -4,8 +4,8 @@
  * time. Committed wrangler.jsonc intentionally keeps database_id empty: no
  * resource id is invented or checked in.
  *
- * Required names: D1_DATABASE_ID, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
- * Optional:       R2_BUCKET_NAME (default: files)
+ * Required names: D1_DATABASE_ID, R2_BUCKET_NAME, CLOUDFLARE_API_TOKEN,
+ *                 CLOUDFLARE_ACCOUNT_ID
  * Usage:          node scripts/deploy-worker.mjs [--dry-run]
  */
 import fs from "node:fs";
@@ -22,9 +22,13 @@ function readJsonc(file) {
 
 const dryRun = process.argv.includes("--dry-run");
 const databaseId = String(process.env.D1_DATABASE_ID || "").trim();
-const bucket = String(process.env.R2_BUCKET_NAME || "files").trim();
+const bucket = String(process.env.R2_BUCKET_NAME || "").trim();
 if (!databaseId) {
-  console.error("D1_DATABASE_ID is required. Create/select the database with: npx wrangler@4 d1 create opshub");
+  console.error("D1_DATABASE_ID is required in the deploy environment (organization secret).");
+  process.exit(1);
+}
+if (!bucket) {
+  console.error("R2_BUCKET_NAME is required in the deploy environment (organization secret).");
   process.exit(1);
 }
 if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) {

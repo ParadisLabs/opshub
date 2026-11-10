@@ -1887,7 +1887,7 @@ async function ghGet(path, token) {
 }
 async function dispatchGitHub(token, repo, eventType, payload) {
   const resp = await fetch(
-    "https://api.github.com/repos/landryparadis012-git/" + repo + "/dispatches",
+    "https://api.github.com/repos/ParadisLabs/" + repo + "/dispatches",
     {
       method: "POST",
       headers: {
@@ -2637,8 +2637,8 @@ nearby: ${profile}`;
 }
 async function repoStatuses(ctx) {
   const db = ctx.env.DB;
-  const token = ctx.env.HUB_GITHUB_TOKEN;
-  const owner = ctx.env.GITHUB_OWNER || "landryparadis012-git";
+  const token = ctx.env.OPSHUB_GITHUB_TOKEN;
+  const owner = ctx.env.GITHUB_OWNER || "ParadisLabs";
   if (!token) return null;
   try {
     const hit = await kvGet(db, "repostatus");
@@ -3285,9 +3285,9 @@ app.post("/sweep", async (ctx) => {
     }
     let icc = "skipped";
     try {
-      const token = ctx.env.HUB_GITHUB_TOKEN;
+      const token = ctx.env.OPSHUB_GITHUB_TOKEN;
       if (token) {
-        const j = await ghGet("/repos/landryparadis012-git/icc-engine/actions/runs?per_page=3", token);
+        const j = await ghGet("/repos/ParadisLabs/icc-engine/actions/runs?per_page=3", token);
         const runs = j.workflow_runs || [];
         const active = runs.some((r) => r.status === "queued" || r.status === "in_progress");
         const last = runs[0] ? Date.parse(runs[0].created_at) : 0;
@@ -3324,7 +3324,7 @@ app.post("/ingest", async (ctx) => {
     } catch (_) {
       return ctx.json({ error: "bad json" }, 400);
     }
-    const token = ctx.env.HUB_GITHUB_TOKEN;
+    const token = ctx.env.OPSHUB_GITHUB_TOKEN;
     if (body && body.type && !body.repo) {
       const sigOk = await verifySignature(
         raw2,
@@ -3378,7 +3378,7 @@ app.post("/emit", async (ctx) => {
       }
       return ctx.json({ status: "accepted", stored: false }, 200);
     }
-    const token = ctx.env.HUB_GITHUB_TOKEN;
+    const token = ctx.env.OPSHUB_GITHUB_TOKEN;
     if (token && body.repo) {
       await dispatchGitHub(token, body.repo, "legacy.produce", body.client_payload);
     }
@@ -3480,8 +3480,8 @@ app.post("/debug-dispatch", async (ctx) => {
   try {
     const body = await ctx.req.json();
     const repo = body.repo || "faceless-studio";
-    const token = ctx.env.HUB_GITHUB_TOKEN;
-    if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN not set" }, 500);
+    const token = ctx.env.OPSHUB_GITHUB_TOKEN;
+    if (!token) return ctx.json({ error: "OPSHUB_GITHUB_TOKEN not set" }, 500);
     const success = await dispatchGitHub(token, repo, "opshub.produce", body.client_payload);
     return ctx.json({ success });
   } catch (e) {
