@@ -45,6 +45,7 @@ Worker runtime secrets are separate from GitHub's deployment credentials. Set ea
 | `TELEGRAM_CHAT_ID` | chat allowed to approve | Worker |
 | `TELEGRAM_WEBHOOK_SECRET` | required Telegram webhook request authentication | Worker + OpsHub Actions secret |
 | `HUB_GITHUB_TOKEN` | repository_dispatch to the studios (repo scope) | Worker |
+| `CONVEX_DEPLOY_KEY` | manual Convex deployment only | OpsHub GitHub Actions secret |
 | `CLOUDFLARE_API_TOKEN` | GitHub Actions deploy + D1/R2 provisioning | GitHub organization secret; scoped to OpsHub |
 | `CLOUDFLARE_ACCOUNT_ID` | same | GitHub organization secret; scoped to OpsHub |
 | `GROQ_API_KEY`, `GEMINI_API_KEY` | studios (not the hub) | studio repos |
@@ -121,7 +122,16 @@ npx wrangler@4 d1 execute DB --remote \
 Expected: `dispatched, events, jobs, kv, productions, reminders, tgacks` plus
 `sqlite_sequence`.
 
-## 5. Deploy the hub
+## 5. Manual Convex deployment (separate from the Worker)
+
+Convex is deliberately not deployed by the Cloudflare Worker workflow. When
+the Convex changes are ready to apply, use the separate
+`Deploy Convex backend (manual)` workflow on `main` and type `DEPLOY`.
+It requires `CONVEX_DEPLOY_KEY`. This is the only workflow that deploys
+Convex; it does not set any schedule flags. Weekly digest, YouTube polling and
+studio scheduling remain no-op unless their explicit flags are set to `true`.
+
+## 6. Deploy the hub
 
 ```bash
 cd opshub
@@ -141,7 +151,7 @@ curl -s -o /dev/null -w '%{http_code}\n' $HUB/dashboard  # 200 html
 Unsigned `/jobs` returning 401 is the correct result; a 200 would mean the
 secret is missing and the hub is open.
 
-## 6. Wire the studios
+## 7. Wire the studios
 
 In each of `faceless-studio` (trendscope), `faceless-turkce-studio` (true-crime),
 `deep-history-studio` (deep-history) set repo secrets `HUB_URL` and
@@ -157,7 +167,7 @@ Steps `report start`, `report completion` and `report failure` call
 `python job_report.py … || true`, so reporting can never abort a render, and a
 manual run without `OPSHUB_JOB_ID` is a no-op.
 
-## 7. Smoke test (one studio, one real job)
+## 8. Smoke test (one studio, one real job)
 
 ```bash
 BODY='{"schema_version":"1.0","job_id":"smoke-1","studio":"trendscope","topic":"smoke"}'
@@ -172,7 +182,7 @@ Expect `{"status":"accepted","created":true,...}` and a `202`-style dispatch
 receipt. **A dispatch only means GitHub accepted the request**; watch the
 Actions run and the dashboard job row before calling it done.
 
-## 8. R2 object round trip
+## 9. R2 object round trip
 
 ```bash
 KEY=media/smoke/a.txt; BODY=hello
@@ -189,7 +199,7 @@ curl -sD - $HUB/files/$KEY -H "x-hub-signature-256: sha256=$G" | head -12
 Expect `x-checksum-ok: true` and the original bytes. Delete with a `DELETE`
 signature over the same canonical string.
 
-## 9. Rollback
+## 10. Rollback
 
 ```bash
 cd opshub
@@ -200,7 +210,7 @@ npx wrangler@4 rollback <deployment-id>
 Secrets survive a rollback. R2 objects and D1 rows are untouched; no step here
 deletes data.
 
-## 10. What stays off
+## 11. What stays off
 
 - Dashboard is read-only: approvals are signed Telegram actions (`/approve <id>`).
 - Studio dispatch schedules require `STUDIO_SCHEDULING_ENABLED=true`.
