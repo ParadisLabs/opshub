@@ -48,7 +48,7 @@ jobs:
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is unavailable to this repository. Check organization-secret repository access."; exit 1; }
           [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]] || { echo "::error::CLOUDFLARE_ACCOUNT_ID is unavailable or invalid."; exit 1; }
-          test -n "$DASHBOARD_PASSWORD" || { echo "::error::Create the DASHBOARD_PASSWORD organization secret, scoped to ParadisLabs/opshub."; exit 1; }
+          test -n "$DASHBOARD_PASSWORD" || { echo "::error::Create the DASHBOARD_PASSWORD repository secret in ParadisLabs/opshub."; exit 1; }
           [[ "${#DASHBOARD_PASSWORD}" -ge 32 ]] || { echo "::error::DASHBOARD_PASSWORD must be at least 32 characters."; exit 1; }
       - name: Provision or verify OpsHub D1 and R2 resources
         working-directory: opshub
