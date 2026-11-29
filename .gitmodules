@@ -2,3 +2,19 @@
 	path = business-flip-
 	url = https://github.com/ParadisLabs/business-flip-.git
 	branch = main
+[submodule "deep-history-studio"]
+	path = deep-history-studio
+	url = https://github.com/ParadisLabs/deep-history-studio.git
+	branch = main
+[submodule "faceless-studio"]
+	path = faceless-studio
+	url = https://github.com/ParadisLabs/faceless-studio.git
+	branch = main
+[submodule "faceless-turkce-studio"]
+	path = faceless-turkce-studio
+	url = https://github.com/ParadisLabs/faceless-turkce-studio.git
+	branch = main
+[submodule "icc-engine"]
+	path = icc-engine
+	url = https://github.com/ParadisLabs/icc-engine.git
+	branch = main
