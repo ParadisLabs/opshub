@@ -48,7 +48,7 @@ Worker runtime secrets are separate from GitHub's deployment credentials. Set ea
 | `CLOUDFLARE_API_TOKEN` | GitHub Actions deploy + D1/R2 provisioning | GitHub organization secret; scoped to OpsHub |
 | `CLOUDFLARE_ACCOUNT_ID` | same | GitHub organization secret; scoped to OpsHub |
 | `GROQ_API_KEY`, `GEMINI_API_KEY` | studios (not the hub) | studio repos |
-| `HUB_URL` | hub origin the studios report to | studio GitHub secrets |
+| `HUB_URL` | deployed hub origin for project callbacks and Telegram webhook registration | Worker + OpsHub Actions + studio GitHub secrets |
 
 Repository variables already in `wrangler.jsonc`: `GITHUB_OWNER`, `FILES_BUCKET`.
 
