@@ -40,13 +40,16 @@ jobs:
       - name: Install locked OpsHub dependencies
         working-directory: opshub
         run: npm ci
-      - name: Verify Cloudflare deployment credentials are present
+      - name: Verify Cloudflare credentials and dashboard password are present
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is unavailable to this repository. Check organization-secret repository access."; exit 1; }
           [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]] || { echo "::error::CLOUDFLARE_ACCOUNT_ID is unavailable or invalid."; exit 1; }
+          test -n "$DASHBOARD_PASSWORD" || { echo "::error::Create the DASHBOARD_PASSWORD organization secret, scoped to ParadisLabs/opshub."; exit 1; }
+          [[ "${#DASHBOARD_PASSWORD}" -ge 32 ]] || { echo "::error::DASHBOARD_PASSWORD must be at least 32 characters."; exit 1; }
       - name: Provision or verify OpsHub D1 and R2 resources
         working-directory: opshub
         env:
@@ -59,3 +62,8 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler@4 deploy --config wrangler.jsonc
+      - name: Set the operator dashboard password as a Worker secret
+        working-directory: opshub
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: printf '%s' "$DASHBOARD_PASSWORD" | npx wrangler@4 secret put DASHBOARD_PASSWORD --config wrangler.jsonc
