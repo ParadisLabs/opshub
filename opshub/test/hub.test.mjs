@@ -290,6 +290,50 @@ describe("telegram button acks -> /acks relay", () => {
 });
 
 // ==========================================================================
+describe("private HTTP surface authorization", () => {
+  test("unsigned scheduled and diagnostic mutations are rejected", async () => {
+    const { env } = makeEnv();
+    for (const path of ["/sweep", "/report-tick", "/debug-dispatch", "/set-webhook", "/debug-ai"]) {
+      const res = await app.request(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "",
+      }, env);
+      assert.equal(res.status, 401, path + " must require HMAC");
+    }
+    const owner = await app.request("/set-owner", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: "attacker" }),
+    }, env);
+    assert.equal(owner.status, 401);
+  });
+
+  test("private operator reads and DB setup reject missing Basic auth", async () => {
+    const { env } = makeEnv();
+    for (const path of ["/health", "/status", "/report", "/reminders", "/settings", "/init-db", "/tg-webhook-info"]) {
+      const res = await getUnauthenticated(path, env);
+      assert.equal(res.status, 401, path + " must require operator auth");
+    }
+    const reminders = await app.request("/reminders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: "777" }),
+    }, env);
+    assert.equal(reminders.status, 401);
+  });
+
+  test("scheduled report tick accepts only a valid HMAC", async () => {
+    const { env } = makeEnv();
+    const denied = await app.request("/report-tick", { method: "POST", body: "" }, env);
+    assert.equal(denied.status, 401);
+    const accepted = await signedPost("/report-tick", "", env);
+    assert.equal(accepted.status, 200);
+    assert.equal((await accepted.json()).skipped, "no owner registered");
+  });
+});
+
+// ==========================================================================
 describe("telegram routes and commands", () => {
   test("/telegram (webhook path) and /_telegram are both served", async () => {
     const { env } = makeEnv();
