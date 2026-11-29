@@ -43,6 +43,10 @@ async function fetchYouTubeJson(url: string, label: string) {
 
 export const pullChannelStats = internalAction({
   handler: async (ctx) => {
+    if (process.env.YOUTUBE_STATS_ENABLED !== "true") {
+      console.log("youtube stats paused: YOUTUBE_STATS_ENABLED is not true");
+      return;
+    }
     const key = process.env.YOUTUBE_API_KEY;
     const handles = (process.env.YOUTUBE_CHANNELS ?? "")
       .split(",")
