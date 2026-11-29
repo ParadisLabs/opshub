@@ -2112,8 +2112,9 @@ function abort2(ms) {
 // x-telegram-bot-api-secret-token), older setups used /_telegram.
 const telegramHandler = async (ctx) => {
   try {
-    const ws = ctx.env.TELEGRAM_WEBHOOK_SECRET;
-    if (ws && ctx.req.header("x-telegram-bot-api-secret-token") !== ws) {
+    const ws = String(ctx.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
+    if (!ws) return ctx.json({ error: "telegram webhook authentication is not configured" }, 503);
+    if (ctx.req.header("x-telegram-bot-api-secret-token") !== ws) {
       return ctx.json({ error: "forbidden" }, 403);
     }
     const update = await ctx.req.json();
@@ -2529,15 +2530,17 @@ app.post("/set-webhook", async (ctx) => {
   const tok = (ctx.env.TELEGRAM_BOT_TOKEN || "").trim();
   if (!tok) return ctx.json({ error: "no bot token configured" }, 500);
   const secret = (ctx.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
-  const url = (ctx.env.HUB_URL || "").trim().replace(/\/?$/, "") + "/telegram";
-  if (!url) return ctx.json({ error: "no HUB_URL configured" }, 500);
+  if (!secret) return ctx.json({ error: "TELEGRAM_WEBHOOK_SECRET not configured" }, 503);
+  const baseUrl = (ctx.env.HUB_URL || "").trim().replace(/\/?$/, "");
+  if (!baseUrl) return ctx.json({ error: "no HUB_URL configured" }, 500);
+  const url = baseUrl + "/telegram";
   try {
     const r = await fetch("https://api.telegram.org/bot" + tok + "/setWebhook", {
       method: "POST",
       headers: { "Content-Type": "application/json", "User-Agent": "OpsHub" },
       body: JSON.stringify({
         url,
-        ...(secret ? { secret_token: secret } : {}),
+        secret_token: secret,
         allowed_updates: ["message", "callback_query"],
       }),
     });
