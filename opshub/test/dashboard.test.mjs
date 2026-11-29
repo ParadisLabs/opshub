@@ -32,9 +32,10 @@ describe("dashboard", () => {
     const env = {
       DB: d1(new DatabaseSync(":memory:")),
       HUB_WEBHOOK_SECRET: "s3cret-value-must-not-appear",
+      DASHBOARD_PASSWORD: "dashboard-test-password",
       GROQ_API_KEY: "sk-also-must-not-appear",
     };
-    const res = await app.request("/dashboard", {}, env);
+    const res = await app.request("/dashboard", { headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" } }, env);
     assert.equal(res.status, 200);
     assert.match(res.headers.get("content-type") || "", /text\/html/);
     const html = await res.text();
@@ -47,7 +48,7 @@ describe("dashboard", () => {
   });
 
   test("dashboard performs no server-side fetches", async () => {
-    const env = { DB: d1(new DatabaseSync(":memory:")), HUB_WEBHOOK_SECRET: "x" };
+    const env = { DB: d1(new DatabaseSync(":memory:")), HUB_WEBHOOK_SECRET: "x", DASHBOARD_PASSWORD: "dashboard-test-password" };
     const res = await app.request("/dashboard", {}, env);
     assert.equal(res.status, 200);
     await res.text();
