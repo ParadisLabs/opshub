@@ -120,7 +120,7 @@ http.route({
   }),
 });
 
-// Flip Broker engine pulls its hunt list from here (token in query string).
+// Flip Broker engine pulls its hunt list with the shared OpsHub HMAC key in a header.
 http.route({
   path: "/flipwatches",
   method: "GET",
