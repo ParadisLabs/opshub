@@ -37,6 +37,7 @@ Set each with `wrangler secret put <NAME>` from `opshub/` (or Sites → Secrets)
 | Secret | Purpose | Where it is set |
 | --- | --- | --- |
 | `HUB_WEBHOOK_SECRET` | HMAC key for `/jobs*`, `/dispatch`, `/files*` | Worker + GitHub repo secret |
+| `DASHBOARD_PASSWORD` | HTTP Basic password protecting dashboard and private read APIs | Worker secret |
 | `TELEGRAM_BOT_TOKEN` | `/approve` `/cancel` `/status` commands and alerts | Worker (optional for dispatch-only) |
 | `TELEGRAM_CHAT_ID` | chat allowed to approve | Worker |
 | `HUB_GITHUB_TOKEN` | repository_dispatch to the studios (repo scope) | Worker |
