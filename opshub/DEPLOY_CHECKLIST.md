@@ -58,6 +58,13 @@ Generate and set a unique dashboard password (do not reuse `HUB_WEBHOOK_SECRET`)
 openssl rand -hex 32 | npx wrangler@4 secret put DASHBOARD_PASSWORD
 ```
 
+Generate a Telegram webhook secret if one does not already exist, and store the
+same value as a Worker secret and an OpsHub GitHub Actions secret:
+
+```bash
+openssl rand -hex 32 | npx wrangler@4 secret put TELEGRAM_WEBHOOK_SECRET
+```
+
 ## 3. Automated Cloudflare deployment
 
 The `Deploy` workflow runs tests on pull requests, but it deploys only after a
