@@ -11,6 +11,7 @@ exact values needed to leave mock mode. **Do not paste secrets into chat or code
 | GitHub Actions secrets (per studio repo) | studio workflows | production pipelines |
 | Sites → Secrets (OpsHub preview + production) | OpsHub worker | hub runtime |
 | GitHub organization secrets | OpsHub Worker deployment workflow | deploy only; existing `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
+| OpsHub repository Actions secret | manual Convex deploy workflow | `CONVEX_DEPLOY_KEY` |
 | Convex environment variables | `report.sweepPing`, `/flipwatches` | `HUB_URL` + `HUB_CRON_SECRET` + `HUB_WEBHOOK_SECRET` |
 
 `HUB_WEBHOOK_SECRET` must be the **same value** in the Worker, Convex
