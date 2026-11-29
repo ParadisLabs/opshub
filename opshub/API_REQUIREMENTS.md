@@ -64,15 +64,17 @@ Publishing stays disabled in code regardless of credentials
 2. Add `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` to each studio repo's Actions secrets.
 3. Add `GROQ_API_KEY`, `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`
    to each studio repo (the Cloudflare free pool is shared).
-4. Generate `HUB_WEBHOOK_SECRET` once (for example `openssl rand -hex 32`) and store it
-   in OpsHub Sites secrets and every studio's Actions secrets.
-5. Set `HUB_URL` in each studio to the deployed hub origin.
-6. Add `HUB_GITHUB_TOKEN` to the OpsHub Worker runtime for repository dispatch.
-7. If the Convex scheduled sweep is retained, set `HUB_URL` and the matching
+4. Generate `HUB_WEBHOOK_SECRET` once and store it in the Worker and every
+   project Actions secret that signs requests to OpsHub.
+5. Generate `TELEGRAM_WEBHOOK_SECRET` once and store it in the Worker plus the
+   OpsHub Actions secret used by `register-webhook.yml`.
+6. Set `HUB_URL` in each studio to the deployed hub origin.
+7. Add `HUB_GITHUB_TOKEN` to the OpsHub Worker runtime for repository dispatch.
+8. If the Convex scheduled sweep is retained, set `HUB_URL` and the matching
    `HUB_CRON_SECRET` in the Convex environment and Worker runtime; the scheduled
-   caller signs `/sweep` and `/report-tick` requests. The Worker deployment workflow does
-   not deploy Convex or change its cron configuration.
-8. Deploy the Worker from the OpsHub `main` branch, then verify:
+   caller signs `/sweep` and `/report-tick` requests. The Worker deployment workflow
+   does not deploy Convex or change its cron configuration.
+9. Deploy the Worker from the OpsHub `main` branch, then verify:
 
 ```bash
 curl -s https://<hub>/api-readiness | python3 -m json.tool   # names only, no values
