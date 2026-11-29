@@ -20,17 +20,17 @@ production.
 ```bash
 cd opshub
 npm ci --no-audit --no-fund
-npm run preflight                  # 0 FAIL required
-node test/hub.test.mjs             # 41 pass
-node test/jobs.test.mjs            # 14 pass
-node test/dashboard.test.mjs       # 2 pass
-node test/files.test.mjs           # 8 pass
+npm run preflight
+npm test
 cd ..
-python3 -m unittest discover -s opshub/shared/tests    # 30 pass with ffmpeg on PATH
-npx --yes wrangler@4 deploy --dry-run --outdir /tmp/wr-out
+python3 -m unittest discover -s opshub/shared/tests
 ```
 
-FFmpeg is not required to deploy; render tests skip without it.
+The GitHub PR checks run the same Worker regression suite, syntax-check all
+Worker modules and Convex TypeScript, lint every GitHub Actions workflow, and
+check the Cloudflare provisioning script. The Cloudflare deploy workflow
+performs resource provisioning and deployment only after merge to `main`.
+FFmpeg is optional; render tests skip when it is unavailable.
 
 ## 2. Required secrets (names only — never paste values into chat or git)
 
