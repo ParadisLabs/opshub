@@ -15,7 +15,7 @@ if (!/^[a-f0-9]{32}$/i.test(accountId)) {
 if (!token) throw new Error("CLOUDFLARE_API_TOKEN is not available to this workflow");
 
 const apiBase = `https://api.cloudflare.com/client/v4/accounts/${accountId}`;
-async function api(path, options = {}) {
+async function apiEnvelope(path, options = {}) {
   const response = await fetch(apiBase + path, {
     ...options,
     headers: {
@@ -32,7 +32,11 @@ async function api(path, options = {}) {
       : "";
     throw new Error(`Cloudflare API request failed (${response.status})${errors ? `; codes: ${errors}` : ""}`);
   }
-  return payload.result;
+  return payload;
+}
+
+async function api(path, options = {}) {
+  return (await apiEnvelope(path, options)).result;
 }
 
 async function listAll(path) {
@@ -76,12 +80,13 @@ async function listR2Buckets() {
   do {
     const query = new URLSearchParams({ per_page: "1000" });
     if (cursor) query.set("cursor", cursor);
-    const result = await api(`/r2/buckets?${query.toString()}`);
+    const envelope = await apiEnvelope(`/r2/buckets?${query.toString()}`);
+    const result = envelope.result;
     if (!Array.isArray(result?.buckets)) {
       throw new Error("Cloudflare returned an unexpected R2 bucket-list response");
     }
     buckets.push(...result.buckets);
-    cursor = String(result?.result_info?.cursor || "");
+    cursor = String(envelope?.result_info?.cursor || "");
     pages += 1;
     if (pages > 20) throw new Error("R2 bucket listing exceeded the safety page limit");
   } while (cursor);
