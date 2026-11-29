@@ -326,6 +326,22 @@ async function verifySignature(rawBody, header, secret) {
   return diff === 0;
 }
 
+async function requireHubSignature(ctx, rawBody) {
+  const secret = String(ctx.env.HUB_WEBHOOK_SECRET || "");
+  if (!secret) return ctx.json(HTTP_UNAVAILABLE, 503);
+  const valid = await verifySignature(
+    rawBody,
+    ctx.req.header("x-hub-signature-256") || "",
+    secret
+  );
+  if (!valid) return ctx.json({ error: "invalid signature" }, 401);
+  return null;
+}
+
+function requireOperator(ctx) {
+  return dashboardAuthResponse(ctx);
+}
+
 async function storeEvent(db, body) {
   const eventId = body.event_id ||
     (body.type ? body.type + ":" + Math.random().toString(36).slice(2, 12) : null);
@@ -2288,6 +2304,9 @@ app.post("/acks", async (ctx) => {
 
 // ---------------- sweep: Convex cron pings this every 5 minutes ----------------
 app.post("/sweep", async (ctx) => {
+  const raw = await ctx.req.text();
+  const denied = await requireHubSignature(ctx, raw);
+  if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
     await ensureTables(ctx.env.DB);
@@ -2445,6 +2464,8 @@ app.post("/ingest", async (ctx) => {
 app.post("/emit", async (ctx) => {
   try {
     const raw = await ctx.req.text();
+    const denied = await requireHubSignature(ctx, raw);
+    if (denied) return denied;
     let body;
     try { body = JSON.parse(raw); } catch (_) { return ctx.json({ error: "bad json" }, 400); }
 
@@ -2479,6 +2500,8 @@ app.post("/emit", async (ctx) => {
 // Telegram's getWebhookInfo (no token echoed back) is the only way to see
 // where updates are actually landing and why presses might go missing.
 app.get("/tg-webhook-info", async (ctx) => {
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   if (!(ctx.env.TELEGRAM_BOT_TOKEN || "").trim()) return ctx.json({ error: "no bot token configured" }, 500);
   const info = await webhookHealth(ctx);
   return info ? ctx.json({ ok: true, result: info }) : ctx.json({ error: "telegram unreachable" }, 502);
@@ -2489,6 +2512,9 @@ app.get("/tg-webhook-info", async (ctx) => {
 // directly with its own TELEGRAM_BOT_TOKEN so Telegram can resolve the
 // webhook URL from the same network the worker is reachable on).
 app.post("/set-webhook", async (ctx) => {
+  const raw = await ctx.req.text();
+  const denied = await requireHubSignature(ctx, raw);
+  if (denied) return denied;
   const tok = (ctx.env.TELEGRAM_BOT_TOKEN || "").trim();
   if (!tok) return ctx.json({ error: "no bot token configured" }, 500);
   const secret = (ctx.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
@@ -2512,6 +2538,8 @@ app.post("/set-webhook", async (ctx) => {
 });
 
 app.get("/health", async (ctx) => {
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
     await ensureTables(ctx.env.DB);
@@ -2542,6 +2570,8 @@ app.get("/health", async (ctx) => {
 // Failure triage hook: ?dry_run=1 diagnoses and returns reports WITHOUT
 // messaging Telegram — used to verify triage before enabling alerts.
 app.post("/failure-watch", async (ctx) => {
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
     await ensureTables(ctx.env.DB);
@@ -2562,6 +2592,8 @@ app.post("/failure-watch", async (ctx) => {
 app.get("/repos", async (ctx) => ctx.json({ repos: REPOS }));
 
 app.get("/status", async (ctx) => {
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   const settings = ctx.env.DB ? await getSettings(ctx.env.DB) : { ...DEFAULT_SETTINGS };
   const p = localParts(new Date(), settings.tz);
   return ctx.json({
@@ -2571,7 +2603,8 @@ app.get("/status", async (ctx) => {
 });
 
 app.get("/report", async (ctx) => {
-  if (!isAdmin(ctx)) return ctx.json({ error: "bad secret" }, 403);
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   const settings = ctx.env.DB ? await getSettings(ctx.env.DB) : { ...DEFAULT_SETTINGS };
   const text = await buildReport(ctx, ctx.req.query("chat_id") || "0", "daily", settings);
   return ctx.text(text);
@@ -2580,6 +2613,9 @@ app.get("/report", async (ctx) => {
 // Scheduled sender: Convex cron POSTs here every 5 min (via sweepPing).
 // Windows + per-day dedup bound it to at most 2 messages/day.
 app.post("/report-tick", async (ctx) => {
+  const raw = await ctx.req.text();
+  const denied = await requireHubSignature(ctx, raw);
+  if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
     await ensureTables(ctx.env.DB);
@@ -2611,6 +2647,8 @@ app.post("/report-tick", async (ctx) => {
 });
 
 app.post("/reminders", async (ctx) => {
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
     await ensureTables(ctx.env.DB);
@@ -2626,9 +2664,12 @@ app.post("/reminders", async (ctx) => {
 
 // First-set is open (registers the report owner); changing needs the secret.
 app.post("/set-owner", async (ctx) => {
+  const raw = await ctx.req.text();
+  const denied = await requireHubSignature(ctx, raw);
+  if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
-    const body = await ctx.req.json();
+    const body = JSON.parse(raw);
     if (!body.chat_id) return ctx.json({ error: "chat_id required" }, 400);
     await ensureTables(ctx.env.DB);
     const cur = await kvGet(ctx.env.DB, "report_owner");
@@ -2646,20 +2687,11 @@ app.post("/set-owner", async (ctx) => {
   }
 });
 
-// HTTP read endpoints expose reminder texts — require the webhook secret.
-function isAdmin(ctx) {
-  const secret = ctx.env.HUB_WEBHOOK_SECRET;
-  if (!secret) {
-    return false;
-  }
-  return ctx.req.query("secret") === secret;
-}
-
+// Private read endpoints use the same operator authentication as the dashboard.
 app.get("/reminders", async (ctx) => {
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
-  if (!isAdmin(ctx)) {
-    return ctx.json({ error: "hub misconfigured" }, 503);
-  }
   try {
     await ensureTables(ctx.env.DB);
     const chatId = ctx.req.query("chat_id") || "0";
@@ -2670,12 +2702,9 @@ app.get("/reminders", async (ctx) => {
 });
 
 app.get("/settings", async (ctx) => {
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
-  const ok = isAdmin(ctx);
-  if (ok === false) {
-    return ctx.json({ error: "hub misconfigured" }, 503);
-  }
-  if (ok !== true) return ctx.json({ error: "bad secret" }, 403);
   const s = await getSettings(ctx.env.DB);
   const p = localParts(new Date(), s.tz);
   return ctx.json({ settings: s, local_time: p.hhmm });
@@ -2684,7 +2713,10 @@ app.get("/settings", async (ctx) => {
 // ---------------- debug/admin ----------------
 app.post("/debug-dispatch", async (ctx) => {
   try {
-    const body = await ctx.req.json();
+    const raw = await ctx.req.text();
+    const denied = await requireHubSignature(ctx, raw);
+    if (denied) return denied;
+    const body = JSON.parse(raw);
     const repo = body.repo || "faceless-studio";
     const token = ctx.env.HUB_GITHUB_TOKEN;
     if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN not set" }, 500);
@@ -2696,6 +2728,8 @@ app.post("/debug-dispatch", async (ctx) => {
 });
 
 app.get("/init-db", async (ctx) => {
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
     await ensureTables(ctx.env.DB);
@@ -2707,7 +2741,10 @@ app.get("/init-db", async (ctx) => {
 
 app.post("/debug-ai", async (ctx) => {
   try {
-    const body = await ctx.req.json();
+    const raw = await ctx.req.text();
+    const denied = await requireHubSignature(ctx, raw);
+    if (denied) return denied;
+    const body = JSON.parse(raw);
     const groqKey = ctx.env.GROQ_API_KEY;
     if (!groqKey) return ctx.json({ error: "GROQ_API_KEY not set" }, 500);
     const reply = await callGroq(groqKey, [
