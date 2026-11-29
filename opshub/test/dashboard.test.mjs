@@ -38,6 +38,10 @@ describe("dashboard", () => {
     const res = await app.request("/dashboard", { headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" } }, env);
     assert.equal(res.status, 200);
     assert.match(res.headers.get("content-type") || "", /text\/html/);
+    assert.match(res.headers.get("content-security-policy") || "", /frame-ancestors 'none'/);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(res.headers.get("cache-control"), "no-store");
     const html = await res.text();
     for (const marker of ["OpsHub Control", "TrendScope", "True Crime", "Deep History",
                           "API readiness", "Awaiting review"]) {
