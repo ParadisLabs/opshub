@@ -75,13 +75,18 @@ Do not create duplicates.
 The workflow idempotently reuses or creates the D1 database named `opshub`
 and R2 bucket named `files`, writes the D1 UUID into the temporary checkout
 for that run, then deploys the Worker. It never deletes or replaces storage.
-The token must be scoped to the correct Cloudflare account. For an existing
-Worker, deployment needs Workers Editor; creating a new Worker needs Workers
-Admin. Listing D1/R2 needs read access; creating a missing database or bucket
-needs the corresponding D1/R2 Admin permission. A permission failure stops
-the workflow before Worker deployment. See Cloudflare's current
-[Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/)
-and [API token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/).
+The token must be scoped to the correct Cloudflare account and include:
+- Worker upload/deployment: `Workers Scripts Write` (or a Workers Editor/Admin
+  role that includes the required script-write permission)
+- D1 list/create: `D1 Read` or `D1 Write` for listing, plus `D1 Write` to
+  create a missing database
+- R2 list/create: `Workers R2 Storage Read` or `Workers R2 Storage Write`
+  for listing, plus `Workers R2 Storage Write` to create a missing bucket
+
+A permission failure stops the workflow before Worker deployment. See the
+official [Worker upload permissions](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/methods/update/),
+[D1 list/create permissions](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/list/),
+and [R2 bucket list/create permissions](https://developers.cloudflare.com/api/resources/r2/subresources/buckets/).
 
 This workflow deploys only the Cloudflare Worker. It does not deploy Convex
 or alter the existing Convex cron configuration.
