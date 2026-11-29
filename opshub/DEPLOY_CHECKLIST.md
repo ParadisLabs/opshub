@@ -11,7 +11,7 @@ production.
 | Node | 20+ (this repo tested on 26) |
 | Wrangler | 4.x via `npx wrangler@4` |
 | Cloudflare account | with Workers, D1 and R2 available |
-| Cloudflare API token | account-scoped Workers Scripts:Edit, D1:Edit, R2:Edit |
+| Cloudflare API token | account-scoped Workers Scripts Write, D1 Read/Write, Workers R2 Storage Read/Write |
 | GitHub org secrets | `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` available to `ParadisLabs/opshub` |
 | Python (studios) | 3.11+ for `job_report.py` |
 
@@ -38,9 +38,9 @@ Worker runtime secrets are separate from GitHub's deployment credentials. Set ea
 
 | Secret | Purpose | Where it is set |
 | --- | --- | --- |
-| `HUB_WEBHOOK_SECRET` | HMAC key for project events, job writes and file operations | Worker + project secrets |
+| `HUB_WEBHOOK_SECRET` | HMAC key for project events, job writes, file operations and Convex Flip-watch reads | Worker + Convex + project secrets |
 | `HUB_CRON_SECRET` | separate HMAC key for scheduled `/sweep` and `/report-tick` calls | Worker + Convex environment |
-| `DASHBOARD_PASSWORD` | HTTP Basic password protecting dashboard and private operator APIs | Worker secret |
+| `DASHBOARD_PASSWORD` | HTTP Basic password protecting dashboard and private operator APIs | GitHub organization secret; workflow installs it as Worker secret |
 | `TELEGRAM_BOT_TOKEN` | commands, alerts and webhook registration | Worker + OpsHub Actions secret |
 | `TELEGRAM_CHAT_ID` | chat allowed to approve | Worker |
 | `TELEGRAM_WEBHOOK_SECRET` | required Telegram webhook request authentication | Worker + OpsHub Actions secret |
@@ -53,10 +53,13 @@ Worker runtime secrets are separate from GitHub's deployment credentials. Set ea
 
 Repository variables already in `wrangler.jsonc`: `GITHUB_OWNER`, `FILES_BUCKET`.
 
-Generate and set a unique dashboard password (do not reuse `HUB_WEBHOOK_SECRET`):
+Generate a unique dashboard password (do not reuse either HMAC secret), then
+store the generated value as the GitHub organization secret `DASHBOARD_PASSWORD`
+with access to `ParadisLabs/opshub`. The deploy workflow installs it into the
+Worker after deployment and refuses to deploy if it is missing:
 
 ```bash
-openssl rand -hex 32 | npx wrangler@4 secret put DASHBOARD_PASSWORD
+openssl rand -hex 32
 ```
 
 Generate a Telegram webhook secret if one does not already exist, and store the
@@ -92,24 +95,20 @@ and [R2 bucket list/create permissions](https://developers.cloudflare.com/api/re
 This workflow deploys only the Cloudflare Worker. It does not deploy Convex
 or alter the existing Convex cron configuration.
 
-The dashboard deliberately fails closed until the Worker runtime secret
-`DASHBOARD_PASSWORD` exists. Project-to-hub calls use `HUB_WEBHOOK_SECRET`;
-scheduled Convex calls use the separate `HUB_CRON_SECRET`; dispatch requires
-`HUB_GITHUB_TOKEN`. The Cloudflare
-deployment token is not automatically copied into Worker runtime secrets.
-After the first successful Worker deployment, set the runtime secrets in
-Cloudflare's Worker settings (or with Wrangler), then verify the dashboard
-returns an authentication challenge rather than a configuration error.
+The workflow requires the organization secret `DASHBOARD_PASSWORD` and writes
+it to the Worker after deploy, so the dashboard never remains publicly open.
+Project-to-hub calls use `HUB_WEBHOOK_SECRET`; scheduled Convex calls use the
+separate `HUB_CRON_SECRET`; dispatch requires `HUB_GITHUB_TOKEN`. The
+Cloudflare deployment token is not copied into Worker runtime secrets.
+Other optional runtime integrations (Telegram, project webhooks and dispatch)
+still need their respective Worker secrets set before those integrations are used.
 
-## 4. Provision storage
+## 4. Manual storage provisioning (fallback only)
 
-```bash
-# D1 (skip if the database id in wrangler.jsonc already exists)
-npx wrangler@4 d1 create opshub
-
-# R2 — idempotent, fails closed without credentials
-cd opshub && npm run provision:r2 && cd ..
-```
+The automated deploy workflow provisions or reuses D1 and R2. Do not run this
+section after a successful automated deployment. Use it only if the workflow
+cannot create resources because the existing token lacks write permissions;
+after manual provisioning, rerun the workflow.
 
 The schema is created by the worker on first request (`ensureTables`), proven
 idempotent against a clean database. To inspect production tables:
