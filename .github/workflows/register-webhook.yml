@@ -24,12 +24,14 @@ jobs:
           HUB_URL: ${{ secrets.HUB_URL }}
         run: |
           set -euo pipefail
-          curl --fail-with-body --silent --show-error \
+          SET_RESULT=$(curl --fail-with-body --silent --show-error \
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
             --data-urlencode "url=${HUB_URL%/}/telegram" \
             --data-urlencode "secret_token=${TELEGRAM_WEBHOOK_SECRET}" \
-            --data-urlencode 'allowed_updates=["message","callback_query"]'
-          echo
-          curl --fail-with-body --silent --show-error \
-            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo"
-          echo
+            --data-urlencode 'allowed_updates=["message","callback_query"]')
+          echo "$SET_RESULT" | jq .
+          echo "$SET_RESULT" | jq -e '.ok == true' >/dev/null || { echo "::error::Telegram rejected setWebhook."; exit 1; }
+          INFO=$(curl --fail-with-body --silent --show-error \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo")
+          echo "$INFO" | jq .
+          echo "$INFO" | jq -e '.ok == true and .result.url != ""' >/dev/null || { echo "::error::Telegram webhook URL was not confirmed."; exit 1; }
