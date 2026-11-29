@@ -1106,7 +1106,7 @@ async function areaText(q) {
 async function repoStatuses(ctx) {
   const db = ctx.env.DB;
   const token = ctx.env.HUB_GITHUB_TOKEN;
-  const owner = ctx.env.GITHUB_OWNER || "landryparadis012-git";
+  const owner = ctx.env.GITHUB_OWNER || "ParadisLabs";
   if (!token) return null;
   try {
     const hit = await kvGet(db, "repostatus");
@@ -1286,7 +1286,7 @@ async function failureWatch(ctx, opts) {
   opts = opts || {};
   const db = ctx.env.DB;
   const token = ctx.env.HUB_GITHUB_TOKEN;
-  const owner = ctx.env.GITHUB_OWNER || "landryparadis012-git";
+  const owner = ctx.env.GITHUB_OWNER || "ParadisLabs";
   const dryRun = opts.dryRun === true || opts.dry_run === "1" || opts.dry_run === "true";
   const sinceHours = Number(opts.sinceHours || 26);
   if (!db) return { found: 0, reports: [], skipped: "no_db" };
