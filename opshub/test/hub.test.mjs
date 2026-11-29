@@ -66,6 +66,7 @@ function makeEnv(extra = {}) {
     env: {
       DB: d1(sqlite),
       HUB_WEBHOOK_SECRET: SECRET,
+      DASHBOARD_PASSWORD: "dashboard-test-password",
       GITHUB_OWNER: OWNER,
       TELEGRAM_BOT_TOKEN: "", // no bot token: sends are skipped, no network
       ...extra,
@@ -80,9 +81,19 @@ const post = (path, body, env) =>
     body: typeof body === "string" ? body : JSON.stringify(body),
   }, env);
 
-const get = (path, env) => app.request(path, {}, env);
+const AUTH = "Basic " + Buffer.from("operator:dashboard-test-password").toString("base64");
+const get = (path, env) => app.request(path, { headers: { authorization: AUTH } }, env);
+const getUnauthenticated = (path, env) => app.request(path, {}, env);
 
 const sign = (raw) => "sha256=" + createHmac("sha256", SECRET).update(raw).digest("hex");
+const signedPost = (path, body, env) => {
+  const raw = typeof body === "string" ? body : JSON.stringify(body);
+  return app.request(path, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-hub-signature-256": sign(raw) },
+    body: raw,
+  }, env);
+};
 
 // Any slash command runs ensureTables() — the cheapest real way to create schema.
 const initTables = (env) => post("/_telegram?echo=1", { message: { chat: { id: 1 }, text: "/repos" } }, env);
@@ -199,8 +210,8 @@ describe("ingest: unsigned events are rejected when the secret is missing", () =
     assert.equal((await post("/acks", { op: "list" }, env)).status, 503);
   });
 
-  test("isAdmin-protected reads fail closed when the secret is missing", async () => {
-    const { env } = makeEnv({ HUB_WEBHOOK_SECRET: "" });
+  test("operator reads fail closed when the dashboard password is missing", async () => {
+    const { env } = makeEnv({ DASHBOARD_PASSWORD: "" });
     assert.equal((await get("/reminders", env)).status, 503);
     assert.equal((await get("/settings", env)).status, 503);
   });
@@ -338,7 +349,7 @@ describe("reminders: set, list, delete-is-final, sweep", () => {
     assert.match(first.reply, /cancelled/);
     const again = await (await cmd("/delete 1", env)).json();
     assert.match(again.reply, /No active reminder/);
-    const afterSweep = await (await post("/sweep", {}, env)).json();
+    const afterSweep = await (await signedPost("/sweep", {}, env)).json();
     assert.equal(afterSweep.fired, 0, "cancelled reminder must not fire");
   });
 
@@ -350,11 +361,11 @@ describe("reminders: set, list, delete-is-final, sweep", () => {
       "INSERT INTO reminders(chat_id, text, due_at, repeat_h, active, created_at) VALUES(?,?,?,0,1,?)"
     ).run("777", "due job", past, past);
     // make sure the tables exist before we query them through the worker
-    const first = await (await post("/sweep", {}, env)).json();
+    const first = await (await signedPost("/sweep", {}, env)).json();
     assert.equal(first.fired, 1);
     const row = sqlite.prepare("SELECT active FROM reminders WHERE id = 1").get();
     assert.equal(Number(row.active), 0);
-    const second = await (await post("/sweep", {}, env)).json();
+    const second = await (await signedPost("/sweep", {}, env)).json();
     assert.equal(second.fired, 0, "one-shot must not fire twice");
   });
 
@@ -365,7 +376,7 @@ describe("reminders: set, list, delete-is-final, sweep", () => {
     sqlite.prepare(
       "INSERT INTO reminders(chat_id, text, due_at, repeat_h, active, created_at) VALUES(?,?,?,24,1,?)"
     ).run("777", "every day", past, past);
-    const res = await (await post("/sweep", {}, env)).json();
+    const res = await (await signedPost("/sweep", {}, env)).json();
     assert.equal(res.fired, 1);
     const row = sqlite.prepare("SELECT active, due_at FROM reminders WHERE id = 1").get();
     assert.equal(Number(row.active), 1, "repeating stays active");
@@ -374,7 +385,7 @@ describe("reminders: set, list, delete-is-final, sweep", () => {
 
   test("sweep is safe with no database work to do and reports its counters", async () => {
     const { env } = makeEnv();
-    const res = await post("/sweep", {}, env);
+    const res = await signedPost("/sweep", {}, env);
     assert.equal(res.status, 200);
     const j = await res.json();
     assert.equal(j.status, "ok");
