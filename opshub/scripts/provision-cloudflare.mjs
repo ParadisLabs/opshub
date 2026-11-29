@@ -69,8 +69,27 @@ async function ensureD1(name) {
   return db.uuid;
 }
 
+async function listR2Buckets() {
+  const buckets = [];
+  let cursor = "";
+  let pages = 0;
+  do {
+    const query = new URLSearchParams({ per_page: "1000" });
+    if (cursor) query.set("cursor", cursor);
+    const result = await api(`/r2/buckets?${query.toString()}`);
+    if (!Array.isArray(result?.buckets)) {
+      throw new Error("Cloudflare returned an unexpected R2 bucket-list response");
+    }
+    buckets.push(...result.buckets);
+    cursor = String(result?.result_info?.cursor || "");
+    pages += 1;
+    if (pages > 20) throw new Error("R2 bucket listing exceeded the safety page limit");
+  } while (cursor);
+  return buckets;
+}
+
 async function ensureR2(name) {
-  let buckets = await listAll("/r2/buckets");
+  let buckets = await listR2Buckets();
   if (buckets.some((item) => item.name === name)) return;
   try {
     await api("/r2/buckets", {
@@ -79,7 +98,7 @@ async function ensureR2(name) {
     });
   } catch (error) {
     // Re-read after a possible concurrent create; never delete or replace data.
-    buckets = await listAll("/r2/buckets");
+    buckets = await listR2Buckets();
     if (!buckets.some((item) => item.name === name)) throw error;
   }
 }
