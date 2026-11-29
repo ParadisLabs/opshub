@@ -66,8 +66,16 @@ Do not create duplicates.
 The workflow idempotently reuses or creates the D1 database named `opshub`
 and R2 bucket named `files`, writes the D1 UUID into the temporary checkout
 for that run, then deploys the Worker. It never deletes or replaces storage.
-The API token needs account-scoped Workers Scripts:Edit, D1:Edit and R2:Edit.
-A permission failure stops the workflow before Worker deployment.
+The token must be scoped to the correct Cloudflare account. For an existing
+Worker, deployment needs Workers Editor; creating a new Worker needs Workers
+Admin. Listing D1/R2 needs read access; creating a missing database or bucket
+needs the corresponding D1/R2 Admin permission. A permission failure stops
+the workflow before Worker deployment. See Cloudflare's current
+[Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/)
+and [API token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/).
+
+This workflow deploys only the Cloudflare Worker. It does not deploy Convex
+or alter the existing Convex cron configuration.
 
 The dashboard deliberately fails closed until the Worker runtime secret
 `DASHBOARD_PASSWORD` exists. Signed project-to-hub calls also require
