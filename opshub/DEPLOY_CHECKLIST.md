@@ -198,5 +198,9 @@ deletes data.
 ## 10. What stays off
 
 - Dashboard is read-only: approvals are signed Telegram actions (`/approve <id>`).
+- Studio dispatch schedules require `STUDIO_SCHEDULING_ENABLED=true`.
+- Weekly digest requires `WEEKLY_DIGEST_ENABLED=true`.
+- YouTube statistics polling requires `YOUTUBE_STATS_ENABLED=true`.
+- Business Flip's 15-minute Apify schedule requires `FLIP_SCHEDULING_ENABLED=true`; manual runs remain possible.
 - Publishing stays disabled even after approval (`publishing_enabled:false`).
-- No live trading, no ICC PR merge, no new API spend.
+- No live trading, no ICC scan, and no unattended paid/API workflows are enabled by this deployment.
