@@ -138,7 +138,7 @@ async function ghGet(path, token) {
 
 async function dispatchGitHub(token, repo, eventType, payload) {
   const resp = await fetch(
-    "https://api.github.com/repos/landryparadis012-git/" + repo + "/dispatches",
+    "https://api.github.com/repos/ParadisLabs/" + repo + "/dispatches",
     {
       method: "POST",
       headers: {
@@ -2333,7 +2333,7 @@ app.post("/sweep", async (ctx) => {
 
       if (token) {
 
-        const j = await ghGet("/repos/landryparadis012-git/icc-engine/actions/runs?per_page=3", token);
+        const j = await ghGet("/repos/ParadisLabs/icc-engine/actions/runs?per_page=3", token);
         const runs = j.workflow_runs || [];
         const active = runs.some((r) => r.status === "queued" || r.status === "in_progress");
         const last = runs[0] ? Date.parse(runs[0].created_at) : 0;
