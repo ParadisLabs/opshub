@@ -65,5 +65,7 @@ jobs:
       - name: Set the operator dashboard password as a Worker secret
         working-directory: opshub
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: printf '%s' "$DASHBOARD_PASSWORD" | npx wrangler@4 secret put DASHBOARD_PASSWORD --config wrangler.jsonc
