@@ -179,6 +179,13 @@ describe("job contract: status + transitions", () => {
 });
 
 describe("dispatch honesty + readiness", () => {
+  test("private dashboard data endpoints reject unauthenticated reads", async () => {
+    const { env } = makeEnv();
+    assert.equal((await app.request("/jobs", {}, env)).status, 401);
+    assert.equal((await app.request("/jobs/job-1", {}, env)).status, 401);
+    assert.equal((await app.request("/api-readiness", {}, env)).status, 401);
+  });
+
   test("dispatch without a GitHub token fails cleanly and creates no production", async () => {
     const { env } = makeEnv();
     const res = await signedPost("/dispatch", { job_id: "d-1", studio: "trendscope" }, env);
