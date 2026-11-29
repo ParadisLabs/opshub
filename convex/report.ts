@@ -362,9 +362,9 @@ export const tick = internalAction({
 export const sweepPing = internalAction({
   handler: async () => {
     const baseUrl = String(process.env.HUB_URL || "").replace(/\\/+$/, "");
-    const secret = String(process.env.HUB_WEBHOOK_SECRET || "");
+    const secret = String(process.env.HUB_CRON_SECRET || "");
     if (!baseUrl || !secret) {
-      return { error: "HUB_URL or HUB_WEBHOOK_SECRET is not configured" };
+      return { error: "HUB_URL or HUB_CRON_SECRET is not configured" };
     }
 
     const body = "";
@@ -385,7 +385,7 @@ export const sweepPing = internalAction({
       try {
         const r = await fetch(baseUrl + path, {
           method: "POST",
-          headers: { "x-hub-signature-256": signature },
+          headers: { "x-hub-cron-signature": signature },
           body,
         });
         out[path] = r.status;
