@@ -48,6 +48,12 @@ Set each with `wrangler secret put <NAME>` from `opshub/` (or Sites → Secrets)
 
 Repository variables already in `wrangler.jsonc`: `GITHUB_OWNER`, `FILES_BUCKET`.
 
+Generate and set a unique dashboard password (do not reuse `HUB_WEBHOOK_SECRET`):
+
+```bash
+openssl rand -hex 32 | npx wrangler@4 secret put DASHBOARD_PASSWORD
+```
+
 ## 3. Provision storage
 
 ```bash
