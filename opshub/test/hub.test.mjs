@@ -133,6 +133,7 @@ describe("ingest: HMAC + idempotency + job ledger", () => {
 
   test("emit rejects a valid-looking event sent to an unconfigured hub", async () => {
     const { env, sqlite } = makeEnv({ HUB_WEBHOOK_SECRET: "" });
+    await initTables(env);
     const res = await app.request("/emit", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -206,6 +207,7 @@ describe("ingest: unsigned events are rejected when the secret is missing", () =
 
   test("emit rejects a valid-looking event sent to an unconfigured hub", async () => {
     const { env, sqlite } = makeEnv({ HUB_WEBHOOK_SECRET: "" });
+    await initTables(env);
     const res = await app.request("/emit", {
       method: "POST",
       headers: { "content-type": "application/json" },
