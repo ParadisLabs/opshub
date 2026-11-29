@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: opshub-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   test-worker:
     if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -28,7 +32,6 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: test-worker
     runs-on: ubuntu-latest
-    environment: production
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -57,8 +60,12 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler@4 deploy --config wrangler.jsonc
       - name: Deploy Convex backend when its deploy key is configured
-        if: ${{ secrets.CONVEX_DEPLOY_KEY != '' }}
         working-directory: opshub
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-        run: npx convex deploy
+        run: |
+          if [ -n "$CONVEX_DEPLOY_KEY" ]; then
+            npx convex deploy
+          else
+            echo "CONVEX_DEPLOY_KEY is not configured; leaving the existing Convex deployment unchanged."
+          fi
