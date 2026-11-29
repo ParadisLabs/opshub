@@ -38,8 +38,9 @@ Worker runtime secrets are separate from GitHub's deployment credentials. Set ea
 
 | Secret | Purpose | Where it is set |
 | --- | --- | --- |
-| `HUB_WEBHOOK_SECRET` | HMAC key for `/jobs*`, `/dispatch`, `/files*` | Worker + GitHub repo secret |
-| `DASHBOARD_PASSWORD` | HTTP Basic password protecting dashboard and private read APIs | Worker secret |
+| `HUB_WEBHOOK_SECRET` | HMAC key for project events, job writes and file operations | Worker + project secrets |
+| `HUB_CRON_SECRET` | separate HMAC key for scheduled `/sweep` and `/report-tick` calls | Worker + Convex environment |
+| `DASHBOARD_PASSWORD` | HTTP Basic password protecting dashboard and private operator APIs | Worker secret |
 | `TELEGRAM_BOT_TOKEN` | `/approve` `/cancel` `/status` commands and alerts | Worker (optional for dispatch-only) |
 | `TELEGRAM_CHAT_ID` | chat allowed to approve | Worker |
 | `HUB_GITHUB_TOKEN` | repository_dispatch to the studios (repo scope) | Worker |
@@ -78,8 +79,9 @@ This workflow deploys only the Cloudflare Worker. It does not deploy Convex
 or alter the existing Convex cron configuration.
 
 The dashboard deliberately fails closed until the Worker runtime secret
-`DASHBOARD_PASSWORD` exists. Signed project-to-hub calls also require
-`HUB_WEBHOOK_SECRET`; dispatch requires `HUB_GITHUB_TOKEN`. The Cloudflare
+`DASHBOARD_PASSWORD` exists. Project-to-hub calls use `HUB_WEBHOOK_SECRET`;
+scheduled Convex calls use the separate `HUB_CRON_SECRET`; dispatch requires
+`HUB_GITHUB_TOKEN`. The Cloudflare
 deployment token is not automatically copied into Worker runtime secrets.
 After the first successful Worker deployment, set the runtime secrets in
 Cloudflare's Worker settings (or with Wrangler), then verify the dashboard
