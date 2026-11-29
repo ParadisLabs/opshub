@@ -11,8 +11,7 @@ exact values needed to leave mock mode. **Do not paste secrets into chat or code
 | GitHub Actions secrets (per studio repo) | studio workflows | production pipelines |
 | Sites → Secrets (OpsHub preview + production) | OpsHub worker | hub runtime |
 | GitHub organization secrets (public repositories) | OpsHub + public project workflows | shared credentials; currently includes `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
-| OpsHub repository Actions secret | manual Convex deploy workflow | `CONVEX_DEPLOY_KEY` |
-| GitHub organization secret scoped to OpsHub | Worker deployment workflow | `DASHBOARD_PASSWORD`; workflow installs it as a Worker secret |
+| OpsHub repository Actions secrets | manual Convex deploy + Worker deployment workflows | `CONVEX_DEPLOY_KEY`, `DASHBOARD_PASSWORD` (unique to OpsHub) |
 | Convex environment variables | `report.sweepPing`, `/flipwatches` | `HUB_URL` + `HUB_CRON_SECRET` + `HUB_WEBHOOK_SECRET` |
 
 `HUB_WEBHOOK_SECRET` must be the **same value** in the Worker, Convex
@@ -91,7 +90,7 @@ Publishing stays disabled in code regardless of credentials
 6. Generate `TELEGRAM_WEBHOOK_SECRET` once and store it in the Worker and the
    OpsHub Actions secret used by `register-webhook.yml`.
 7. Generate `DASHBOARD_PASSWORD` (at least 32 random characters) and store it
-   as an organization secret scoped to `ParadisLabs/opshub`. The deploy workflow
+   as an OpsHub repository Actions secret (not an organization-wide secret). The deploy workflow
    injects it into the Worker; it is not a duplicate of any HMAC key.
 8. Set `HUB_URL` to the deployed Worker origin and add `HUB_GITHUB_TOKEN`
    to the Worker runtime for repository dispatch.
