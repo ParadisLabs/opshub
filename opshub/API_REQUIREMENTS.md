@@ -30,8 +30,9 @@ They are not automatically copied into Worker runtime secrets.
 | `GEMINI_API_KEY` | Google AI | backup reasoning; generateContent | writing fallback |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare | account id (not a secret, but keep private) | images |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare | Workers AI: Read + Edit (free tier) | images |
-| `TELEGRAM_BOT_TOKEN` | Telegram (BotFather) | one bot may serve all studios | delivery |
+| `TELEGRAM_BOT_TOKEN` | Telegram (BotFather) | one bot may serve all projects | delivery |
 | `TELEGRAM_CHAT_ID` | Telegram | numeric chat id | delivery |
+| `TELEGRAM_WEBHOOK_SECRET` | Telegram | webhook secret token; required for inbound webhook requests | webhook auth |
 | `HUB_URL` | OpsHub | `https://<hub-host>` | event feed + job status |
 | `HUB_WEBHOOK_SECRET` | OpsHub | HMAC key for project webhooks, job writes and file operations | auth |
 | `HUB_CRON_SECRET` | Operator-generated | HMAC key for Convex `/sweep` and `/report-tick` calls only | scheduled calls |
