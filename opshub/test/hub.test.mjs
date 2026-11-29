@@ -67,6 +67,7 @@ function makeEnv(extra = {}) {
       DB: d1(sqlite),
       HUB_WEBHOOK_SECRET: SECRET,
       HUB_CRON_SECRET: "test-cron-secret",
+      TELEGRAM_WEBHOOK_SECRET: "test-telegram-webhook-secret",
       DASHBOARD_PASSWORD: "dashboard-test-password",
       GITHUB_OWNER: OWNER,
       TELEGRAM_BOT_TOKEN: "", // no bot token: sends are skipped, no network
@@ -78,7 +79,10 @@ function makeEnv(extra = {}) {
 const post = (path, body, env) =>
   app.request(path, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      "x-telegram-bot-api-secret-token": "test-telegram-webhook-secret",
+    },
     body: typeof body === "string" ? body : JSON.stringify(body),
   }, env);
 
@@ -356,6 +360,19 @@ describe("private HTTP surface authorization", () => {
 
 // ==========================================================================
 describe("telegram routes and commands", () => {
+  test("webhook fails closed when its secret is missing or incorrect", async () => {
+    const missing = await app.request("/telegram", {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+    }, { TELEGRAM_WEBHOOK_SECRET: "" });
+    assert.equal(missing.status, 503);
+    const wrong = await app.request("/telegram", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": "wrong" },
+      body: "{}",
+    }, { TELEGRAM_WEBHOOK_SECRET: "expected" });
+    assert.equal(wrong.status, 403);
+  });
+
   test("/telegram (webhook path) and /_telegram are both served", async () => {
     const { env } = makeEnv();
     const a = await post("/telegram?echo=1", { message: { chat: { id: 1 }, text: "/repos" } }, env);
