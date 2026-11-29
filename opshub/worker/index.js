@@ -33,6 +33,7 @@ import {
   getProduction,
   registerProductionRoutes,
   updateProduction,
+  dashboardAuthResponse,
 } from "./productions.js";
 import { dashboardHtml } from "./dashboard.js";
 import { registerFileRoutes } from "./files.js";
@@ -85,11 +86,13 @@ const FEEDS = [
 
 // --- health ---
 app.get("/", async (ctx) => {
-  return ctx.json({ status: "ok", version: VERSION, mode: "Telegram-first" });
+  return ctx.json({ status: "ok", version: VERSION, mode: "dashboard-first", fallback: "telegram" });
 });
 
 // Read-only operator dashboard. Writes stay on signed Telegram/HTTP paths.
 app.get("/dashboard", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
   return new Response(dashboardHtml(VERSION), {
     headers: {
       "content-type": "text/html; charset=utf-8",
