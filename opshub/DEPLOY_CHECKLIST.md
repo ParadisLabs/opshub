@@ -96,8 +96,8 @@ and [R2 bucket list/create permissions](https://developers.cloudflare.com/api/re
 This workflow deploys only the Cloudflare Worker. It does not deploy Convex
 or alter the existing Convex cron configuration.
 
-The workflow requires the organization secret `DASHBOARD_PASSWORD` and writes
-it to the Worker after deploy, so the dashboard never remains publicly open.
+The workflow requires the OpsHub repository secret `DASHBOARD_PASSWORD` and
+writes it to the Worker after deploy, so the dashboard never remains publicly open.
 Project-to-hub calls use `HUB_WEBHOOK_SECRET`; scheduled Convex calls use the
 separate `HUB_CRON_SECRET`; dispatch requires `HUB_GITHUB_TOKEN`. The
 Cloudflare deployment token is not copied into Worker runtime secrets.
@@ -108,7 +108,22 @@ still need their respective Worker secrets set before those integrations are use
 
 The automated deploy workflow provisions or reuses D1 and R2. Do not run this
 section after a successful automated deployment. Use it only if the workflow
-cannot create resources because the existing token lacks write permissions;
+cannot create resources because the existing token lacks write permissions:
+
+```bash
+cd opshub
+npx wrangler@4 d1 list
+npx wrangler@4 r2 bucket list
+
+# Only if the database is absent:
+npx wrangler@4 d1 create opshub
+# Copy the returned UUID into d1_databases[0].database_id in wrangler.jsonc.
+
+# Only if the bucket is absent:
+npx wrangler@4 r2 bucket create files
+```
+
+
 after manual provisioning, rerun the workflow.
 
 The schema is created by the worker on first request (`ensureTables`), proven
