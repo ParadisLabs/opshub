@@ -99,6 +99,26 @@ const READINESS_PROVIDERS = [
   ["opshub", ["HUB_URL", "HUB_WEBHOOK_SECRET"]],
 ];
 
+export function dashboardAuthResponse(ctx) {
+  const password = String(ctx.env.DASHBOARD_PASSWORD || "");
+  if (!password) return ctx.json({ error: "dashboard authentication is not configured" }, 503);
+  const header = ctx.req.header("authorization") || "";
+  let supplied = "";
+  if (header.startsWith("Basic ")) {
+    try { supplied = atob(header.slice(6)); } catch (e) { supplied = ""; }
+  }
+  const expected = "operator:" + password;
+  let diff = supplied.length ^ expected.length;
+  const n = Math.max(supplied.length, expected.length);
+  for (let i = 0; i < n; i++) diff |= (supplied.charCodeAt(i) || 0) ^ (expected.charCodeAt(i) || 0);
+  if (diff !== 0) return new Response(JSON.stringify({ error: "authentication required" }), {
+    status: 401,
+    headers: { "content-type": "application/json; charset=utf-8",
+      "www-authenticate": 'Basic realm="OpsHub", charset="UTF-8"', "cache-control": "no-store" },
+  });
+  return null;
+}
+
 export function registerProductionRoutes(app, deps) {
   const { ensureTables, recordJob, verifySignature, dispatchGitHub, HTTP_UNAVAILABLE } = deps;
 
@@ -116,6 +136,8 @@ export function registerProductionRoutes(app, deps) {
   }
 
   app.get("/jobs", async (ctx) => {
+    const denied = dashboardAuthResponse(ctx);
+    if (denied) return denied;
     if (!ctx.env.DB) return ctx.json({ jobs: [] });
     try {
       await ensureTables(ctx.env.DB);
@@ -131,6 +153,8 @@ export function registerProductionRoutes(app, deps) {
   });
 
   app.get("/jobs/:id", async (ctx) => {
+    const denied = dashboardAuthResponse(ctx);
+    if (denied) return denied;
     if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
     try {
       await ensureTables(ctx.env.DB);
@@ -299,6 +323,8 @@ export function registerProductionRoutes(app, deps) {
   });
 
   app.get("/api-readiness", async (ctx) => {
+    const denied = dashboardAuthResponse(ctx);
+    if (denied) return denied;
     const providers = READINESS_PROVIDERS.map(([name, keys]) => {
       const missing = keys.filter((k) => !String(ctx.env[k] || "").trim());
       return {
