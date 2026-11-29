@@ -40,7 +40,7 @@ Worker runtime secrets are separate from GitHub's deployment credentials. Set ea
 | --- | --- | --- |
 | `HUB_WEBHOOK_SECRET` | HMAC key for project events, job writes, file operations and Convex Flip-watch reads | Worker + Convex + project secrets |
 | `HUB_CRON_SECRET` | separate HMAC key for scheduled `/sweep` and `/report-tick` calls | Worker + Convex environment |
-| `DASHBOARD_PASSWORD` | HTTP Basic password protecting dashboard and private operator APIs | GitHub organization secret; workflow installs it as Worker secret |
+| `DASHBOARD_PASSWORD` | HTTP Basic password protecting dashboard and private operator APIs | OpsHub repository Actions secret; workflow installs it as Worker secret |
 | `TELEGRAM_BOT_TOKEN` | commands, alerts and webhook registration | Worker + OpsHub Actions secret |
 | `TELEGRAM_CHAT_ID` | chat allowed to approve | Worker |
 | `TELEGRAM_WEBHOOK_SECRET` | required Telegram webhook request authentication | Worker + OpsHub Actions secret |
@@ -54,8 +54,8 @@ Worker runtime secrets are separate from GitHub's deployment credentials. Set ea
 Repository variables already in `wrangler.jsonc`: `GITHUB_OWNER`, `FILES_BUCKET`.
 
 Generate a unique dashboard password (do not reuse either HMAC secret), then
-store the generated value as the GitHub organization secret `DASHBOARD_PASSWORD`
-with access to `ParadisLabs/opshub`. The deploy workflow installs it into the
+store the generated value as the repository Actions secret `DASHBOARD_PASSWORD`
+in `ParadisLabs/opshub` only. The deploy workflow installs it into the
 Worker after deployment and refuses to deploy if it is missing:
 
 ```bash
