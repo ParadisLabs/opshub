@@ -7,6 +7,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export const weeklyDigest = internalAction({
   handler: async (ctx) => {
+    if (process.env.WEEKLY_DIGEST_ENABLED !== "true") {
+      console.log("weekly digest paused: WEEKLY_DIGEST_ENABLED is not true");
+      return;
+    }
     const token = process.env.TELEGRAM_BOT_TOKEN;
     const apiKey = process.env.GOOGLE_API_KEY;
     const allowed = process.env.ALLOWED_TELEGRAM_ID;

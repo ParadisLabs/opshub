@@ -355,22 +355,41 @@ export const tick = internalAction({
 });
 
 /**
- * Pings the OpsHub worker every few minutes so reminder sweeps, pre-news
- * alerts and the morning/evening report windows keep firing. The GitHub
- * sweep workflow could not be created (repo token lacks the workflow
- * scope), so Convex crons are the scheduler; the worker owns the data.
- * The URL is the public worker endpoint, not a secret.
+ * Pings the OpsHub Worker on the configured origin. Both endpoints can send
+ * Telegram messages or execute scheduled maintenance, so every call is
+ * HMAC-authenticated. Missing configuration fails closed without a request.
  */
-const OPS_HUB_URL = "https://site-383ef7b599e542209e6a7c00f9ab7638.freebuff.page";
-
 export const sweepPing = internalAction({
   handler: async () => {
+    const baseUrl = String(process.env.HUB_URL || "").replace(/\/+$/, "");
+    const secret = String(process.env.HUB_CRON_SECRET || "");
+    if (!baseUrl || !secret) {
+      return { error: "HUB_URL or HUB_CRON_SECRET is not configured" };
+    }
+
+    const body = "";
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"]
+    );
+    const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body));
+    const signature = "sha256=" + [...new Uint8Array(mac)]
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+
     const out: Record<string, number> = {};
     for (const path of ["/sweep", "/report-tick"]) {
       try {
-        const r = await fetch(OPS_HUB_URL + path, { method: "POST" });
+        const r = await fetch(baseUrl + path, {
+          method: "POST",
+          headers: { "x-hub-cron-signature": signature },
+          body,
+        });
         out[path] = r.status;
-      } catch (e) {
+      } catch {
         out[path] = 0;
       }
     }

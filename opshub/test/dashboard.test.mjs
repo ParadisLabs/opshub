@@ -32,11 +32,16 @@ describe("dashboard", () => {
     const env = {
       DB: d1(new DatabaseSync(":memory:")),
       HUB_WEBHOOK_SECRET: "s3cret-value-must-not-appear",
+      DASHBOARD_PASSWORD: "dashboard-test-password",
       GROQ_API_KEY: "sk-also-must-not-appear",
     };
-    const res = await app.request("/dashboard", {}, env);
+    const res = await app.request("/dashboard", { headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" } }, env);
     assert.equal(res.status, 200);
     assert.match(res.headers.get("content-type") || "", /text\/html/);
+    assert.match(res.headers.get("content-security-policy") || "", /frame-ancestors 'none'/);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(res.headers.get("cache-control"), "no-store");
     const html = await res.text();
     for (const marker of ["OpsHub Control", "TrendScope", "True Crime", "Deep History",
                           "API readiness", "Awaiting review"]) {
@@ -46,9 +51,21 @@ describe("dashboard", () => {
     assert.ok(!html.includes("sk-also-must-not-appear"));
   });
 
+
+  test("fails closed when dashboard password is missing or invalid", async () => {
+    const db = d1(new DatabaseSync(":memory:"));
+    const missing = await app.request("/dashboard", {}, { DB: db });
+    assert.equal(missing.status, 503);
+    const invalid = await app.request("/dashboard", {
+      headers: { authorization: "Basic d3Jvbmc6cGFzcw==" },
+    }, { DB: db, DASHBOARD_PASSWORD: "dashboard-test-password" });
+    assert.equal(invalid.status, 401);
+    assert.match(invalid.headers.get("www-authenticate") || "", /Basic/);
+  });
+
   test("dashboard performs no server-side fetches", async () => {
-    const env = { DB: d1(new DatabaseSync(":memory:")), HUB_WEBHOOK_SECRET: "x" };
-    const res = await app.request("/dashboard", {}, env);
+    const env = { DB: d1(new DatabaseSync(":memory:")), HUB_WEBHOOK_SECRET: "x", DASHBOARD_PASSWORD: "dashboard-test-password" };
+    const res = await app.request("/dashboard", { headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" } }, env);
     assert.equal(res.status, 200);
     await res.text();
   });

@@ -41,7 +41,7 @@ function d1(sqlite) {
 
 function makeEnv(extra = {}) {
   const sqlite = new DatabaseSync(":memory:");
-  return { sqlite, env: { DB: d1(sqlite), HUB_WEBHOOK_SECRET: SECRET, ...extra } };
+  return { sqlite, env: { DB: d1(sqlite), HUB_WEBHOOK_SECRET: SECRET, DASHBOARD_PASSWORD: "dashboard-test-password", ...extra } };
 }
 
 const sign = (raw, secret = SECRET) =>
@@ -128,7 +128,7 @@ describe("job contract: status + transitions", () => {
     assert.equal(body.job.stage, "assets");
     assert.equal(body.job.progress, 55);
 
-    const read = await app.request("/jobs/job-1", {}, env);
+    const read = await app.request("/jobs/job-1", { headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" } }, env);
     assert.equal((await read.json()).job.progress, 55);
   });
 
@@ -179,19 +179,26 @@ describe("job contract: status + transitions", () => {
 });
 
 describe("dispatch honesty + readiness", () => {
+  test("private dashboard data endpoints reject unauthenticated reads", async () => {
+    const { env } = makeEnv();
+    assert.equal((await app.request("/jobs", {}, env)).status, 401);
+    assert.equal((await app.request("/jobs/job-1", {}, env)).status, 401);
+    assert.equal((await app.request("/api-readiness", {}, env)).status, 401);
+  });
+
   test("dispatch without a GitHub token fails cleanly and creates no production", async () => {
     const { env } = makeEnv();
     const res = await signedPost("/dispatch", { job_id: "d-1", studio: "trendscope" }, env);
     assert.equal(res.status, 400);
     const body = await res.json();
     assert.match(body.error, /HUB_GITHUB_TOKEN/);
-    const jobs = await app.request("/jobs", {}, env);
+    const jobs = await app.request("/jobs", { headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" } }, env);
     assert.deepEqual((await jobs.json()).jobs, []);
   });
 
   test("readiness lists env names but never values", async () => {
     const { env } = makeEnv({ GROQ_API_KEY: "sk-should-not-leak" });
-    const res = await app.request("/api-readiness", {}, env);
+    const res = await app.request("/api-readiness", { headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" } }, env);
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.publishing_enabled, false);

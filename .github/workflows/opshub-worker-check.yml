@@ -22,5 +22,12 @@ jobs:
         run: npm ci --prefix opshub
       - name: Run existing OpsHub tests
         run: npm test --prefix opshub
+      - name: Run read-only deployment preflight
+        working-directory: opshub
+        run: npm run preflight
       - name: Check Cloudflare Worker syntax
-        run: node --check opshub/worker/index.js
+        run: for f in opshub/worker/*.js; do node --check "$f"; done
+      - name: Check Convex TypeScript syntax
+        run: npx --yes esbuild@0.24.2 convex/*.ts --outdir=/tmp/opshub-convex-syntax --format=esm --platform=neutral
+      - name: Lint GitHub Actions workflows
+        uses: rhysd/actionlint@v1.7.12

@@ -10,9 +10,18 @@ exact values needed to leave mock mode. **Do not paste secrets into chat or code
 | --- | --- | --- |
 | GitHub Actions secrets (per studio repo) | studio workflows | production pipelines |
 | Sites → Secrets (OpsHub preview + production) | OpsHub worker | hub runtime |
-| GitHub Actions secrets (`opshub` repo) | hub deploy workflow | deploy only |
+| GitHub organization secrets (public repositories) | OpsHub + public project workflows | shared credentials; currently includes `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
+| OpsHub repository Actions secrets | manual Convex deploy + Worker deployment workflows | `CONVEX_DEPLOY_KEY`, `DASHBOARD_PASSWORD` (unique to OpsHub) |
+| Convex environment variables | `report.sweepPing`, `/flipwatches` | `HUB_URL` + `HUB_CRON_SECRET` + `HUB_WEBHOOK_SECRET` |
 
-`HUB_WEBHOOK_SECRET` must be the **same value** in OpsHub and in every studio.
+`HUB_WEBHOOK_SECRET` must be the **same value** in the Worker, Convex
+(`/flipwatches` read auth), and every project that signs requests to OpsHub. `HUB_CRON_SECRET` is a separate key shared only
+between the Worker and Convex for scheduled maintenance/report calls.
+`DASHBOARD_PASSWORD` is a separate operator-only password and must never be
+reused as either HMAC secret.
+
+The GitHub organization-level Cloudflare credentials are deployment credentials.
+They are not automatically copied into Worker runtime secrets.
 
 ## Required to run real productions
 
@@ -21,11 +30,14 @@ exact values needed to leave mock mode. **Do not paste secrets into chat or code
 | `GROQ_API_KEY` | Groq | chat completions; no special scope | writing stage |
 | `GEMINI_API_KEY` | Google AI | backup reasoning; generateContent | writing fallback |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare | account id (not a secret, but keep private) | images |
-| `CLOUDFLARE_API_TOKEN` | Cloudflare | Workers AI: Read + Edit (free tier) | images |
-| `TELEGRAM_BOT_TOKEN` | Telegram (BotFather) | one bot may serve all studios | delivery |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare | Worker deploy + D1/R2 provisioning; Workers AI permissions if studio image adapter uses it | deploy + images |
+| `TELEGRAM_BOT_TOKEN` | Telegram (BotFather) | one bot may serve all projects | delivery |
 | `TELEGRAM_CHAT_ID` | Telegram | numeric chat id | delivery |
-| `HUB_URL` | OpsHub | `https://<hub-host>` | event feed + job status |
-| `HUB_WEBHOOK_SECRET` | OpsHub | HMAC key for `/ingest`, `/jobs` | auth |
+| `TELEGRAM_WEBHOOK_SECRET` | Telegram | webhook secret token; required for inbound webhook requests | webhook auth |
+| `HUB_URL` | OpsHub | `https://<hub-host>` | Worker callbacks, studio event feed and Telegram webhook registration |
+| `HUB_WEBHOOK_SECRET` | OpsHub | HMAC key for project webhooks, job writes and file operations | auth |
+| `HUB_CRON_SECRET` | Operator-generated | HMAC key for Convex `/sweep` and `/report-tick` calls only | scheduled calls |
+| `DASHBOARD_PASSWORD` | Operator-generated | HTTP Basic password for dashboard and private operator/read APIs; stored as an org secret and injected into Worker on deploy | dashboard access |
 | `HUB_GITHUB_TOKEN` | GitHub | classic PAT with `repo` (or fine-grained: Contents read/write + Actions read/write) | dispatch + status |
 
 ## Required only for stock media
@@ -35,6 +47,21 @@ exact values needed to leave mock mode. **Do not paste secrets into chat or code
 | `PIXABAY_API_KEY` | Pixabay | read-only API key |
 
 Wikipedia needs no key.
+
+## Scheduled jobs (default-off)
+
+The Convex cron definitions remain present, but handlers return without doing
+work unless explicitly enabled in the Convex environment:
+
+| Variable | Effect when set to `true` |
+| --- | --- |
+| `STUDIO_SCHEDULING_ENABLED` | allows scheduled studio dispatches |
+| `WEEKLY_DIGEST_ENABLED` | sends the weekly Telegram operations digest |
+| `YOUTUBE_STATS_ENABLED` | polls the YouTube Data API and stores snapshots |
+
+Business Flip's scheduled Apify scan is separately gated by the repository
+variable `FLIP_SCHEDULING_ENABLED`; manual workflow dispatch remains available.
+No workflow in this deployment sets any of these flags.
 
 ## Publishing (deliberately not wired)
 
@@ -49,15 +76,28 @@ Publishing stays disabled in code regardless of credentials
 
 ## Setup sequence
 
-1. Create/confirm the Telegram bot, send it one message, read `getUpdates` for the chat id.
-2. Add `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` to each studio repo's Actions secrets.
-3. Add `GROQ_API_KEY`, `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`
-   to each studio repo (the Cloudflare free pool is shared).
-4. Generate `HUB_WEBHOOK_SECRET` once (for example `openssl rand -hex 32`) and store it
-   in OpsHub Sites secrets and every studio's Actions secrets.
-5. Set `HUB_URL` in each studio to the deployed hub origin.
-6. Add `HUB_GITHUB_TOKEN` to the OpsHub environment for dispatching.
-7. Deploy OpsHub, then verify:
+1. Keep one Telegram bot as the target for the OpsHub central interface.
+2. Put genuinely shared credentials in GitHub organization secrets scoped to
+   the public repositories; do not duplicate the same values in each public
+   studio repository.
+3. The private Rwanda repository is excluded by the current `Public repositories`
+   secret scope. Do not assume it can read those secrets; keep its credentials
+   separate unless the organization secret scope is deliberately changed.
+4. Until legacy studio notifications are fully routed through OpsHub, retain
+   only the repo-specific chat destination needed by each current workflow.
+5. Generate `HUB_WEBHOOK_SECRET` once and store the same value in the Worker,
+   Convex environment (for `/flipwatches`), and every project that signs requests.
+6. Generate `TELEGRAM_WEBHOOK_SECRET` once and store it in the Worker and the
+   OpsHub Actions secret used by `register-webhook.yml`.
+7. Generate `DASHBOARD_PASSWORD` (at least 32 random characters) and store it
+   as an OpsHub repository Actions secret (not an organization-wide secret). The deploy workflow
+   injects it into the Worker; it is not a duplicate of any HMAC key.
+8. Set `HUB_URL` to the deployed Worker origin and add `HUB_GITHUB_TOKEN`
+   to the Worker runtime for repository dispatch.
+9. If the Convex scheduled sweep is retained, set the matching `HUB_CRON_SECRET`
+   in the Convex environment and Worker runtime. The scheduled caller signs
+   `/sweep` and `/report-tick`; the Worker workflow does not deploy Convex.
+9. Deploy the Worker from the OpsHub `main` branch, then verify:
 
 ```bash
 curl -s https://<hub>/api-readiness | python3 -m json.tool   # names only, no values
@@ -77,8 +117,9 @@ curl -s https://<hub>/api-readiness | python3 -m json.tool   # names only, no va
 
 - No live AI generation has been executed in this workspace (no credentials).
 - No public publishing path is enabled, by design.
-- R2 (`FILES`) bucket is configured but not provisioned; renders currently live
-  only in the studio workspace.
+- Cloudflare deployment is separate from runtime provider setup. The deploy
+  workflow provisions/reuses D1 and R2, but the Worker still needs its runtime
+  secrets set before private routes and signed integrations become operational.
 
 ## Dashboard and verification tools
 

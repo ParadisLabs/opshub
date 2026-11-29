@@ -120,13 +120,13 @@ http.route({
   }),
 });
 
-// Flip Broker engine pulls its hunt list from here (token in query string).
+// Flip Broker engine pulls its hunt list with the shared OpsHub HMAC key in a header.
 http.route({
   path: "/flipwatches",
   method: "GET",
   handler: httpAction(async (ctx, req) => {
-    const expected = process.env.TELEGRAM_WEBHOOK_SECRET;
-    const token = new URL(req.url).searchParams.get("token") ?? "";
+    const expected = process.env.HUB_WEBHOOK_SECRET;
+    const token = req.headers.get("x-ops-hub-token") ?? "";
     if (!expected || token !== expected) {
       return new Response("forbidden", { status: 403 });
     }
