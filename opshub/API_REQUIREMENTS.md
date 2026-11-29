@@ -11,10 +11,10 @@ exact values needed to leave mock mode. **Do not paste secrets into chat or code
 | GitHub Actions secrets (per studio repo) | studio workflows | production pipelines |
 | Sites → Secrets (OpsHub preview + production) | OpsHub worker | hub runtime |
 | GitHub organization secrets | OpsHub Worker deployment workflow | deploy only; existing `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
-| Convex environment variables | `report.sweepPing` | scheduled calls to the Worker; `HUB_URL` + `HUB_CRON_SECRET` |
+| Convex environment variables | `report.sweepPing`, `/flipwatches` | `HUB_URL` + `HUB_CRON_SECRET` + `HUB_WEBHOOK_SECRET` |
 
-`HUB_WEBHOOK_SECRET` must be the **same value** in the Worker and every project
-that signs requests to OpsHub. `HUB_CRON_SECRET` is a separate key shared only
+`HUB_WEBHOOK_SECRET` must be the **same value** in the Worker, Convex
+(`/flipwatches` read auth), and every project that signs requests to OpsHub. `HUB_CRON_SECRET` is a separate key shared only
 between the Worker and Convex for scheduled maintenance/report calls.
 `DASHBOARD_PASSWORD` is a separate operator-only password and must never be
 reused as either HMAC secret.
@@ -79,8 +79,8 @@ Publishing stays disabled in code regardless of credentials
 2. Add `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` to each studio repo's Actions secrets.
 3. Add `GROQ_API_KEY`, `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`
    to each studio repo (the Cloudflare free pool is shared).
-4. Generate `HUB_WEBHOOK_SECRET` once and store it in the Worker and every
-   project Actions secret that signs requests to OpsHub.
+4. Generate `HUB_WEBHOOK_SECRET` once and store it in the Worker, Convex
+   environment, and every project Actions secret that signs requests to OpsHub.
 5. Generate `TELEGRAM_WEBHOOK_SECRET` once and store it in the Worker plus the
    OpsHub Actions secret used by `register-webhook.yml`.
 6. Set `HUB_URL` in each studio to the deployed hub origin.
