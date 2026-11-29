@@ -148,8 +148,14 @@ export function dashboardHtml(version = "3.3.0") {
   }
 
   function getJson(url) {
-    return fetch(url, { headers: { "accept": "application/json" } })
-      .then(function (r) { if (!r.ok) throw new Error(url + " → " + r.status); return r.json(); });
+    return fetch(url, {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "accept": "application/json" }
+    }).then(function (r) {
+      if (!r.ok) throw new Error(url + " → " + r.status);
+      return r.json();
+    });
   }
 
   function renderStudios(jobs) {
