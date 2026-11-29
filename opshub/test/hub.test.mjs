@@ -66,6 +66,7 @@ function makeEnv(extra = {}) {
     env: {
       DB: d1(sqlite),
       HUB_WEBHOOK_SECRET: SECRET,
+      HUB_CRON_SECRET: "test-cron-secret",
       DASHBOARD_PASSWORD: "dashboard-test-password",
       GITHUB_OWNER: OWNER,
       TELEGRAM_BOT_TOKEN: "", // no bot token: sends are skipped, no network
@@ -86,6 +87,16 @@ const get = (path, env) => app.request(path, { headers: { authorization: AUTH } 
 const getUnauthenticated = (path, env) => app.request(path, {}, env);
 
 const sign = (raw) => "sha256=" + createHmac("sha256", SECRET).update(raw).digest("hex");
+const CRON_SECRET = "test-cron-secret";
+const signCron = (raw) => "sha256=" + createHmac("sha256", CRON_SECRET).update(raw).digest("hex");
+const signedCronPost = (path, body, env) => {
+  const raw = typeof body === "string" ? body : JSON.stringify(body);
+  return app.request(path, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-hub-cron-signature": signCron(raw) },
+    body: raw,
+  }, env);
+};
 const signedPost = (path, body, env) => {
   const raw = typeof body === "string" ? body : JSON.stringify(body);
   return app.request(path, {
@@ -216,14 +227,14 @@ describe("ingest: unsigned events are rejected when the secret is missing", () =
     assert.equal((await get("/settings", env)).status, 503);
   });
 
-  test("set-owner rejects no-secret attempts before any owner is registered", async () => {
+  test("operator can register the report owner without sharing the project HMAC key", async () => {
     const { env } = makeEnv({ HUB_WEBHOOK_SECRET: "" });
     const res = await app.request("/set-owner", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: AUTH },
       body: JSON.stringify({ chat_id: 123 }),
     }, env);
-    assert.equal(res.status, 503);
+    assert.equal(res.status, 200);
   });
 
 // ==========================================================================
@@ -293,13 +304,21 @@ describe("telegram button acks -> /acks relay", () => {
 describe("private HTTP surface authorization", () => {
   test("unsigned scheduled and diagnostic mutations are rejected", async () => {
     const { env } = makeEnv();
-    for (const path of ["/sweep", "/report-tick", "/debug-dispatch", "/set-webhook", "/debug-ai"]) {
+    for (const path of ["/sweep", "/report-tick"]) {
       const res = await app.request(path, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: "",
       }, env);
-      assert.equal(res.status, 401, path + " must require HMAC");
+      assert.equal(res.status, 401, path + " must require the dedicated cron HMAC");
+    }
+    for (const path of ["/debug-dispatch", "/set-webhook", "/debug-ai"]) {
+      const res = await app.request(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      }, env);
+      assert.equal(res.status, 401, path + " must require operator Basic auth");
     }
     const owner = await app.request("/set-owner", {
       method: "POST",
@@ -327,7 +346,7 @@ describe("private HTTP surface authorization", () => {
     const { env } = makeEnv();
     const denied = await app.request("/report-tick", { method: "POST", body: "" }, env);
     assert.equal(denied.status, 401);
-    const accepted = await signedPost("/report-tick", "", env);
+    const accepted = await signedCronPost("/report-tick", "", env);
     assert.equal(accepted.status, 200);
     assert.equal((await accepted.json()).skipped, "no owner registered");
   });
@@ -393,7 +412,7 @@ describe("reminders: set, list, delete-is-final, sweep", () => {
     assert.match(first.reply, /cancelled/);
     const again = await (await cmd("/delete 1", env)).json();
     assert.match(again.reply, /No active reminder/);
-    const afterSweep = await (await signedPost("/sweep", {}, env)).json();
+    const afterSweep = await (await signedCronPost("/sweep", {}, env)).json();
     assert.equal(afterSweep.fired, 0, "cancelled reminder must not fire");
   });
 
@@ -405,11 +424,11 @@ describe("reminders: set, list, delete-is-final, sweep", () => {
       "INSERT INTO reminders(chat_id, text, due_at, repeat_h, active, created_at) VALUES(?,?,?,0,1,?)"
     ).run("777", "due job", past, past);
     // make sure the tables exist before we query them through the worker
-    const first = await (await signedPost("/sweep", {}, env)).json();
+    const first = await (await signedCronPost("/sweep", {}, env)).json();
     assert.equal(first.fired, 1);
     const row = sqlite.prepare("SELECT active FROM reminders WHERE id = 1").get();
     assert.equal(Number(row.active), 0);
-    const second = await (await signedPost("/sweep", {}, env)).json();
+    const second = await (await signedCronPost("/sweep", {}, env)).json();
     assert.equal(second.fired, 0, "one-shot must not fire twice");
   });
 
@@ -420,7 +439,7 @@ describe("reminders: set, list, delete-is-final, sweep", () => {
     sqlite.prepare(
       "INSERT INTO reminders(chat_id, text, due_at, repeat_h, active, created_at) VALUES(?,?,?,24,1,?)"
     ).run("777", "every day", past, past);
-    const res = await (await signedPost("/sweep", {}, env)).json();
+    const res = await (await signedCronPost("/sweep", {}, env)).json();
     assert.equal(res.fired, 1);
     const row = sqlite.prepare("SELECT active, due_at FROM reminders WHERE id = 1").get();
     assert.equal(Number(row.active), 1, "repeating stays active");
@@ -429,7 +448,7 @@ describe("reminders: set, list, delete-is-final, sweep", () => {
 
   test("sweep is safe with no database work to do and reports its counters", async () => {
     const { env } = makeEnv();
-    const res = await signedPost("/sweep", {}, env);
+    const res = await signedCronPost("/sweep", {}, env);
     assert.equal(res.status, 200);
     const j = await res.json();
     assert.equal(j.status, "ok");
