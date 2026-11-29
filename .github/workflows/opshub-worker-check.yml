@@ -24,3 +24,5 @@ jobs:
         run: npm test --prefix opshub
       - name: Check Cloudflare Worker syntax
         run: for f in opshub/worker/*.js; do node --check "$f"; done
+      - name: Check Convex TypeScript syntax
+        run: npx --yes esbuild@0.24.2 convex/*.ts --outdir=/tmp/opshub-convex-syntax --format=esm --platform=neutral
