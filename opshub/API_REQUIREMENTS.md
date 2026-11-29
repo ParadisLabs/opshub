@@ -47,6 +47,21 @@ They are not automatically copied into Worker runtime secrets.
 
 Wikipedia needs no key.
 
+## Scheduled jobs (default-off)
+
+The Convex cron definitions remain present, but handlers return without doing
+work unless explicitly enabled in the Convex environment:
+
+| Variable | Effect when set to `true` |
+| --- | --- |
+| `STUDIO_SCHEDULING_ENABLED` | allows scheduled studio dispatches |
+| `WEEKLY_DIGEST_ENABLED` | sends the weekly Telegram operations digest |
+| `YOUTUBE_STATS_ENABLED` | polls the YouTube Data API and stores snapshots |
+
+Business Flip's scheduled Apify scan is separately gated by the repository
+variable `FLIP_SCHEDULING_ENABLED`; manual workflow dispatch remains available.
+No workflow in this deployment sets any of these flags.
+
 ## Publishing (deliberately not wired)
 
 | Variable | Provider | Scope | Gate |
