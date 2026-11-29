@@ -41,8 +41,9 @@ Worker runtime secrets are separate from GitHub's deployment credentials. Set ea
 | `HUB_WEBHOOK_SECRET` | HMAC key for project events, job writes and file operations | Worker + project secrets |
 | `HUB_CRON_SECRET` | separate HMAC key for scheduled `/sweep` and `/report-tick` calls | Worker + Convex environment |
 | `DASHBOARD_PASSWORD` | HTTP Basic password protecting dashboard and private operator APIs | Worker secret |
-| `TELEGRAM_BOT_TOKEN` | `/approve` `/cancel` `/status` commands and alerts | Worker (optional for dispatch-only) |
+| `TELEGRAM_BOT_TOKEN` | commands, alerts and webhook registration | Worker + OpsHub Actions secret |
 | `TELEGRAM_CHAT_ID` | chat allowed to approve | Worker |
+| `TELEGRAM_WEBHOOK_SECRET` | required Telegram webhook request authentication | Worker + OpsHub Actions secret |
 | `HUB_GITHUB_TOKEN` | repository_dispatch to the studios (repo scope) | Worker |
 | `CLOUDFLARE_API_TOKEN` | GitHub Actions deploy + D1/R2 provisioning | GitHub organization secret; scoped to OpsHub |
 | `CLOUDFLARE_ACCOUNT_ID` | same | GitHub organization secret; scoped to OpsHub |
