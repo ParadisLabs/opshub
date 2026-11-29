@@ -47,6 +47,18 @@ describe("dashboard", () => {
     assert.ok(!html.includes("sk-also-must-not-appear"));
   });
 
+
+  test("fails closed when dashboard password is missing or invalid", async () => {
+    const db = d1(new DatabaseSync(":memory:"));
+    const missing = await app.request("/dashboard", {}, { DB: db });
+    assert.equal(missing.status, 503);
+    const invalid = await app.request("/dashboard", {
+      headers: { authorization: "Basic d3Jvbmc6cGFzcw==" },
+    }, { DB: db, DASHBOARD_PASSWORD: "dashboard-test-password" });
+    assert.equal(invalid.status, 401);
+    assert.match(invalid.headers.get("www-authenticate") || "", /Basic/);
+  });
+
   test("dashboard performs no server-side fetches", async () => {
     const env = { DB: d1(new DatabaseSync(":memory:")), HUB_WEBHOOK_SECRET: "x", DASHBOARD_PASSWORD: "dashboard-test-password" };
     const res = await app.request("/dashboard", {}, env);
