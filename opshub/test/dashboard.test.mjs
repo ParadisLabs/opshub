@@ -61,7 +61,7 @@ describe("dashboard", () => {
 
   test("dashboard performs no server-side fetches", async () => {
     const env = { DB: d1(new DatabaseSync(":memory:")), HUB_WEBHOOK_SECRET: "x", DASHBOARD_PASSWORD: "dashboard-test-password" };
-    const res = await app.request("/dashboard", {}, env);
+    const res = await app.request("/dashboard", { headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" } }, env);
     assert.equal(res.status, 200);
     await res.text();
   });
