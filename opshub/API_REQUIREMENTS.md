@@ -13,10 +13,11 @@ exact values needed to leave mock mode. **Do not paste secrets into chat or code
 | GitHub organization secrets | OpsHub Worker deployment workflow | deploy only; existing `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
 | Convex environment variables | `report.sweepPing` | scheduled calls to the Worker; `HUB_URL` + `HUB_WEBHOOK_SECRET` |
 
-`HUB_WEBHOOK_SECRET` must be the **same value** in the Worker, Convex (if its
-scheduled sweep is enabled), and every project that signs requests to OpsHub.
+`HUB_WEBHOOK_SECRET` must be the **same value** in the Worker and every project
+that signs requests to OpsHub. `HUB_CRON_SECRET` is a separate key shared only
+between the Worker and Convex for scheduled maintenance/report calls.
 `DASHBOARD_PASSWORD` is a separate operator-only password and must never be
-reused as the HMAC secret.
+reused as either HMAC secret.
 
 The GitHub organization-level Cloudflare credentials are deployment credentials.
 They are not automatically copied into Worker runtime secrets.
@@ -32,7 +33,8 @@ They are not automatically copied into Worker runtime secrets.
 | `TELEGRAM_BOT_TOKEN` | Telegram (BotFather) | one bot may serve all studios | delivery |
 | `TELEGRAM_CHAT_ID` | Telegram | numeric chat id | delivery |
 | `HUB_URL` | OpsHub | `https://<hub-host>` | event feed + job status |
-| `HUB_WEBHOOK_SECRET` | OpsHub | HMAC key for project webhooks, job writes, file operations and signed scheduled calls | auth |
+| `HUB_WEBHOOK_SECRET` | OpsHub | HMAC key for project webhooks, job writes and file operations | auth |
+| `HUB_CRON_SECRET` | Operator-generated | HMAC key for Convex `/sweep` and `/report-tick` calls only | scheduled calls |
 | `DASHBOARD_PASSWORD` | Operator-generated | HTTP Basic password for dashboard and private operator/read APIs | dashboard access |
 | `HUB_GITHUB_TOKEN` | GitHub | classic PAT with `repo` (or fine-grained: Contents read/write + Actions read/write) | dispatch + status |
 
@@ -66,8 +68,8 @@ Publishing stays disabled in code regardless of credentials
 5. Set `HUB_URL` in each studio to the deployed hub origin.
 6. Add `HUB_GITHUB_TOKEN` to the OpsHub Worker runtime for repository dispatch.
 7. If the Convex scheduled sweep is retained, set `HUB_URL` and the matching
-   `HUB_WEBHOOK_SECRET` in the Convex environment; the scheduled caller signs
-   `/sweep` and `/report-tick` requests. The Worker deployment workflow does
+   `HUB_CRON_SECRET` in the Convex environment and Worker runtime; the scheduled
+   caller signs `/sweep` and `/report-tick` requests. The Worker deployment workflow does
    not deploy Convex or change its cron configuration.
 8. Deploy the Worker from the OpsHub `main` branch, then verify:
 
