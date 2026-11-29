@@ -2682,8 +2682,6 @@ app.post("/set-owner", async (ctx) => {
     const body = await ctx.req.json();
     if (!body.chat_id) return ctx.json({ error: "chat_id required" }, 400);
     await ensureTables(ctx.env.DB);
-    const cur = await kvGet(ctx.env.DB, "report_owner");
-    const curChat = cur ? JSON.parse(cur).chat : null;
     await kvSet(ctx.env.DB, "report_owner", { chat: String(body.chat_id), setAt: Date.now() });
     return ctx.json({ status: "ok", owner: String(body.chat_id) });
   } catch (e) {
