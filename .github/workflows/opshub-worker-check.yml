@@ -22,6 +22,9 @@ jobs:
         run: npm ci --prefix opshub
       - name: Run existing OpsHub tests
         run: npm test --prefix opshub
+      - name: Run read-only deployment preflight
+        working-directory: opshub
+        run: npm run preflight
       - name: Check Cloudflare Worker syntax
         run: for f in opshub/worker/*.js; do node --check "$f"; done
       - name: Check Convex TypeScript syntax
