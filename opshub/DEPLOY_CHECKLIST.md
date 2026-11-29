@@ -56,7 +56,8 @@ Repository variables already in `wrangler.jsonc`: `GITHUB_OWNER`, `FILES_BUCKET`
 Generate a unique dashboard password (do not reuse either HMAC secret), then
 store the generated value as the repository Actions secret `DASHBOARD_PASSWORD`
 in `ParadisLabs/opshub` only. The deploy workflow installs it into the
-Worker after deployment and refuses to deploy if it is missing:
+Worker after deployment and refuses to deploy if it is missing. Dashboard
+login uses HTTP Basic username `operator` and this password:
 
 ```bash
 openssl rand -hex 32
