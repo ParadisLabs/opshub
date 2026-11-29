@@ -21,12 +21,14 @@ crons.interval("studio schedules", { minutes: 5 }, internal.dispatch.runDueSched
 // morning/evening report windows (all timed in the user's local timezone).
 crons.interval("hub sweep + report", { minutes: 5 }, internal.report.sweepPing);
 
+// Scheduled digest remains dormant unless WEEKLY_DIGEST_ENABLED=true.
 crons.weekly(
   "weekly ops digest",
   { dayOfWeek: "sunday", hourUTC: 17, minuteUTC: 0 }, // 19:00 Nicosia in winter; 20:00 in summer (fixed UTC cron)
   internal.digest.weeklyDigest
 );
 
+// YouTube Data API polling remains dormant unless YOUTUBE_STATS_ENABLED=true.
 crons.daily(
   "youtube stats pull",
   { hourUTC: 5, minuteUTC: 17 },
