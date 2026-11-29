@@ -361,7 +361,7 @@ export const tick = internalAction({
  */
 export const sweepPing = internalAction({
   handler: async () => {
-    const baseUrl = String(process.env.HUB_URL || "").replace(/\\/+$/, "");
+    const baseUrl = String(process.env.HUB_URL || "").replace(/\/+$/, "");
     const secret = String(process.env.HUB_CRON_SECRET || "");
     if (!baseUrl || !secret) {
       return { error: "HUB_URL or HUB_CRON_SECRET is not configured" };
