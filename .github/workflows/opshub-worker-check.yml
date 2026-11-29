@@ -23,4 +23,4 @@ jobs:
       - name: Run existing OpsHub tests
         run: npm test --prefix opshub
       - name: Check Cloudflare Worker syntax
-        run: node --check opshub/worker/index.js
+        run: for f in opshub/worker/*.js; do node --check "$f"; done
