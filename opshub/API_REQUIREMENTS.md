@@ -26,6 +26,7 @@ exact values needed to leave mock mode. **Do not paste secrets into chat or code
 | `TELEGRAM_CHAT_ID` | Telegram | numeric chat id | delivery |
 | `HUB_URL` | OpsHub | `https://<hub-host>` | event feed + job status |
 | `HUB_WEBHOOK_SECRET` | OpsHub | HMAC key for `/ingest`, `/jobs` | auth |
+| `DASHBOARD_PASSWORD` | Operator-generated | HTTP Basic password for `/dashboard`, `/jobs*`, and `/api-readiness` | dashboard access |
 | `HUB_GITHUB_TOKEN` | GitHub | classic PAT with `repo` (or fine-grained: Contents read/write + Actions read/write) | dispatch + status |
 
 ## Required only for stock media
