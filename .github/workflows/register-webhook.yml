@@ -1,15 +1,35 @@
 name: Register Telegram webhook
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   register:
     runs-on: ubuntu-latest
     steps:
-      - name: setWebhook
+      - name: Validate webhook configuration
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          HUB_URL: ${{ secrets.HUB_URL }}
         run: |
-          curl -s "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/setWebhook" \
-            -d "url=${{ secrets.HUB_URL }}/telegram" \
-            -d "secret_token=${{ secrets.TELEGRAM_WEBHOOK_SECRET }}" \
-            -d "allowed_updates=[\"message\",\"callback_query\"]"
+          test -n "$TELEGRAM_BOT_TOKEN" || { echo "::error::TELEGRAM_BOT_TOKEN is missing."; exit 1; }
+          test -n "$TELEGRAM_WEBHOOK_SECRET" || { echo "::error::TELEGRAM_WEBHOOK_SECRET is missing."; exit 1; }
+          [[ "$TELEGRAM_WEBHOOK_SECRET" =~ ^[A-Za-z0-9_-]{1,256}$ ]] || { echo "::error::TELEGRAM_WEBHOOK_SECRET contains unsupported characters."; exit 1; }
+          [[ "$HUB_URL" =~ ^https:// ]] || { echo "::error::HUB_URL must be an HTTPS origin."; exit 1; }
+      - name: Register webhook with Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          HUB_URL: ${{ secrets.HUB_URL }}
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
+            --data-urlencode "url=${HUB_URL%/}/telegram" \
+            --data-urlencode "secret_token=${TELEGRAM_WEBHOOK_SECRET}" \
+            --data-urlencode 'allowed_updates=["message","callback_query"]'
           echo
-          curl -s "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/getWebhookInfo"
+          curl --fail-with-body --silent --show-error \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo"
+          echo
