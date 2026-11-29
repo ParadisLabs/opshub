@@ -338,6 +338,18 @@ async function requireHubSignature(ctx, rawBody) {
   return null;
 }
 
+async function requireCronSignature(ctx, rawBody) {
+  const secret = String(ctx.env.HUB_CRON_SECRET || "");
+  if (!secret) return ctx.json({ error: "hub cron authentication is not configured" }, 503);
+  const valid = await verifySignature(
+    rawBody,
+    ctx.req.header("x-hub-cron-signature") || "",
+    secret
+  );
+  if (!valid) return ctx.json({ error: "invalid cron signature" }, 401);
+  return null;
+}
+
 function requireOperator(ctx) {
   return dashboardAuthResponse(ctx);
 }
@@ -2305,7 +2317,7 @@ app.post("/acks", async (ctx) => {
 // ---------------- sweep: Convex cron pings this every 5 minutes ----------------
 app.post("/sweep", async (ctx) => {
   const raw = await ctx.req.text();
-  const denied = await requireHubSignature(ctx, raw);
+  const denied = await requireCronSignature(ctx, raw);
   if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
@@ -2512,8 +2524,7 @@ app.get("/tg-webhook-info", async (ctx) => {
 // directly with its own TELEGRAM_BOT_TOKEN so Telegram can resolve the
 // webhook URL from the same network the worker is reachable on).
 app.post("/set-webhook", async (ctx) => {
-  const raw = await ctx.req.text();
-  const denied = await requireHubSignature(ctx, raw);
+  const denied = requireOperator(ctx);
   if (denied) return denied;
   const tok = (ctx.env.TELEGRAM_BOT_TOKEN || "").trim();
   if (!tok) return ctx.json({ error: "no bot token configured" }, 500);
@@ -2614,7 +2625,7 @@ app.get("/report", async (ctx) => {
 // Windows + per-day dedup bound it to at most 2 messages/day.
 app.post("/report-tick", async (ctx) => {
   const raw = await ctx.req.text();
-  const denied = await requireHubSignature(ctx, raw);
+  const denied = await requireCronSignature(ctx, raw);
   if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
@@ -2664,22 +2675,15 @@ app.post("/reminders", async (ctx) => {
 
 // First-set is open (registers the report owner); changing needs the secret.
 app.post("/set-owner", async (ctx) => {
-  const raw = await ctx.req.text();
-  const denied = await requireHubSignature(ctx, raw);
+  const denied = requireOperator(ctx);
   if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
-    const body = JSON.parse(raw);
+    const body = await ctx.req.json();
     if (!body.chat_id) return ctx.json({ error: "chat_id required" }, 400);
     await ensureTables(ctx.env.DB);
     const cur = await kvGet(ctx.env.DB, "report_owner");
     const curChat = cur ? JSON.parse(cur).chat : null;
-    const secret = ctx.env.HUB_WEBHOOK_SECRET;
-    if (!secret) {
-      return ctx.json(HTTP_UNAVAILABLE, 503);
-    }
-    const authed = !curChat || body.secret === secret || String(body.chat_id) === String(curChat);
-    if (!authed) return ctx.json({ error: "owner already set — pass secret to change" }, 403);
     await kvSet(ctx.env.DB, "report_owner", { chat: String(body.chat_id), setAt: Date.now() });
     return ctx.json({ status: "ok", owner: String(body.chat_id) });
   } catch (e) {
@@ -2712,11 +2716,10 @@ app.get("/settings", async (ctx) => {
 
 // ---------------- debug/admin ----------------
 app.post("/debug-dispatch", async (ctx) => {
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   try {
-    const raw = await ctx.req.text();
-    const denied = await requireHubSignature(ctx, raw);
-    if (denied) return denied;
-    const body = JSON.parse(raw);
+    const body = await ctx.req.json();
     const repo = body.repo || "faceless-studio";
     const token = ctx.env.HUB_GITHUB_TOKEN;
     if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN not set" }, 500);
@@ -2740,11 +2743,10 @@ app.get("/init-db", async (ctx) => {
 });
 
 app.post("/debug-ai", async (ctx) => {
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   try {
-    const raw = await ctx.req.text();
-    const denied = await requireHubSignature(ctx, raw);
-    if (denied) return denied;
-    const body = JSON.parse(raw);
+    const body = await ctx.req.json();
     const groqKey = ctx.env.GROQ_API_KEY;
     if (!groqKey) return ctx.json({ error: "GROQ_API_KEY not set" }, 500);
     const reply = await callGroq(groqKey, [
