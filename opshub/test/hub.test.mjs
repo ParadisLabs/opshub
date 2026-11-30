@@ -404,7 +404,7 @@ describe("telegram routes and commands", () => {
   });
 
   test("dashboard saved-deal sync reads Flip state without marketplace discovery", async () => {
-    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
+    const { env, sqlite } = makeEnv();
     const state = { deals: {
       "deal-a": { title: "PS5", asking: 300, status: "found", watch: "ps5", opened_ts: 100 },
       "deal-b": { title: "MacBook", asking: 250, status: "contacted", watch: "mac", opened_ts: 101 },
@@ -413,10 +413,8 @@ describe("telegram routes and commands", () => {
     let requested = "";
     globalThis.fetch = async (url, init) => {
       requested = String(url);
-      assert.equal(init.headers.Authorization, "Bearer test-github-token");
-      return new Response(JSON.stringify({
-        content: Buffer.from(JSON.stringify(state)).toString("base64"),
-      }), { status: 200, headers: { "content-type": "application/json" } });
+      assert.match(String(url), /raw\.githubusercontent\.com\/ParadisLabs\/business-flip-\/main\/data\/state\.json/);
+      return new Response(JSON.stringify(state), { status: 200, headers: { "content-type": "application/json" } });
     };
     try {
       const res = await app.request("/dashboard/sync/flip", {
@@ -429,7 +427,7 @@ describe("telegram routes and commands", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
-    assert.match(requested, /ParadisLabs\/business-flip-\/contents\/data\/state\.json/);
+    assert.match(requested, /raw\.githubusercontent\.com\/ParadisLabs\/business-flip-\/main\/data\/state\.json/);
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM events WHERE type LIKE 'flip.%'").get().n, 3);
     const job = sqlite.prepare("SELECT service, status, kind FROM jobs WHERE service = 'business-flip-'").get();
     assert.equal(job.service, "business-flip-");

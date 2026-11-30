@@ -2990,26 +2990,13 @@ app.post("/dashboard/sync/flip", async (ctx) => {
   // Read the canonical saved state through the existing OpsHub GitHub token.
   // This avoids depending on a possibly stale repo-level webhook secret and
   // never starts Apify discovery, seller contact, purchases or Telegram polling.
-  const token = String(ctx.env.HUB_GITHUB_TOKEN || "").trim();
-  if (!token) return ctx.json({ error: "OpsHub GitHub read access is not configured" }, 503);
   try {
     const response = await fetch(
-      "https://api.github.com/repos/ParadisLabs/business-flip-/contents/data/state.json?ref=main",
-      { headers: {
-        Authorization: "Bearer " + token,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "ParadisLabs-OpsHub",
-      } }
+      "https://raw.githubusercontent.com/ParadisLabs/business-flip-/main/data/state.json",
+      { headers: { Accept: "application/json", "User-Agent": "ParadisLabs-OpsHub" } }
     );
-    if (!response.ok) return ctx.json({ error: "Could not read Business Flip state", status: response.status }, 502);
-    const file = await response.json();
-    if (!file || typeof file.content !== "string") {
-      return ctx.json({ error: "Business Flip state file had no readable content" }, 502);
-    }
-    const binary = atob(file.content.replace(/\\s/g, ""));
-    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
-    const state = JSON.parse(new TextDecoder().decode(bytes));
+    if (!response.ok) return ctx.json({ error: "Could not read public Business Flip state", status: response.status }, 502);
+    const state = await response.json();
     const saved = state && state.deals && typeof state.deals === "object" ? state.deals : {};
     const entries = Object.entries(saved);
     if (!entries.length) return ctx.json({ error: "No saved deals found in Business Flip state" }, 404);

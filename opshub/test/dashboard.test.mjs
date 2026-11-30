@@ -44,7 +44,7 @@ describe("dashboard", () => {
     assert.equal(res.headers.get("cache-control"), "no-store");
     const html = await res.text();
     for (const marker of ["Live Command Centre", "Weather", "System pulse", "Engine health",
-                          "Business Flip", "Studio launchpad", "Run synthetic video test", "Approve next stage", "Publishing desk", "Publish approved video", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
+                          "Business Flip", "Studio launchpad", "Run synthetic video test", "First visit: importing saved Business Flip deals", "Approve next stage", "Publishing desk", "Publish approved video", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
       assert.ok(html.includes(marker), "missing marker: " + marker);
     }
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
@@ -104,7 +104,6 @@ describe("dashboard", () => {
     const sqlite = new DatabaseSync(":memory:");
     const env = {
       DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password",
-      HUB_GITHUB_TOKEN: "test-read-token",
     };
     const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
     const state = { deals: {
@@ -115,11 +114,8 @@ describe("dashboard", () => {
     let calls = 0;
     globalThis.fetch = async (url, options) => {
       calls += 1;
-      assert.match(String(url), /business-flip-\/contents\/data\/state\.json/);
-      assert.equal(options.headers.Authorization, "Bearer test-read-token");
-      return new Response(JSON.stringify({
-        content: Buffer.from(JSON.stringify(state)).toString("base64"),
-      }), { status: 200, headers: { "content-type": "application/json" } });
+      assert.match(String(url), /raw\.githubusercontent\.com\/ParadisLabs\/business-flip-\/main\/data\/state\.json/);
+      return new Response(JSON.stringify(state), { status: 200, headers: { "content-type": "application/json" } });
     };
     try {
       const first = await app.request("/dashboard/sync/flip", { method: "POST", headers }, env);
