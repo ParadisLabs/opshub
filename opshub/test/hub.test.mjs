@@ -265,7 +265,7 @@ describe("telegram button acks -> /acks relay", () => {
   });
 
   test("Business Flip buttons dispatch through the OpsHub bot without a second poller", async () => {
-    const { env, sqlite } = makeEnv();
+    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
     let dispatch = null;
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
