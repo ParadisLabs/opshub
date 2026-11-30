@@ -2814,7 +2814,9 @@ app.get("/dashboard/data", async (ctx) => {
     const productionRows = (productions.results || []).map((row) => {
       let qa = {};
       try { qa = JSON.parse(row.qa || "{}"); } catch (_) { qa = {}; }
-      return { ...row, qa };
+      const output = /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+$/.test(String(row.output || ""))
+        ? row.output : "";
+      return { ...row, qa, ...(output ? { output } : { output: undefined }) };
     });
 
     // Rebuild each deal's latest state from the immutable, deduplicated event stream.
