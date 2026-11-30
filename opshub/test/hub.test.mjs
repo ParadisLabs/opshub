@@ -265,7 +265,7 @@ describe("telegram button acks -> /acks relay", () => {
   });
 
   test("Business Flip buttons dispatch through the OpsHub bot without a second poller", async () => {
-    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
+    const { env, sqlite } = makeEnv();
     let dispatch = null;
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
@@ -413,10 +413,8 @@ describe("telegram routes and commands", () => {
     let requested = "";
     globalThis.fetch = async (url, init) => {
       requested = String(url);
-      assert.equal(init.headers.Authorization, "Bearer test-github-token");
-      return new Response(JSON.stringify({
-        content: Buffer.from(JSON.stringify(state)).toString("base64"),
-      }), { status: 200, headers: { "content-type": "application/json" } });
+      assert.match(String(url), /raw\.githubusercontent\.com\/ParadisLabs\/business-flip-\/main\/data\/state\.json/);
+      return new Response(JSON.stringify(state), { status: 200, headers: { "content-type": "application/json" } });
     };
     try {
       const res = await app.request("/dashboard/sync/flip", {
