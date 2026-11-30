@@ -44,7 +44,7 @@ describe("dashboard", () => {
     assert.equal(res.headers.get("cache-control"), "no-store");
     const html = await res.text();
     for (const marker of ["Live Command Centre", "Weather", "System pulse", "Engine health",
-                          "Business Flip", "Studio launchpad", "Run synthetic video test", "First visit: importing saved Business Flip deals", "Approve next stage", "Publishing desk", "Publish approved video", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
+                          "Business Flip", "Studio launchpad", "Run synthetic video test", "First visit: importing saved Business Flip deals", "Approve next stage", "Publishing desk", "Queue publish request", "Actual upload disabled", "No platform upload", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
       assert.ok(html.includes(marker), "missing marker: " + marker);
     }
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
@@ -98,6 +98,131 @@ describe("dashboard", () => {
     assert.equal(data.deals.length, 1);
     assert.equal(data.deals[0].status, "contacted");
     assert.equal(data.deals[0].asking, 300);
+  });
+
+  test("publish request queue is approval-gated, idempotent and never uploads", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    const env = { DB: db, DASHBOARD_PASSWORD: "dashboard-test-password" };
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+      "content-type": "application/json",
+    };
+    const warm = await app.request("/dashboard/data", { headers }, env);
+    assert.equal(warm.status, 200);
+    const qa = JSON.stringify({ verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] });
+    sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("episode-approved", "trendscope", "AI agents", "approved", "approval", 100, "approved",
+        "https://github.com/ParadisLabs/faceless-studio/actions/runs/123", qa, 100, 100, 100);
+    const body = JSON.stringify({
+      job_id: "episode-approved", platform: "youtube",
+      channel_key: "youtube-primary", visibility: "private",
+    });
+    const first = await app.request("/dashboard/publish-request", { method: "POST", headers, body }, env);
+    assert.equal(first.status, 202);
+    const result = await first.json();
+    assert.equal(result.upload_attempted, false);
+    assert.equal(result.duplicate, false);
+    assert.equal(result.request.status, "needs_user_action");
+    assert.match(result.message, /No upload or external dispatch/);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM platform_posts").get().n, 1);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'publish_request'").get().n, 1);
+
+    const duplicate = await app.request("/dashboard/publish-request", { method: "POST", headers, body }, env);
+    assert.equal(duplicate.status, 200);
+    assert.equal((await duplicate.json()).duplicate, true);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM platform_posts").get().n, 1);
+
+    const snapshot = await app.request("/dashboard/data", { headers }, env);
+    const data = await snapshot.json();
+    assert.equal(data.publishing.enabled, false);
+    assert.equal(data.publishing.requests.length, 1);
+    assert.equal(data.publishing.requests[0].status, "needs_user_action");
+  });
+
+  test("publish request rejects unapproved and synthetic productions", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    const env = { DB: db, DASHBOARD_PASSWORD: "dashboard-test-password" };
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+      "content-type": "application/json",
+    };
+    await app.request("/dashboard/data", { headers }, env);
+    const output = "https://github.com/ParadisLabs/faceless-studio/actions/runs/123";
+    const insert = (id, status, approvedAt, qa) => sqlite.prepare(
+      "INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+    ).run(id, "trendscope", id, status, "approval", 100, "test", output, JSON.stringify(qa), approvedAt, 100, 100);
+    insert("episode-pending", "awaiting_approval", null,
+      { verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] });
+    insert("episode-synthetic", "approved", 100,
+      { verdict: "pass", synthetic: true, publishable: false, blocking_failures: [] });
+    sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("episode-wrong-repo", "trendscope", "AI agents", "approved", "approval", 100, "approved",
+        "https://github.com/example/other/actions/runs/123",
+        JSON.stringify({ verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] }), 100, 100, 100);
+    for (const id of ["episode-pending", "episode-synthetic", "episode-wrong-repo"]) {
+      const res = await app.request("/dashboard/publish-request", {
+        method: "POST", headers,
+        body: JSON.stringify({ job_id: id, platform: "youtube", channel_key: "youtube-primary", visibility: "private" }),
+      }, env);
+      assert.equal(res.status, 409);
+    }
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM platform_posts").get().n, 0);
+  });
+
+  test("publish request respects the global emergency stop", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    const env = { DB: db, DASHBOARD_PASSWORD: "dashboard-test-password" };
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+      "content-type": "application/json",
+    };
+    await app.request("/dashboard/data", { headers }, env);
+    sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("episode-approved", "trendscope", "AI agents", "approved", "approval", 100, "approved",
+        "https://github.com/ParadisLabs/faceless-studio/actions/runs/123",
+        JSON.stringify({ verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] }), 100, 100, 100);
+    const stopped = await app.request("/dashboard/stop", { method: "POST", headers }, env);
+    assert.equal(stopped.status, 200);
+    const res = await app.request("/dashboard/publish-request", {
+      method: "POST", headers,
+      body: JSON.stringify({ job_id: "episode-approved", platform: "youtube", channel_key: "youtube-primary", visibility: "private" }),
+    }, env);
+    assert.equal(res.status, 423);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM platform_posts").get().n, 0);
+  });
+
+  test("publish request enforces private YouTube and inbox-only TikTok visibility", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    const env = { DB: db, DASHBOARD_PASSWORD: "dashboard-test-password" };
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+      "content-type": "application/json",
+    };
+    await app.request("/dashboard/data", { headers }, env);
+    sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("episode-approved", "trendscope", "AI agents", "approved", "approval", 100, "approved",
+        "https://github.com/ParadisLabs/faceless-studio/actions/runs/123",
+        JSON.stringify({ verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] }), 100, 100, 100);
+    const invalid = await app.request("/dashboard/publish-request", {
+      method: "POST", headers,
+      body: JSON.stringify({ job_id: "episode-approved", platform: "youtube", channel_key: "youtube-primary", visibility: "public" }),
+    }, env);
+    assert.equal(invalid.status, 400);
+    const tiktokDirect = await app.request("/dashboard/publish-request", {
+      method: "POST", headers,
+      body: JSON.stringify({ job_id: "episode-approved", platform: "tiktok", channel_key: "tiktok-primary", visibility: "public" }),
+    }, env);
+    assert.equal(tiktokDirect.status, 400);
+    const inbox = await app.request("/dashboard/publish-request", {
+      method: "POST", headers,
+      body: JSON.stringify({ job_id: "episode-approved", platform: "tiktok", channel_key: "tiktok-primary", visibility: "inbox" }),
+    }, env);
+    assert.equal(inbox.status, 202);
+    assert.equal((await inbox.json()).request.visibility, "inbox");
   });
 
   test("Flip sync imports canonical saved deals without dispatching marketplace discovery", async () => {
