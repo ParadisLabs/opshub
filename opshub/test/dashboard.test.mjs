@@ -49,6 +49,11 @@ describe("dashboard", () => {
     }
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
     assert.ok(!html.includes("sk-also-must-not-appear"));
+    assert.ok(html.includes("requestJson"), "dashboard actions should use the bounded JSON request helper");
+    assert.ok(html.includes("15000"), "dashboard requests should have a timeout");
+    assert.ok(html.includes("dashboard-error"), "dashboard should surface refresh failures without clearing the last good snapshot");
+    assert.ok(!html.includes("First visit: importing saved Business Flip deals"), "page load must not mutate operational state");
+    assert.ok(!html.includes("flipAutoSyncAttempted"), "saved-deal sync must remain an explicit operator action");
   });
 
 
@@ -98,6 +103,55 @@ describe("dashboard", () => {
     assert.equal(data.deals.length, 1);
     assert.equal(data.deals[0].status, "contacted");
     assert.equal(data.deals[0].asking, 300);
+  });
+
+  test("dashboard workflow telemetry is fetched concurrently in bounded batches", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = {
+      DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token", GITHUB_OWNER: "ParadisLabs",
+    };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const previousFetch = globalThis.fetch;
+    let active = 0;
+    let maximumActive = 0;
+    globalThis.fetch = async (url) => {
+      const target = String(url);
+      if (target.includes("/orgs/ParadisLabs/repos")) {
+        return new Response(JSON.stringify(Array.from({ length: 12 }, (_, i) => ({
+          name: "extra-project-" + i,
+        }))), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (target.includes("/actions/runs?per_page=1")) {
+        active += 1;
+        maximumActive = Math.max(maximumActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active -= 1;
+        return new Response(JSON.stringify({ workflow_runs: [] }), {
+          status: 200, headers: { "content-type": "application/json" },
+        });
+      }
+      if (target.includes("api.open-meteo.com")) {
+        return new Response(JSON.stringify({
+          current: { temperature_2m: 20, weather_code: 1, wind_speed_10m: 5 },
+          daily: {
+            temperature_2m_max: [22, 23], temperature_2m_min: [15, 14],
+            precipitation_probability_max: [5, 5], weather_code: [1, 2],
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      throw new Error("unexpected network target: " + target);
+    };
+    try {
+      const res = await app.request("/dashboard/data", { headers }, env);
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.engines.length, 18, "all organization projects and monitored repos should be included");
+      assert.ok(maximumActive > 1, "workflow checks should not be serial");
+      assert.ok(maximumActive <= 8, "workflow checks should respect the concurrency bound");
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
   });
 
   test("publish request queue is approval-gated, idempotent and never uploads", async () => {
