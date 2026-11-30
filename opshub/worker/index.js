@@ -2785,7 +2785,7 @@ app.get("/dashboard/data", async (ctx) => {
       ctx.env.DB.prepare("SELECT kind, status, COUNT(*) AS count FROM jobs GROUP BY kind, status").all(),
       ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM productions GROUP BY status").all(),
       ctx.env.DB.prepare("SELECT job_id, service, kind, status, detail, url, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 40").all(),
-      ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, detail, output, qa, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30").all(),
+      ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, output, qa, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30").all(),
       ctx.env.DB.prepare("SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at DESC, rowid DESC LIMIT 150").all(),
       ctx.env.DB.prepare("SELECT id, text, due_at, repeat_h FROM reminders WHERE active = 1 ORDER BY due_at ASC LIMIT 12").all(),
     ]);
@@ -2812,11 +2812,19 @@ app.get("/dashboard/data", async (ctx) => {
     }
 
     const productionRows = (productions.results || []).map((row) => {
-      let qa = {};
-      try { qa = JSON.parse(row.qa || "{}"); } catch (_) { qa = {}; }
+      let rawQa = {};
+      try { rawQa = JSON.parse(row.qa || "{}"); } catch (_) { rawQa = {}; }
+      const qa = {
+        verdict: typeof rawQa.verdict === "string" ? rawQa.verdict : "",
+        synthetic: rawQa.synthetic === true,
+        publishable: rawQa.publishable === false ? false : rawQa.publishable === true ? true : undefined,
+        blocking_failures: Array.isArray(rawQa.blocking_failures)
+          ? rawQa.blocking_failures.slice(0, 8).map((v) => String(v).slice(0, 160)) : [],
+      };
       const output = /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+$/.test(String(row.output || ""))
         ? row.output : "";
-      return { ...row, qa, ...(output ? { output } : { output: undefined }) };
+      const { output: _output, qa: _qa, ...safeRow } = row;
+      return { ...safeRow, qa, ...(output ? { output } : {}) };
     });
 
     // Rebuild each deal's latest state from the immutable, deduplicated event stream.
