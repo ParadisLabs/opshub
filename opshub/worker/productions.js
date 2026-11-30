@@ -317,7 +317,7 @@ export function registerProductionRoutes(app, deps) {
         job_id: jobId, studio, topic: body.topic, status: "dispatched", stage: "research",
         detail: `dispatch requested by ${body.requested_by || "api"}`,
       });
-      const productionMode = body.production_mode === "test" ? "test" : "production";
+      const productionMode = body.production_mode === "test" ? "test" : "live";
       const synthetic = productionMode === "test";
       const eventType = synthetic ? "opshub.synthetic_test" : "opshub.phase3_produce";
       let ok = false;
