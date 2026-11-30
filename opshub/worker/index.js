@@ -2898,6 +2898,16 @@ app.get("/dashboard/data", async (ctx) => {
       deals,
       reminders: reminders.results || [],
       telegram: { configured: !!String(ctx.env.TELEGRAM_BOT_TOKEN || "").trim() },
+      publishing: {
+        enabled: false,
+        ready: false,
+        providers: {
+          youtube: !!(ctx.env.YOUTUBE_CLIENT_ID && ctx.env.YOUTUBE_CLIENT_SECRET && ctx.env.YOUTUBE_REFRESH_TOKEN),
+          tiktok: !!(ctx.env.TIKTOK_CLIENT_KEY && ctx.env.TIKTOK_CLIENT_SECRET && ctx.env.TIKTOK_REFRESH_TOKEN),
+          instagram: !!(ctx.env.META_APP_ID && ctx.env.META_APP_SECRET && ctx.env.META_ACCESS_TOKEN),
+          postiz: !!(ctx.env.POSTIZ_API_URL && ctx.env.POSTIZ_API_KEY),
+        },
+      },
       safety: { global_stop: await globalStopEnabled(ctx.env.DB), publishing_enabled: false, live_trading_enabled: false, unattended_purchases_enabled: false },
     });
   } catch (e) {
