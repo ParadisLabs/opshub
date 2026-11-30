@@ -39,7 +39,7 @@ For an MCP-compatible client that explicitly needs Composio Connect, use the cur
 
 ## Project-local setup
 
-The same keyless Firecrawl MCP configuration and read-only specialist agent profiles are included in the studio repositories, ICC Engine, Business Flip and Rwanda Crypto Access. Open Claude Code at the root of the project you are working in; its local .mcp.json exposes Firecrawl and its .claude/agents directory exposes the relevant roles. Restart/reload the Claude Code session after first adding the project.
+The current open PR set adds the same keyless Firecrawl MCP configuration and read-only specialist agent profiles to the studio repositories, ICC Engine, Business Flip and Rwanda Crypto Access. These additions become active in each repository after its PR is reviewed and merged. After merging the relevant PR, open Claude Code at the root of the project you are working in; its local .mcp.json exposes Firecrawl and its .claude/agents directory exposes the relevant roles. Restart/reload the Claude Code session after first adding the project.
 
 The research analyst returns a dossier for review. The parent agent may use the Composio GitHub connection to open a PR containing the dossier under the studio's research/dossiers directory. Studio CI validates it; a human reviews/merges the dossier PR, and OpsHub editorial approval remains separate.
 
