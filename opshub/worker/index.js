@@ -177,6 +177,7 @@ async function dispatchGitHubDetailed(token, repo, eventType, payload) {
           headers: {
             Authorization: "token " + token,
             Accept: "application/vnd.github+json",
+            "Content-Type": "application/json",
             "User-Agent": "OpsHub",
           },
           body: JSON.stringify({ event_type: eventType, client_payload: payload || {} }),
