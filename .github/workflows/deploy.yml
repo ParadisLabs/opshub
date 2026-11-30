@@ -78,6 +78,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           HUB_URL: ${{ secrets.HUB_URL }}
           HUB_WEBHOOK_SECRET: ${{ secrets.HUB_WEBHOOK_SECRET }}
           HUB_GITHUB_TOKEN: ${{ secrets.OPSHUB_GITHUB_TOKEN }}
@@ -93,6 +94,7 @@ jobs:
           put_secret GEMINI_API_KEY "$GEMINI_API_KEY"
           put_secret TELEGRAM_BOT_TOKEN "$TELEGRAM_BOT_TOKEN"
           put_secret TELEGRAM_WEBHOOK_SECRET "$TELEGRAM_WEBHOOK_SECRET"
+          put_secret TELEGRAM_CHAT_ID "$TELEGRAM_CHAT_ID"
           put_secret HUB_URL "$HUB_URL"
           put_secret HUB_WEBHOOK_SECRET "$HUB_WEBHOOK_SECRET"
           put_secret HUB_GITHUB_TOKEN "$HUB_GITHUB_TOKEN"
