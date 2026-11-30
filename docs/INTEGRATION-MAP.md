@@ -38,12 +38,22 @@ The studios already have a no-key discovery layer in `free_video.py`. It rejects
 | [OmniVoice](https://github.com/k2-fsa/OmniVoice) | Optional local TTS candidate | Apache-2.0 and supports broad multilingual voice synthesis, but requires local model inference. The current Edge TTS fallback is keyless and does not add a GPU/model-hosting burden. |
 | [OpenHiggsfield](https://github.com/thehiggsfieldai/OpenHiggsfield) | Not in default pipeline | MIT self-hosted story studio, but generation depends on external fal/Higgsfield provider credentials and a Docker-hosted service. Those provider costs/credentials are not part of the zero-cost default. |
 
-## Needs exact repository identity
+## Resolved specialist-agent and workflow references
 
-- **RuFlow** — the name does not identify one unambiguous repository.
-- **Agency Agents** — several unrelated projects use similar names (agent prompt libraries, agent platforms and observability tools). Do not import the wrong one.
+### RuFlow — Claude Code skills and workflow patterns
 
-Supply the exact repository URLs before either is integrated.
+- Upstream: https://github.com/henryalouf/ruflow
+- Its root guide identifies an MIT-licensed Claude Code training corpus containing specialist skills, workflow commands, hooks and source repositories. Nested source repositories retain their own licences.
+- Best utility for ParadisLabs: systematic debugging, test-driven development, verification-before-completion, multi-repository coordination, memory retrieval and the staged Koda Stack content workflow.
+- Adapt selected methods into original project instructions and .claude/agents profiles. Do not import its 36,000+ files, 1,500+ skill corpus or full Claude Flow/Ruflo runtime into the zero-cost OpsHub stack.
+
+### Agency Agents — specialist role design
+
+- Upstream: https://github.com/msitarzewski/agency-agents
+- License: MIT.
+- Its useful pattern is a role definition with a clear mission, process, deliverables and success criteria.
+- Adapted as a small set of original ParadisLabs agents under .claude/agents/: research analyst, content editor, ICC analyst, paper-execution reviewer, end-of-day analyst and OpsHub oversight.
+- These roles do not inherit broad execution authority. Research and analysis are separated from publishing, purchasing, trading and control-plane actions. Do not install the entire generic agent roster.
 
 ## Publishing boundary
 
