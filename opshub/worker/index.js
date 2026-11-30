@@ -2177,6 +2177,40 @@ const telegramHandler = async (ctx) => {
           reply = "Could not delete: " + String(e).slice(0, 120);
         }
         await answerCb();
+      } else if (/^T\|(take|contacted|posted):([A-Za-z0-9._:-]{1,160})$/.test(data) && db) {
+        // Business Flip buttons are relayed through OpsHub; Flip never polls Telegram.
+        const match = data.match(/^T\|(take|contacted|posted):([A-Za-z0-9._:-]{1,160})$/);
+        const allowedChats = String(ctx.env.TELEGRAM_CHAT_ID || "").split(",").map((x) => x.trim()).filter(Boolean);
+        if (allowedChats.length && !allowedChats.includes(String(chatId))) {
+          await answerCb("This chat is not authorized.");
+        } else {
+          try {
+            await ensureTables(db);
+            const token = ctx.env.HUB_GITHUB_TOKEN;
+            if (!token) {
+              await answerCb("Flip dispatch is not configured.");
+            } else {
+              const ok = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
+                schema_version: 1,
+                action: "deal_status",
+                deal_id: match[2],
+                status: match[1],
+                requested_by: "telegram",
+                approval_required: true,
+              });
+              await recordJob(db, {
+                job_id: `flip-ack:${msgId}:${data}`,
+                service: "business-flip-",
+                kind: "telegram_button",
+                status: ok ? "dispatched" : "dispatch_failed",
+                detail: `OpsHub relayed ${match[1]} for deal ${match[2]}`,
+              });
+              await answerCb(ok ? "Flip update queued." : "Flip engine could not be reached.");
+            }
+          } catch (e) {
+            await answerCb("Flip update failed: " + String(e).slice(0, 50));
+          }
+        }
       } else if (/^T\|(take|risky|no|both|swap|cswap|tpup)$|^C\|close/.test(data) && db) {
         // icc-engine setup-card buttons: store the choice; the engine's next
         // scan pulls it from POST /acks and applies it via handle_ack().
