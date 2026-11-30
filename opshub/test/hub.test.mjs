@@ -389,6 +389,32 @@ describe("telegram routes and commands", () => {
     assert.equal(wrong.status, 403);
   });
 
+  test("dashboard saved-deal sync dispatches Flip without marketplace discovery", async () => {
+    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
+    let dispatch = null;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      dispatch = { url: String(url), body: JSON.parse(init.body) };
+      return { ok: true, status: 204 };
+    };
+    try {
+      const res = await app.request("/dashboard/sync/flip", {
+        method: "POST", headers: { authorization: AUTH },
+      }, env);
+      assert.equal(res.status, 202);
+      assert.match((await res.json()).message, /marketplace discovery was skipped/i);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    assert.match(dispatch.url, /ParadisLabs\/business-flip-\/dispatches$/);
+    assert.equal(dispatch.body.event_type, "opshub.flip");
+    assert.equal(dispatch.body.client_payload.action, "sync_deals");
+    const job = sqlite.prepare("SELECT service, status, detail FROM jobs WHERE kind = 'repository_dispatch'").get();
+    assert.equal(job.service, "business-flip-");
+    assert.equal(job.status, "dispatched");
+    assert.match(job.detail, /marketplace discovery skipped/);
+  });
+
   test("Telegram rejects messages from chats outside the configured organization allowlist", async () => {
     const { env } = makeEnv({ TELEGRAM_CHAT_ID: "12345" });
     const res = await post("/telegram", {
