@@ -157,13 +157,40 @@ describe("dashboard", () => {
       { verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] });
     insert("episode-synthetic", "approved", 100,
       { verdict: "pass", synthetic: true, publishable: false, blocking_failures: [] });
-    for (const id of ["episode-pending", "episode-synthetic"]) {
+    sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("episode-wrong-repo", "trendscope", "AI agents", "approved", "approval", 100, "approved",
+        "https://github.com/example/other/actions/runs/123",
+        JSON.stringify({ verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] }), 100, 100, 100);
+    for (const id of ["episode-pending", "episode-synthetic", "episode-wrong-repo"]) {
       const res = await app.request("/dashboard/publish-request", {
         method: "POST", headers,
         body: JSON.stringify({ job_id: id, platform: "youtube", channel_key: "youtube-primary", visibility: "private" }),
       }, env);
       assert.equal(res.status, 409);
     }
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM platform_posts").get().n, 0);
+  });
+
+  test("publish request respects the global emergency stop", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    const env = { DB: db, DASHBOARD_PASSWORD: "dashboard-test-password" };
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+      "content-type": "application/json",
+    };
+    await app.request("/dashboard/data", { headers }, env);
+    sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("episode-approved", "trendscope", "AI agents", "approved", "approval", 100, "approved",
+        "https://github.com/ParadisLabs/faceless-studio/actions/runs/123",
+        JSON.stringify({ verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] }), 100, 100, 100);
+    const stopped = await app.request("/dashboard/stop", { method: "POST", headers }, env);
+    assert.equal(stopped.status, 200);
+    const res = await app.request("/dashboard/publish-request", {
+      method: "POST", headers,
+      body: JSON.stringify({ job_id: "episode-approved", platform: "youtube", channel_key: "youtube-primary", visibility: "private" }),
+    }, env);
+    assert.equal(res.status, 423);
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM platform_posts").get().n, 0);
   });
 
