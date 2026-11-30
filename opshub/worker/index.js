@@ -2715,6 +2715,7 @@ app.post("/emit", async (ctx) => {
     }
 
     const token = ctx.env.HUB_GITHUB_TOKEN;
+    if (ctx.env.DB) await ensureTables(ctx.env.DB);
     if (await globalStopEnabled(ctx.env.DB)) {
       return ctx.json({ status: "accepted", dispatch: "blocked_global_stop" }, 200);
     }
@@ -2923,13 +2924,13 @@ app.post("/dashboard/sync/flip", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
   if (await globalStopEnabled(ctx.env.DB)) {
     return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
   }
   const token = ctx.env.HUB_GITHUB_TOKEN;
   if (!token) return ctx.json({ error: "Flip dispatch is not configured" }, 503);
   try {
-    await ensureTables(ctx.env.DB);
     const recent = await ctx.env.DB.prepare(
       "SELECT job_id FROM jobs WHERE service = 'business-flip-' AND kind = 'repository_dispatch' AND status = 'dispatched' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 1"
     ).bind(nowSec() - 300).first();
@@ -3122,8 +3123,11 @@ app.post("/debug-dispatch", async (ctx) => {
   const denied = requireOperator(ctx);
   if (denied) return denied;
   try {
-    if (ctx.env.DB && await globalStopEnabled(ctx.env.DB)) {
-      return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
+    if (ctx.env.DB) {
+      await ensureTables(ctx.env.DB);
+      if (await globalStopEnabled(ctx.env.DB)) {
+        return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
+      }
     }
     const body = await ctx.req.json();
     const repo = body.repo || "faceless-studio";
