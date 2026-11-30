@@ -389,6 +389,14 @@ describe("telegram routes and commands", () => {
     assert.equal(wrong.status, 403);
   });
 
+  test("Telegram rejects messages from chats outside the configured organization allowlist", async () => {
+    const { env } = makeEnv({ TELEGRAM_CHAT_ID: "12345" });
+    const res = await post("/telegram", {
+      message: { chat: { id: 777, type: "private" }, text: "/sync flip" },
+    }, env);
+    assert.equal(res.status, 403);
+  });
+
   test("/telegram (webhook path) and /_telegram are both served", async () => {
     const { env } = makeEnv();
     const a = await post("/telegram?echo=1", { message: { chat: { id: 1 }, text: "/repos" } }, env);
