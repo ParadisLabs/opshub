@@ -63,6 +63,23 @@ describe("dashboard", () => {
     assert.match(invalid.headers.get("www-authenticate") || "", /Basic/);
   });
 
+  test("authenticated dashboard snapshot returns live operational sections", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    const env = { DB: db, DASHBOARD_PASSWORD: "dashboard-test-password" };
+    await app.request("/dashboard/data", {
+      headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" },
+    }, env).then(async (res) => {
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      for (const key of ["location", "weather", "engines", "tasks", "productions", "deals", "reminders", "safety"]) {
+        assert.ok(Object.prototype.hasOwnProperty.call(data, key), "missing snapshot section: " + key);
+      }
+      assert.equal(data.safety.live_trading_enabled, false);
+      assert.equal(data.safety.publishing_enabled, false);
+    });
+  });
+
   test("dashboard performs no server-side fetches", async () => {
     const env = { DB: d1(new DatabaseSync(":memory:")), HUB_WEBHOOK_SECRET: "x", DASHBOARD_PASSWORD: "dashboard-test-password" };
     const res = await app.request("/dashboard", { headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" } }, env);
