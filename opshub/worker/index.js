@@ -749,7 +749,7 @@ async function newsAlerts(ctx) {
         }
       }
 
-      if (!(await kvGet(db, guardKey))) {
+      if (!(await globalStopEnabled(db)) && !(await kvGet(db, guardKey))) {
         const token = ctx.env.HUB_GITHUB_TOKEN;
         if (!token) {
           console.error("Pre-news ICC guard dispatch skipped: HUB_GITHUB_TOKEN unavailable");
@@ -889,7 +889,7 @@ async function newsPost(ctx) {
       // Dispatch is tracked independently from the Telegram follow-up. A
       // successful message must never suppress retries of a failed GitHub
       // dispatch. The sweep retries this for the rest of the 45m event window.
-      if (!(await kvGet(db, dispatchKey))) {
+      if (!(await globalStopEnabled(db)) && !(await kvGet(db, dispatchKey))) {
         const token = ctx.env.HUB_GITHUB_TOKEN;
         if (!token) {
           console.error("Post-news ICC dispatch skipped: HUB_GITHUB_TOKEN unavailable");
@@ -2591,7 +2591,8 @@ app.post("/sweep", async (ctx) => {
         const dispRaw = await kvGet(ctx.env.DB, "icc_dispatch");
         const dispT = dispRaw ? (JSON.parse(dispRaw).t || 0) : 0;
         const dispAgeMin = Date.now() / 1000 / 60 - dispT / 60;
-        if (!active && staleMin > 20 && dispAgeMin > 20) {
+        const stopped = await globalStopEnabled(ctx.env.DB);
+        if (!stopped && !active && staleMin > 20 && dispAgeMin > 20) {
           const ok = await dispatchGitHub(token, "icc-engine", "icc.run", {
             reason: "sweep self-heal", staleMin: Math.round(staleMin),
           });
@@ -2599,11 +2600,11 @@ app.post("/sweep", async (ctx) => {
             await kvSet(ctx.env.DB, "icc_dispatch", { t: Math.floor(Date.now() / 1000) });
             icc = "dispatched";
           } else icc = "dispatch_failed";
-        } else icc = active ? "running" : "fresh";
+        } else icc = stopped ? "global_stop" : active ? "running" : "fresh";
       } else icc = "no_token";
     } catch (e) { icc = "error:" + String(e).slice(0, 40); }
 
-    return ctx.json({ status: "ok", due: rows.length, fired, alerts, post, fails: fails.found, icc });
+    return ctx.json({ status: "ok", global_stop: await globalStopEnabled(ctx.env.DB), due: rows.length, fired, alerts, post, fails: fails.found, icc });
   } catch (e) {
     console.error("Sweep error:", e);
     return ctx.json({ error: String(e).slice(0, 200) }, 500);
@@ -2714,6 +2715,9 @@ app.post("/emit", async (ctx) => {
     }
 
     const token = ctx.env.HUB_GITHUB_TOKEN;
+    if (await globalStopEnabled(ctx.env.DB)) {
+      return ctx.json({ status: "accepted", dispatch: "blocked_global_stop" }, 200);
+    }
     if (token && body.repo) {
       await dispatchGitHub(token, body.repo, "legacy.produce", body.client_payload);
     }
@@ -3118,6 +3122,9 @@ app.post("/debug-dispatch", async (ctx) => {
   const denied = requireOperator(ctx);
   if (denied) return denied;
   try {
+    if (ctx.env.DB && await globalStopEnabled(ctx.env.DB)) {
+      return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
+    }
     const body = await ctx.req.json();
     const repo = body.repo || "faceless-studio";
     const token = ctx.env.HUB_GITHUB_TOKEN;
