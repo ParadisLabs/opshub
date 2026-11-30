@@ -103,3 +103,25 @@ OpsHub can now launch synthetic tests, link their GitHub artifact runs, show pub
 | Oversight and stop controls | OpsHub | Job ledger, health, approval state, emergency stop and audit trail |
 
 The end-of-day analyst and oversight roles must remain separate from the strategy generator: an analysis result is not an execution authorization. Public publishing, live trading and unattended purchases remain disabled.
+
+
+## Research dossier handoff and operational gates
+
+### Studio research flow
+
+- Firecrawl MCP is configured in TrendScope, Turkish True Crime, Deep History, ICC Engine, Business Flip and Rwanda Crypto Access. Each project has local Claude Code specialist profiles under .claude/agents.
+- The studio research analyst returns a compact JSON dossier. The parent Claude Code agent can use the Composio GitHub connection to create a dossier PR; never push directly to main or merge without review.
+- Dossiers live under each studio's research/dossiers/ directory. Studio CI validates the JSON contract before it can be used.
+- Live Phase 3 runs require a specific topic, a committed dossier path under research/dossiers/, and the operator-controlled PHASE3_LIVE_PRODUCTION_ENABLED variable. Synthetic remains the default.
+- The production script injects the validated dossier into script generation and requires source_ids on every factual scene/chapter. Synthetic fixtures remain watermarked and non-publishable.
+- TrendScope enforces HTTPS sources, publisher independence and 14-day freshness; each claim needs two independent sources.
+- Turkish True Crime enforces legal-status labels, primary court/official evidence for conviction claims, sourced timeline events, victim/minor protection and non-sensational framing.
+- Deep History enforces independent sources, primary/academic/archive evidence, ordered chronology and source-linked chapters while preserving the native stick-figure renderer.
+- The legacy generators are disabled in favor of the evidence-gated Phase 3 path. OpsHub editorial approval remains a separate gate; a valid dossier is not permission to publish.
+
+### Project-specific agent boundaries
+
+- **ICC Engine:** read-only trade analyst and end-of-day analyst; paper-order reviewer prepares inputs for a manual workflow. The manual Alpaca workflow uses only the paper host, separate paper credentials, a repository feature flag and one-run human approval. It does not enable live trading.
+- **Business Flip:** Firecrawl may research public product specifications, recall notices and reputable price context. The authorized marketplace provider remains the listing source. No purchases, messages or reposting without explicit operator approval.
+- **Rwanda Crypto Access:** public regulatory research only; wallets, RWF Mobile Money, deposits, withdrawals and operator approvals remain simulated. No real on-chain transaction or money movement.
+- **OpsHub:** read-only oversight agent reviews health, job ledger, approvals and incidents. Dispatch, stop/resume, deployment and publishing remain operator-controlled.
