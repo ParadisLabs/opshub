@@ -2988,14 +2988,15 @@ app.post("/dashboard/produce", async (ctx) => {
     detail: "Synthetic render test requested from OpsHub dashboard",
     qa: { synthetic: true, publishable: false, approval_required: true },
   });
+  const eventType = studio === "deep-history" ? "opshub.synthetic_smoke" : "opshub.synthetic_test";
   const payload = {
-    schema_version: "1.0", event: "opshub.synthetic_test",
+    schema_version: "1.0", event: eventType,
     job_id: jobId, studio, topic, language: target.language || "en",
     format: "short", requested_by: "dashboard",
     synthetic: true, production_mode: "test",
     approval_required: true, publishing_enabled: false,
   };
-  const result = await dispatchGitHubDetailed(token, repo, "opshub.synthetic_test", payload);
+  const result = await dispatchGitHubDetailed(token, repo, eventType, payload);
   await recordJob(ctx.env.DB, {
     job_id: "dispatch:" + jobId, service: repo,
     kind: "repository_dispatch", status: result.ok ? "dispatched" : "dispatch_failed",
