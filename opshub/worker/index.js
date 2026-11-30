@@ -3078,7 +3078,8 @@ registerFileRoutes(app, { verifySignature, HTTP_UNAVAILABLE });
 
 // Manual, admin-only retention. Dry-run by default; approved jobs are preserved.
 app.post("/retention/run", async (ctx) => {
-  if (!isAdmin(ctx)) return ctx.json({ error: "bad secret" }, 401);
+  const denied = requireOperator(ctx);
+  if (denied) return denied;
   if (!ctx.env.FILES) return ctx.json({ error: "FILES binding not configured" }, 503);
   let body = {};
   try { body = await ctx.req.json(); } catch (e) { body = {}; }
