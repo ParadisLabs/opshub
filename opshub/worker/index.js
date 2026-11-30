@@ -2954,6 +2954,67 @@ app.post("/dashboard/sync/flip", async (ctx) => {
   }
 });
 
+app.post("/dashboard/produce", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
+  }
+  const token = ctx.env.HUB_GITHUB_TOKEN;
+  if (!token) return ctx.json({ error: "Studio dispatch is not configured" }, 503);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  const studio = canonStudio(body.studio);
+  if (!studio || !STUDIO_REPO[studio]) return ctx.json({ error: "Unknown studio" }, 400);
+  const topic = String(body.topic || "").trim().slice(0, 300);
+  if (!topic) return ctx.json({ error: "Please provide a production topic" }, 400);
+  const repo = STUDIO_REPO[studio];
+  const target = Object.values(DISPATCH_TARGETS).find((item) => item.repo === repo);
+  if (!target) return ctx.json({ error: "Studio dispatch target is unavailable" }, 503);
+  const cutoff = nowSec() - 600;
+  const active = await ctx.env.DB.prepare(
+    "SELECT job_id FROM productions WHERE studio = ? AND status IN ('dispatched','accepted','running','quality_review','awaiting_approval') AND created_at >= ? ORDER BY created_at DESC LIMIT 1"
+  ).bind(studio, cutoff).first();
+  if (active) return ctx.json({ ok: true, deduplicated: true, job_id: active.job_id,
+    message: "A recent studio run is already active." }, 200);
+
+  const jobId = studio + "-" + nowSec() + "-" + Math.random().toString(36).slice(2, 8);
+  await createProduction(ctx.env.DB, {
+    job_id: jobId, studio, topic, status: "dispatched", stage: "research",
+    detail: "Synthetic render test requested from OpsHub dashboard",
+    qa: { synthetic: true, publishable: false, approval_required: true },
+  });
+  const payload = {
+    schema_version: "1.0", event: "opshub.synthetic_test",
+    job_id: jobId, studio, topic, language: target.language || "en",
+    format: "short", requested_by: "dashboard",
+    synthetic: true, production_mode: "test",
+    approval_required: true, publishing_enabled: false,
+  };
+  const result = await dispatchGitHubDetailed(token, repo, "opshub.synthetic_test", payload);
+  await recordJob(ctx.env.DB, {
+    job_id: "dispatch:" + jobId, service: repo,
+    kind: "repository_dispatch", status: result.ok ? "dispatched" : "dispatch_failed",
+    detail: result.ok
+      ? "Synthetic video test dispatched; no AI provider calls or public publishing"
+      : "Synthetic video test dispatch failed: " + String(result.error || result.status).slice(0, 120),
+  });
+  if (!result.ok) {
+    await updateProduction(ctx.env.DB, jobId, {
+      status: "failed", detail: "GitHub dispatch failed: " + String(result.error || result.status).slice(0, 160),
+    });
+    return ctx.json({ error: "Studio dispatch failed", detail: result.error || result.status }, 502);
+  }
+  return ctx.json({
+    ok: true, job_id: jobId, repo, workflow_event: "opshub.synthetic_test",
+    message: "Synthetic render queued. The finished MP4 will be attached to its GitHub Actions run; it will not be published.",
+  }, 202);
+});
+
 app.get("/health", async (ctx) => {
   const denied = requireOperator(ctx);
   if (denied) return denied;

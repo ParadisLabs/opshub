@@ -44,7 +44,7 @@ describe("dashboard", () => {
     assert.equal(res.headers.get("cache-control"), "no-store");
     const html = await res.text();
     for (const marker of ["Live Command Centre", "Weather", "System pulse", "Engine health",
-                          "Business Flip", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
+                          "Business Flip", "Studio launchpad", "Run synthetic video test", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
       assert.ok(html.includes(marker), "missing marker: " + marker);
     }
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
@@ -95,6 +95,63 @@ describe("dashboard", () => {
     assert.equal(data.deals.length, 1);
     assert.equal(data.deals[0].status, "contacted");
     assert.equal(data.deals[0].asking, 300);
+  });
+
+  test("authenticated studio launch dispatches a synthetic video job and records it", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    const env = {
+      DB: db, DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token",
+    };
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+      "content-type": "application/json",
+    };
+    const previousFetch = globalThis.fetch;
+    let dispatch = null;
+    globalThis.fetch = async (url, options) => {
+      dispatch = { url: String(url), body: JSON.parse(options.body) };
+      return new Response(null, { status: 204 });
+    };
+    try {
+      const res = await app.request("/dashboard/produce", {
+        method: "POST", headers,
+        body: JSON.stringify({ studio: "trendscope", topic: "Synthetic command-centre test" }),
+      }, env);
+      assert.equal(res.status, 202);
+      const data = await res.json();
+      assert.equal(data.ok, true);
+      assert.equal(dispatch.body.event_type, "opshub.synthetic_test");
+      assert.equal(dispatch.body.client_payload.synthetic, true);
+      assert.equal(dispatch.body.client_payload.approval_required, true);
+      const row = sqlite.prepare("SELECT studio, topic, status, qa FROM productions WHERE job_id = ?").get(data.job_id);
+      assert.equal(row.studio, "trendscope");
+      assert.equal(row.topic, "Synthetic command-centre test");
+      assert.equal(row.status, "dispatched");
+      assert.equal(JSON.parse(row.qa).publishable, false);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
+  test("studio launch is blocked by the global emergency stop", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    const env = {
+      DB: db, DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token",
+    };
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+      "content-type": "application/json",
+    };
+    await app.request("/dashboard/stop", { method: "POST", headers }, env);
+    const res = await app.request("/dashboard/produce", {
+      method: "POST", headers,
+      body: JSON.stringify({ studio: "deep-history", topic: "Must not dispatch" }),
+    }, env);
+    assert.equal(res.status, 423);
   });
 
   test("dashboard performs no server-side fetches", async () => {
