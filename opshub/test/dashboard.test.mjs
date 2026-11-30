@@ -43,8 +43,8 @@ describe("dashboard", () => {
     assert.equal(res.headers.get("referrer-policy"), "no-referrer");
     assert.equal(res.headers.get("cache-control"), "no-store");
     const html = await res.text();
-    for (const marker of ["OpsHub Control", "TrendScope", "True Crime", "Deep History",
-                          "API readiness", "Awaiting review"]) {
+    for (const marker of ["Live Command Centre", "Weather", "System pulse", "Engine health",
+                          "Business Flip", "Recent operations", "Operational safeguards"]) {
       assert.ok(html.includes(marker), "missing marker: " + marker);
     }
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
@@ -61,6 +61,40 @@ describe("dashboard", () => {
     }, { DB: db, DASHBOARD_PASSWORD: "dashboard-test-password" });
     assert.equal(invalid.status, 401);
     assert.match(invalid.headers.get("www-authenticate") || "", /Basic/);
+  });
+
+  test("authenticated dashboard snapshot returns live operational sections", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    const env = { DB: db, DASHBOARD_PASSWORD: "dashboard-test-password" };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    // First request creates the D1 tables.
+    const warm = await app.request("/dashboard/data", { headers }, env);
+    assert.equal(warm.status, 200);
+    sqlite.prepare("INSERT INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)")
+      .run("flip-test-found", "flip.deal_found", JSON.stringify({
+        event_id: "flip-test-found", type: "flip.deal_found", source: "flip",
+        deal_id: "test-deal", title: "Test PS5", asking: 300, est_spread: 100,
+        occurred_at: 100,
+      }), 100);
+    sqlite.prepare("INSERT INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)")
+      .run("flip-test-contacted", "flip.status_changed", JSON.stringify({
+        event_id: "flip-test-contacted", type: "flip.status_changed", source: "flip",
+        deal_id: "test-deal", title: "Test PS5", status: "contacted",
+        occurred_at: 101,
+      }), 101);
+    const res = await app.request("/dashboard/data", { headers }, env);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    for (const key of ["location", "weather", "engines", "tasks", "productions", "deals", "reminders", "safety"]) {
+      assert.ok(Object.prototype.hasOwnProperty.call(data, key), "missing snapshot section: " + key);
+    }
+    assert.equal(data.safety.live_trading_enabled, false);
+    assert.equal(data.safety.publishing_enabled, false);
+    assert.equal(data.engines.length, 6, "all six existing project engines should be listed");
+    assert.equal(data.deals.length, 1);
+    assert.equal(data.deals[0].status, "contacted");
+    assert.equal(data.deals[0].asking, 300);
   });
 
   test("dashboard performs no server-side fetches", async () => {

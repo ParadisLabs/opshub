@@ -1,285 +1,85 @@
 /**
- * OpsHub dashboard — read-only control surface.
- *
- * Security decisions:
- *  - no secrets are ever sent to the browser
- *  - all writes (approve/cancel/retry) stay on signed Telegram/HTTP paths;
- *    the dashboard shows state and explains the next action instead
- *  - every value rendered through textContent, never innerHTML
+ * OpsHub Live Command Centre.
+ * Read-only browser surface: all privileged actions remain behind signed routes.
+ * Dynamic content is inserted with textContent; no untrusted HTML is rendered.
  */
-
-export function dashboardHtml(version = "3.3.0") {
-  // NOTE: client code uses string concatenation, never template literals, so
-  // no server-side interpolation happens inside the page script.
+export function dashboardHtml(version = "3.4.0") {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpsHub Control</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark"><title>OpsHub · Live Command Centre</title>
 <style>
-  :root {
-    --bg: #0b1016; --panel: #131b24; --panel2: #0f1720; --line: #223140;
-    --text: #e6edf3; --muted: #8fa3b8; --accent: #3fb6a8; --warn: #e3b341;
-    --bad: #f06b6b; --ok: #4cc38a; --idle: #7d8fa3;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text);
-    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { display: flex; align-items: center; gap: 16px; padding: 18px 24px;
-    border-bottom: 1px solid var(--line); position: sticky; top: 0; background: rgba(11,16,22,.94);
-    backdrop-filter: blur(6px); z-index: 5; flex-wrap: wrap; }
-  h1 { font-size: 17px; margin: 0; letter-spacing: .2px; }
-  .ver { color: var(--muted); font-size: 12px; }
-  .spacer { flex: 1; }
-  button { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
-    border-radius: 8px; padding: 7px 12px; font-size: 13px; cursor: pointer; }
-  button:hover { border-color: var(--accent); }
-  main { padding: 20px 24px 60px; max-width: 1280px; margin: 0 auto; }
-  .grid { display: grid; gap: 16px; }
-  .studios { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
-  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em;
-    color: var(--muted); margin: 0 0 12px; }
-  .studio-name { font-size: 16px; font-weight: 600; margin: 0 0 2px; }
-  .studio-lang { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
-  .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px;
-    border: 1px solid var(--line); color: var(--muted); }
-  .pill.running, .pill.running-stage { color: var(--accent); border-color: var(--accent); }
-  .pill.awaiting_approval, .pill.quality_review { color: var(--warn); border-color: var(--warn); }
-  .pill.failed, .pill.blocked { color: var(--bad); border-color: var(--bad); }
-  .pill.complete, .pill.approved { color: var(--ok); border-color: var(--ok); }
-  .bar { height: 6px; background: #0a1219; border-radius: 999px; overflow: hidden; margin: 10px 0 6px; }
-  .bar > i { display: block; height: 100%; background: var(--accent); width: 0%; transition: width .4s; }
-  .meta { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; gap: 8px; }
-  .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px;
-    text-transform: uppercase; letter-spacing: .06em; padding: 8px 10px; border-bottom: 1px solid var(--line); }
-  td { padding: 9px 10px; border-bottom: 1px solid #1a2632; vertical-align: top; }
-  td.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-  .empty { color: var(--muted); padding: 18px 10px; }
-  .providers { display: flex; flex-wrap: wrap; gap: 8px; }
-  .provider { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 12px; }
-  .provider.configured { border-color: var(--accent); color: var(--accent); }
-  .provider.not_configured { color: var(--muted); }
-  .note { color: var(--muted); font-size: 12px; margin-top: 10px; }
-  .banner { border: 1px solid var(--warn); color: var(--warn); background: rgba(227,179,65,.07);
-    border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; font-size: 13px; display: none; }
-  section { margin-top: 22px; }
-  .row { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
-  .ok { color: var(--ok); } .bad { color: var(--bad); } .muted { color: var(--muted); }
-  @media (max-width: 640px) {
-    main { padding: 14px; }
-    th.detail, td.detail { display: none; }
-    th, td { padding: 8px 6px; }
-    h1 { font-size: 16px; }
-    .studios { grid-template-columns: 1fr; }
-  }
-</style>
-</head>
+:root{--bg:#080d14;--panel:#111b28;--panel2:#0d1622;--line:#26364a;--text:#e8f0fa;--muted:#91a4bb;--cyan:#55d6c2;--green:#53d69a;--amber:#f2bd62;--red:#ff7777;--blue:#83b8ff}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 15% 0%,#14243a 0%,var(--bg) 48%);color:var(--text);font:14px/1.5 Inter,ui-sans-serif,system-ui,sans-serif}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:14px;padding:15px 22px;background:#080d14ed;border-bottom:1px solid var(--line);backdrop-filter:blur(12px);flex-wrap:wrap}
+h1{font-size:18px;margin:0;letter-spacing:.02em}.sub{font-size:12px;color:var(--muted)}.spacer{flex:1}
+button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:8px 12px;cursor:pointer}button:hover{border-color:var(--cyan)}
+main{max-width:1500px;margin:auto;padding:20px 22px 56px}.topline{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.pill{border:1px solid var(--line);border-radius:999px;padding:3px 9px;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.06em}.good{color:var(--green);border-color:#28694f}.warn{color:var(--amber);border-color:#765a2e}.bad{color:var(--red);border-color:#713d48}.unknown{color:var(--muted)}
+.grid{display:grid;gap:13px}.hero{grid-template-columns:repeat(4,minmax(0,1fr))}.metrics{grid-template-columns:repeat(5,minmax(0,1fr));margin-top:13px}.cols{grid-template-columns:1.15fr .85fr;margin-top:14px}.card{background:linear-gradient(145deg,#142033,var(--panel));border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0;box-shadow:0 12px 30px #0002}
+.card h2{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.1em;margin:0 0 12px}.big{font-size:26px;font-weight:700;letter-spacing:-.04em}.metric-label{font-size:11px;color:var(--muted)}.weather-line{display:flex;align-items:center;gap:9px}.weather-icon{font-size:25px}.small{font-size:12px;color:var(--muted)}.engine-grid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.engine{border:1px solid var(--line);border-radius:11px;padding:13px;background:#0b1420}.engine-head{display:flex;justify-content:space-between;gap:8px;align-items:center}.engine-name{font-weight:650;overflow-wrap:anywhere}.bar{height:7px;background:#08111b;border-radius:20px;overflow:hidden;margin:12px 0 7px}.bar i{display:block;height:100%;width:0;background:var(--green);transition:width .35s}.bar.running i{background:var(--cyan)}.bar.warn i{background:var(--amber)}.bar.bad i{background:var(--red)}
+.row{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid #26364a;align-items:flex-start}.row:first-child{border-top:0}.row-title{font-weight:600;overflow-wrap:anywhere}.right{text-align:right;white-space:nowrap}.scroll{max-height:360px;overflow:auto}.deal{padding:12px 0;border-top:1px solid var(--line)}.deal:first-child{border-top:0}.deal a{color:var(--blue);text-decoration:none}.deal a:hover{text-decoration:underline}.deal-meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:5px}.tag{font-size:11px;color:var(--muted);background:#0b1420;border:1px solid var(--line);border-radius:7px;padding:2px 7px}
+table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;color:var(--muted);font-weight:500;text-transform:uppercase;font-size:10px;letter-spacing:.08em;padding:8px;border-bottom:1px solid var(--line)}td{padding:9px 8px;border-bottom:1px solid #223146;vertical-align:top}.empty{color:var(--muted);padding:15px}.foot{color:var(--muted);font-size:11px;margin-top:10px}.safety{display:flex;gap:8px;flex-wrap:wrap}.safety .tag{color:var(--green)}
+@media(max-width:950px){.hero{grid-template-columns:repeat(2,minmax(0,1fr))}.metrics{grid-template-columns:repeat(3,minmax(0,1fr))}.cols{grid-template-columns:1fr}}
+@media(max-width:560px){header{padding:12px 14px}main{padding:14px}.hero{grid-template-columns:1fr 1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.big{font-size:22px}.card{padding:13px}}
+</style></head>
 <body>
-<header>
-  <h1>OpsHub Control</h1>
-  <span class="ver">v${version}</span>
-  <span class="spacer"></span>
-  <span id="hub-state" class="pill">checking…</span>
-  <button id="refresh" type="button">Refresh</button>
-</header>
+<header><div><h1>OPSHUB <span style="color:var(--cyan)">/</span> COMMAND CENTRE</h1><div class="sub">ParadisLabs · live operations fabric · v${version}</div></div><span class="spacer"></span><span id="hub-pill" class="pill unknown">Connecting</span><span id="last-refresh" class="sub">Waiting for telemetry</span><button id="refresh">Refresh ↻</button></header>
 <main>
-  <div class="banner" id="banner"></div>
-
-  <div class="grid studios" id="studios" data-testid="studios"></div>
-
-  <section>
-    <div class="card">
-      <h2>Productions</h2>
-      <div class="table-wrap">
-      <table>
-        <thead><tr>
-          <th>Job</th><th>Studio</th><th>Status</th><th>Stage</th><th>Progress</th>
-          <th>Updated</th><th class="detail">Detail</th>
-        </tr></thead>
-        <tbody id="jobs" data-testid="jobs"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
-      </table>
-      </div>
-      <p class="note">Approvals are signed actions: use Telegram <span class="mono">/approve JOB_ID</span>.
-        Publishing stays disabled even after approval.</p>
-    </div>
-  </section>
-
-  <section>
-    <div class="card">
-      <h2>API readiness</h2>
-      <div class="providers" id="providers" data-testid="providers"></div>
-      <p class="note" id="readiness-note"></p>
-    </div>
-  </section>
-
-  <section>
-    <div class="card">
-      <h2>Awaiting review</h2>
-      <div id="review" data-testid="review" class="muted">Nothing waiting.</div>
-    </div>
-  </section>
+<div class="topline"><div><div class="sub" id="local-date">—</div><div class="big" id="clock">--:--:--</div><div class="sub" id="zone">Local operations time</div></div><div class="safety"><span class="tag">Publishing OFF</span><span class="tag">Live trading OFF</span><span class="tag">Purchases require approval</span></div></div>
+<div class="grid hero">
+<section class="card"><h2>Weather · <span id="place">configured location</span></h2><div class="weather-line"><span class="weather-icon" id="weather-icon">🌤</span><div><div class="big" id="temperature">—°</div><div id="weather-desc" class="small">Loading weather…</div></div></div><div class="small" id="weather-range">Today —</div><div class="foot" id="weather-updated">Weather refresh —</div></section>
+<section class="card"><h2>System pulse</h2><div class="big" id="engine-count">—</div><div class="small">Connected project engines</div><div class="foot" id="engine-summary">Waiting for health signals</div></section>
+<section class="card"><h2>Task completion</h2><div class="big" id="completed">—</div><div class="small">Verified completed tasks</div><div class="foot" id="task-summary">—</div></section>
+<section class="card"><h2>Deal Bridge</h2><div class="big" id="deal-count">—</div><div class="small">Active tracked deals</div><div class="foot" id="deal-summary">—</div></section>
+</div>
+<div class="grid metrics">
+<section class="card"><div class="metric-label">Task records</div><div class="big" id="total-tasks">—</div></section>
+<section class="card"><div class="metric-label">Running / queued</div><div class="big" id="running-tasks">—</div></section>
+<section class="card"><div class="metric-label">Failed</div><div class="big" id="failed-tasks">—</div></section>
+<section class="card"><div class="metric-label">Awaiting approval</div><div class="big" id="awaiting-tasks">—</div></section>
+<section class="card"><div class="metric-label">Events recorded</div><div class="big" id="events-recorded">—</div></section>
+</div>
+<div class="card" style="margin-top:14px"><h2>Engine health · GitHub workflow + OpsHub activity signals</h2><div class="grid engine-grid" id="engines"><div class="empty">Loading connected engines…</div></div><div class="foot">A successful workflow is a workflow signal, not proof that an external runtime is healthy. Missing or older-than-48-hour workflow signals stay unknown.</div></div>
+<div class="grid cols">
+<section class="card"><h2>Business Flip · live deal pipeline</h2><div class="scroll" id="deals"><div class="empty">Loading deal events…</div></div></section>
+<section class="card"><h2>Recent operations</h2><div class="scroll" id="activity"><div class="empty">Loading activity…</div></div></section>
+</div>
+<div class="grid cols">
+<section class="card"><h2>Production engines</h2><div class="scroll" id="productions"><div class="empty">Loading production jobs…</div></div></section>
+<section class="card"><h2>Upcoming reminders</h2><div class="scroll" id="reminders"><div class="empty">Loading reminders…</div></div><div class="foot" id="reminder-note"></div></section>
+</div>
+<section class="card" style="margin-top:14px"><h2>Operational safeguards</h2><div class="safety" id="safety"><span class="tag">Read-only dashboard</span><span class="tag">No public publishing</span><span class="tag">No live orders</span></div><div class="foot">This dashboard is observational. Approvals and privileged commands remain authenticated through the existing OpsHub control paths.</div></section>
 </main>
 <script>
-(function () {
-  var STUDIOS = [
-    { id: "trendscope", label: "TrendScope", lang: "English · tech & AI" },
-    { id: "true-crime", label: "True Crime", lang: "Turkish · investigations" },
-    { id: "deep-history", label: "Deep History", lang: "English · documentaries" }
-  ];
-
-  function el(tag, cls, text) {
-    var n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text !== undefined && text !== null) n.textContent = String(text);
-    return n;
+(function(){
+  "use strict";
+  var snapshot=null;
+  function byId(id){return document.getElementById(id);}
+  function node(tag,cls,text){var n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined&&text!==null)n.textContent=String(text);return n;}
+  function number(v){return new Intl.NumberFormat().format(Number(v)||0);}
+  function ago(ts){if(!ts)return "No activity";var s=Math.max(0,Math.floor(Date.now()/1000-Number(ts)));if(s<60)return s+"s ago";if(s<3600)return Math.floor(s/60)+"m ago";if(s<86400)return Math.floor(s/3600)+"h ago";return Math.floor(s/86400)+"d ago";}
+  function money(v){return v==null?"—":"$"+Number(v).toLocaleString(undefined,{maximumFractionDigits:0});}
+  function clock(){if(!snapshot)return;var tz=snapshot.location.timezone||undefined;var now=new Date();try{byId("clock").textContent=new Intl.DateTimeFormat("en-US",{timeZone:tz,hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).format(now);byId("local-date").textContent=new Intl.DateTimeFormat("en-US",{timeZone:tz,weekday:"long",year:"numeric",month:"long",day:"numeric"}).format(now);byId("zone").textContent=(snapshot.location.place||"Configured location")+" · "+(tz||"browser timezone");}catch(_){byId("clock").textContent=now.toLocaleTimeString();}}
+  function weatherCode(code){if(code===0)return ["☀️","Clear"];if(code<=2)return ["🌤","Partly cloudy"];if(code===3)return ["☁️","Overcast"];if(code===45||code===48)return ["🌫","Fog"];if(code>=51&&code<=67)return ["🌧","Rain / showers"];if(code>=71&&code<=77)return ["🌨","Snow"];if(code>=80&&code<=82)return ["🌦","Showers"];if(code>=95)return ["⛈","Thunderstorm"];return ["🌡","Conditions reported"];}
+  function statusClass(state,result,updatedAt,engineSignal){if(engineSignal){if(!updatedAt)return "unknown";var sec=Number(updatedAt);if(!Number.isFinite(sec)||sec>1e12)sec=Date.parse(updatedAt)/1000;if(!Number.isFinite(sec)||Date.now()/1000-sec>172800)return result==="failure"||result==="timed_out"?"bad":"unknown";}if(state==="in_progress"||state==="queued"||["running","accepted","dispatched","awaiting_approval","quality_review","approved"].includes(result))return "warn";if(["success","complete","completed"].includes(result))return "good";if(["failure","failed","dispatch_failed","timed_out","cancelled","blocked"].includes(result)||state==="error")return "bad";if(result==="recorded")return "good";return "unknown";}
+  function renderEngines(data){var host=byId("engines");host.textContent="";var list=[{repo:"opshub",state:"online",result:"success",updated_at:data.generated_at,url:null,last_activity:data.generated_at}].concat(data.engines||[]);var good=0,running=0,failed=0;
+    list.forEach(function(e){var cls=statusClass(e.state,e.result,e.updated_at,true);if(cls==="good")good++;else if(cls==="warn")running++;else if(cls==="bad")failed++;var card=node("div","engine");var head=node("div","engine-head");head.appendChild(node("span","engine-name",e.repo));var label=cls==="unknown"&&e.result==="success"?"stale":(e.result||e.state||"unknown");head.appendChild(node("span","pill "+cls,label));card.appendChild(head);var bar=node("div","bar "+cls);var fill=node("i");fill.style.width=cls==="good"?"100%":cls==="warn"?"62%":cls==="bad"?"12%":"0%";bar.appendChild(fill);card.appendChild(bar);card.appendChild(node("div","small","Workflow: "+(e.state||"unknown")+" · "+ago(e.updated_at?Date.parse(e.updated_at)/1000:null)));card.appendChild(node("div","small","OpsHub activity: "+ago(e.last_activity)));if(e.url){var a=node("a","small","Open latest workflow ↗");a.href=e.url;a.target="_blank";a.rel="noopener noreferrer";card.appendChild(a);}host.appendChild(card);});
+    byId("engine-count").textContent=list.length;byId("engine-summary").textContent=good+" healthy workflow signals · "+running+" running · "+failed+" failed";
   }
-
-  function ago(ts) {
-    if (!ts) return "—";
-    var s = Math.max(0, Math.floor(Date.now() / 1000 - Number(ts)));
-    if (s < 60) return s + "s ago";
-    if (s < 3600) return Math.floor(s / 60) + "m ago";
-    if (s < 86400) return Math.floor(s / 3600) + "h ago";
-    return Math.floor(s / 86400) + "d ago";
+  function renderDeals(deals){var host=byId("deals");host.textContent="";var active=deals.filter(function(d){return !["won","lost","closed"].includes(String(d.status).toLowerCase());});byId("deal-count").textContent=active.length;byId("deal-summary").textContent=deals.length+" deals in event history · "+(deals.filter(function(d){return d.status==="won";}).length)+" won";
+    if(!deals.length){host.appendChild(node("div","empty","No Flip deal events have reached OpsHub yet."));return;}
+    deals.forEach(function(d){var item=node("div","deal");var title=node("div","row-title",d.title||d.deal_id);if(d.url&&/^https:\\/\\//i.test(d.url)){var a=node("a","row-title",d.title||d.deal_id);a.href=d.url;a.target="_blank";a.rel="noopener noreferrer";item.appendChild(a);}else item.appendChild(title);var meta=node("div","deal-meta");meta.appendChild(node("span","tag",String(d.status||"found").toUpperCase()));meta.appendChild(node("span","tag","Ask "+money(d.asking)));if(d.est_spread!=null)meta.appendChild(node("span","tag","Est. spread "+money(d.est_spread)));if(d.max_offer!=null)meta.appendChild(node("span","tag","Max offer "+money(d.max_offer)));if(d.city)meta.appendChild(node("span","tag",d.city));item.appendChild(meta);item.appendChild(node("div","small","Updated "+ago(d.updated_at)));host.appendChild(item);});
   }
-
-  function getJson(url) {
-    return fetch(url, {
-      credentials: "same-origin",
-      cache: "no-store",
-      headers: { "accept": "application/json" }
-    }).then(function (r) {
-      if (!r.ok) throw new Error(url + " → " + r.status);
-      return r.json();
-    });
-  }
-
-  function renderStudios(jobs) {
-    var host = document.getElementById("studios");
-    host.textContent = "";
-    STUDIOS.forEach(function (s) {
-      var mine = jobs.filter(function (j) { return j.studio === s.id; });
-      var latest = mine[0];
-      var card = el("div", "card");
-      card.appendChild(el("p", "studio-name", s.label));
-      card.appendChild(el("div", "studio-lang", s.lang));
-
-      var status = latest ? latest.status : "idle";
-      var pill = el("span", "pill " + status, status.replace(/_/g, " "));
-      card.appendChild(pill);
-
-      var bar = el("div", "bar");
-      var fill = el("i");
-      fill.style.width = Math.max(0, Math.min(100, latest ? Number(latest.progress) || 0 : 0)) + "%";
-      bar.appendChild(fill);
-      card.appendChild(bar);
-
-      var meta = el("div", "meta");
-      meta.appendChild(el("span", "", latest ? ("stage: " + (latest.stage || "—")) : "no production yet"));
-      meta.appendChild(el("span", "", latest ? ago(latest.updated_at) : ""));
-      card.appendChild(meta);
-      host.appendChild(card);
-    });
-  }
-
-  function renderJobs(jobs) {
-    var body = document.getElementById("jobs");
-    body.textContent = "";
-    if (!jobs.length) {
-      var tr = el("tr");
-      var td = el("td", "empty", "No productions recorded. Dispatch one from Telegram with /run all.");
-      td.colSpan = 7;
-      tr.appendChild(td);
-      body.appendChild(tr);
-      return;
-    }
-    jobs.forEach(function (j) {
-      var tr = el("tr");
-      tr.appendChild(el("td", "mono", j.job_id));
-      tr.appendChild(el("td", "", j.studio));
-      tr.appendChild(el("td", "", (j.status || "").replace(/_/g, " ")));
-      tr.appendChild(el("td", "", j.stage || "—"));
-      tr.appendChild(el("td", "", (Number(j.progress) || 0) + "%"));
-      tr.appendChild(el("td", "", ago(j.updated_at)));
-      tr.appendChild(el("td", "detail muted", j.detail || ""));
-      body.appendChild(tr);
-    });
-  }
-
-  function renderProviders(data) {
-    var host = document.getElementById("providers");
-    host.textContent = "";
-    (data.providers || []).forEach(function (p) {
-      var chip = el("span", "provider " + p.state);
-      chip.textContent = p.name + " · " + p.state.replace(/_/g, " ");
-      if (p.missing_env && p.missing_env.length) chip.title = "missing: " + p.missing_env.join(", ");
-      host.appendChild(chip);
-    });
-    var note = document.getElementById("readiness-note");
-    var explain = String(data.note || "").trim().replace(/[.;:,]\s*$/, "");
-    note.textContent = (explain ? explain + ". " : "") +
-      "Publishing enabled: " + (data.publishing_enabled ? "yes" : "no") + ".";
-  }
-
-  function renderReview(jobs) {
-    var host = document.getElementById("review");
-    host.textContent = "";
-    var waiting = jobs.filter(function (j) {
-      return j.status === "awaiting_approval" || j.status === "quality_review";
-    });
-    if (!waiting.length) { host.className = "muted"; host.textContent = "Nothing waiting."; return; }
-    host.className = "";
-    waiting.forEach(function (j) {
-      var row = el("div", "row");
-      row.appendChild(el("span", "mono", j.job_id));
-      row.appendChild(el("span", "pill " + j.status, j.status.replace(/_/g, " ")));
-      var hint = el("span", "muted", "next: /approve " + j.job_id);
-      row.appendChild(hint);
-      host.appendChild(row);
-    });
-  }
-
-  function load() {
-    var banner = document.getElementById("banner");
-    getJson("/health").then(function (h) {
-      var st = document.getElementById("hub-state");
-      st.className = "pill complete";
-      st.textContent = "hub " + (h.version || "ok");
-      banner.style.display = "none";
-    }).catch(function (e) {
-      var st = document.getElementById("hub-state");
-      st.className = "pill failed";
-      st.textContent = "hub unreachable";
-      banner.style.display = "block";
-      banner.textContent = "Cannot reach the hub API: " + e.message;
-    });
-
-    getJson("/jobs?limit=50").then(function (d) {
-      var jobs = d.jobs || [];
-      renderStudios(jobs);
-      renderJobs(jobs);
-      renderReview(jobs);
-    }).catch(function () {
-      renderStudios([]);
-      renderJobs([]);
-    });
-
-    getJson("/api-readiness").then(renderProviders).catch(function () {
-      var host = document.getElementById("providers");
-      host.textContent = "";
-      host.appendChild(el("span", "provider not_configured", "readiness unavailable"));
-    });
-  }
-
-  document.getElementById("refresh").addEventListener("click", load);
-  load();
-  setInterval(load, 20000);
+  function renderActivity(tasks){var host=byId("activity");host.textContent="";var rows=tasks.recent||[];if(!rows.length){host.appendChild(node("div","empty","No task events recorded yet."));return;}rows.forEach(function(t){var row=node("div","row");var left=node("div","");left.appendChild(node("div","row-title",t.service+" · "+t.kind));left.appendChild(node("div","small",t.detail||t.id));row.appendChild(left);var right=node("div","right");right.appendChild(node("span","pill "+statusClass("",t.status),t.status));right.appendChild(node("div","small",ago(t.updated_at)));row.appendChild(right);host.appendChild(row);});}
+  function renderProductions(rows){var host=byId("productions");host.textContent="";if(!rows.length){host.appendChild(node("div","empty","No studio production jobs recorded."));return;}rows.forEach(function(p){var row=node("div","row");var left=node("div","");left.appendChild(node("div","row-title",p.topic||p.job_id));left.appendChild(node("div","small",p.studio+" · "+p.stage+" · "+(Number(p.progress)||0)+"%"));row.appendChild(left);row.appendChild(node("span","pill "+statusClass("",p.status),p.status));host.appendChild(row);});}
+  function renderReminders(rows){var host=byId("reminders");host.textContent="";if(!rows.length){host.appendChild(node("div","empty","No upcoming reminders."));return;}rows.forEach(function(r){var row=node("div","row");row.appendChild(node("span","",r.text));row.appendChild(node("span","small right",new Date(Number(r.due_at)*1000).toLocaleString()));host.appendChild(row);});byId("reminder-note").textContent=rows.length+" active reminders";}
+  function render(d){snapshot=d;clock();var weather=d.weather;if(weather&&weather.temperature_c!=null){var w=weatherCode(Number(weather.code));byId("weather-icon").textContent=w[0];byId("temperature").textContent=Math.round(weather.temperature_c)+"°C";byId("weather-desc").textContent=w[1]+" · wind "+Math.round(weather.wind_kmh||0)+" km/h";byId("weather-range").textContent="Today "+Math.round(weather.today_min_c)+"° / "+Math.round(weather.today_max_c)+"° · rain "+(weather.rain_probability??"—")+"%";byId("weather-updated").textContent="Weather refreshed "+ago(weather.updated_at);}else{byId("weather-desc").textContent="Weather temporarily unavailable";byId("weather-range").textContent="Live weather will retry on refresh";byId("weather-updated").textContent="No weather observation available";}
+    byId("place").textContent=d.location.place||"Configured location";var t=d.tasks||{};byId("completed").textContent=number(t.completed);byId("task-summary").textContent=number(t.running)+" running · "+number(t.failed)+" failed · "+number(t.awaiting)+" awaiting";byId("total-tasks").textContent=number(t.total);byId("running-tasks").textContent=number(t.running);byId("failed-tasks").textContent=number(t.failed);byId("awaiting-tasks").textContent=number(t.awaiting);byId("events-recorded").textContent=number(t.recordedEvents);renderEngines(d);renderDeals(d.deals||[]);renderActivity(t);renderProductions(d.productions||[]);renderReminders(d.reminders||[]);byId("hub-pill").className="pill good";byId("hub-pill").textContent="Hub live";byId("last-refresh").textContent="Updated "+new Date(Number(d.generated_at)*1000).toLocaleTimeString();}
+  function load(){byId("hub-pill").className="pill warn";byId("hub-pill").textContent="Syncing";fetch("/dashboard/data",{credentials:"same-origin",cache:"no-store",headers:{accept:"application/json"}}).then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();}).then(render).catch(function(e){byId("hub-pill").className="pill bad";byId("hub-pill").textContent="Telemetry unavailable";byId("last-refresh").textContent=e.message;});}
+  byId("refresh").addEventListener("click",load);load();setInterval(load,30000);setInterval(clock,1000);
 })();
-</script>
-</body>
-</html>`;
+</script></body></html>`;
 }
