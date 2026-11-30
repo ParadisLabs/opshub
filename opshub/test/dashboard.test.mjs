@@ -154,6 +154,36 @@ describe("dashboard", () => {
     assert.equal(res.status, 423);
   });
 
+  test("Deep History launch uses its dedicated synthetic smoke workflow", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = {
+      DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token",
+    };
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+      "content-type": "application/json",
+    };
+    const previousFetch = globalThis.fetch;
+    let dispatch = null;
+    globalThis.fetch = async (url, options) => {
+      dispatch = { url: String(url), body: JSON.parse(options.body) };
+      return new Response(null, { status: 204 });
+    };
+    try {
+      const res = await app.request("/dashboard/produce", {
+        method: "POST", headers,
+        body: JSON.stringify({ studio: "deep-history", topic: "Synthetic history QA" }),
+      }, env);
+      assert.equal(res.status, 202);
+      assert.equal(dispatch.body.event_type, "opshub.synthetic_smoke");
+      assert.equal(dispatch.body.client_payload.synthetic, true);
+      assert.equal(dispatch.body.client_payload.studio, "deep-history");
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
   test("dashboard performs no server-side fetches", async () => {
     const env = { DB: d1(new DatabaseSync(":memory:")), HUB_WEBHOOK_SECRET: "x", DASHBOARD_PASSWORD: "dashboard-test-password" };
     const res = await app.request("/dashboard", { headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" } }, env);
