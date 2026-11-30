@@ -4,7 +4,7 @@
  * Dynamic content is inserted with textContent; no untrusted HTML is rendered.
  */
 export function dashboardHtml(version = "3.4.0") {
-  return \`<!DOCTYPE html>
+  return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -81,5 +81,5 @@ table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;colo
   function load(){byId("hub-pill").className="pill warn";byId("hub-pill").textContent="Syncing";fetch("/dashboard/data",{credentials:"same-origin",cache:"no-store",headers:{accept:"application/json"}}).then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();}).then(render).catch(function(e){byId("hub-pill").className="pill bad";byId("hub-pill").textContent="Telemetry unavailable";byId("last-refresh").textContent=e.message;});}
   byId("refresh").addEventListener("click",load);load();setInterval(load,30000);setInterval(clock,1000);
 })();
-</script></body></html>\`.replace("\${version}", version);
+</script></body></html>`;
 }
