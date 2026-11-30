@@ -2960,7 +2960,7 @@ app.get("/dashboard/artifacts/:jobId/:kind/:name", async (ctx) => {
     })[ext] || "application/octet-stream";
     const headers = new Headers({
       "Content-Type": contentType,
-      "Content-Disposition": 'inline; filename="' + name.replace(/["\\\\]/g, "") + '"',
+      "Content-Disposition": 'inline; filename="' + name.split('"').join("").split(String.fromCharCode(92)).join("") + '"',
       "Cache-Control": "private, max-age=60",
       "X-Content-Type-Options": "nosniff",
     });
@@ -2977,7 +2977,8 @@ app.get("/dashboard/publish/channels", async (ctx) => {
   if (denied) return denied;
   const apiKey = String(ctx.env.POSTIZ_API_KEY || "").trim();
   if (!apiKey) return ctx.json({ error: "Postiz API key is not configured" }, 503);
-  const configuredBase = String(ctx.env.POSTIZ_API_URL || "https://api.postiz.com").trim().replace(/\\/+$/, "");
+  let configuredBase = String(ctx.env.POSTIZ_API_URL || "https://api.postiz.com").trim();
+  while (configuredBase.endsWith("/")) configuredBase = configuredBase.slice(0, -1);
   const apiBase = configuredBase.endsWith("/public/v1") ? configuredBase : configuredBase + "/public/v1";
   try {
     const response = await fetch(apiBase + "/integrations", {
@@ -3025,11 +3026,12 @@ app.post("/dashboard/publish/draft", async (ctx) => {
   }
   const outputs = Array.isArray(qa.video_outputs) ? qa.video_outputs : [];
   const selected = outputs.find((item) => Number(item.height) > Number(item.width)) || outputs[0];
-  const match = selected && String(selected.url || "").match(
-    /^\\/dashboard\\/artifacts\\/([a-zA-Z0-9._-]{1,120})\\/video\\/([a-zA-Z0-9._-]{1,180})$/
-  );
-  if (!match || match[1] !== jobId) return ctx.json({ error: "No verified video preview is available" }, 409);
-  const filename = match[2];
+  const pathParts = String(selected && selected.url || "").split("/");
+  const filename = pathParts[5] || "";
+  const validArtifactPath = pathParts.length === 6 && pathParts[1] === "dashboard" &&
+    pathParts[2] === "artifacts" && pathParts[3] === jobId && pathParts[4] === "video" &&
+    /^[a-zA-Z0-9._-]{1,180}$/.test(filename);
+  if (!validArtifactPath) return ctx.json({ error: "No verified video preview is available" }, 409);
   const object = await ctx.env.FILES.get("jobs/" + jobId + "/video/" + filename);
   if (!object) return ctx.json({ error: "Stored video artifact not found" }, 404);
 
@@ -3052,7 +3054,9 @@ app.post("/dashboard/publish/draft", async (ctx) => {
     });
     if (!uploadResponse.ok) return ctx.json({ error: "Postiz media upload failed", status: uploadResponse.status }, 502);
     const media = await uploadResponse.json();
-    if (!media || !media.id || !media.path || !/^https:\\/\\//i.test(String(media.path))) {
+    let mediaUrl = null;
+    try { mediaUrl = new URL(String(media && media.path || "")); } catch { mediaUrl = null; }
+    if (!media || !media.id || !mediaUrl || mediaUrl.protocol !== "https:") {
       return ctx.json({ error: "Postiz returned an invalid media receipt" }, 502);
     }
 
