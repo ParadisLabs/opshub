@@ -100,6 +100,46 @@ describe("dashboard", () => {
     assert.equal(data.deals[0].asking, 300);
   });
 
+  test("Flip sync imports canonical saved deals without dispatching marketplace discovery", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = {
+      DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-read-token",
+    };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const state = { deals: {
+      "deal-a": { title: "PS5", asking: 300, status: "found", watch: "ps5", opened_ts: 100 },
+      "deal-b": { title: "MacBook", asking: 250, status: "contacted", watch: "mac", opened_ts: 101 },
+    } };
+    const previousFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = async (url, options) => {
+      calls += 1;
+      assert.match(String(url), /business-flip-\/contents\/data\/state\.json/);
+      assert.equal(options.headers.Authorization, "Bearer test-read-token");
+      return new Response(JSON.stringify({
+        content: Buffer.from(JSON.stringify(state)).toString("base64"),
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const first = await app.request("/dashboard/sync/flip", { method: "POST", headers }, env);
+      assert.equal(first.status, 200);
+      const result = await first.json();
+      assert.equal(result.total, 2);
+      assert.equal(result.inserted, 3);
+      const rows = sqlite.prepare("SELECT type, payload FROM events ORDER BY received_at").all();
+      assert.equal(rows.length, 3);
+      assert.ok(rows.some((row) => row.type === "flip.deal_found"));
+      assert.ok(rows.some((row) => row.type === "flip.status_changed"));
+      const second = await app.request("/dashboard/sync/flip", { method: "POST", headers }, env);
+      assert.equal(second.status, 200);
+      assert.equal((await second.json()).inserted, 0, "repeat sync must be idempotent");
+      assert.equal(calls, 2);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
   test("authenticated studio launch dispatches a synthetic video job and records it", async () => {
     const sqlite = new DatabaseSync(":memory:");
     const db = d1(sqlite);

@@ -2987,29 +2987,77 @@ app.post("/dashboard/sync/flip", async (ctx) => {
   if (await globalStopEnabled(ctx.env.DB)) {
     return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
   }
-  const token = ctx.env.HUB_GITHUB_TOKEN;
-  if (!token) return ctx.json({ error: "Flip dispatch is not configured" }, 503);
+  // Read the canonical saved state through the existing OpsHub GitHub token.
+  // This avoids depending on a possibly stale repo-level webhook secret and
+  // never starts Apify discovery, seller contact, purchases or Telegram polling.
+  const token = String(ctx.env.HUB_GITHUB_TOKEN || "").trim();
+  if (!token) return ctx.json({ error: "OpsHub GitHub read access is not configured" }, 503);
   try {
-    const recent = await ctx.env.DB.prepare(
-      "SELECT job_id FROM jobs WHERE service = 'business-flip-' AND kind = 'repository_dispatch' AND status = 'dispatched' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 1"
-    ).bind(nowSec() - 300).first();
-    if (recent) return ctx.json({ ok: true, deduplicated: true, job_id: recent.job_id });
-    const jobId = `flip-sync-dashboard-${nowSec()}`;
-    const ok = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
-      schema_version: 1, action: "sync_deals", requested_by: "dashboard",
-      approval_required: true,
-    });
+    const response = await fetch(
+      "https://api.github.com/repos/ParadisLabs/business-flip-/contents/data/state.json?ref=main",
+      { headers: {
+        Authorization: "Bearer " + token,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "ParadisLabs-OpsHub",
+      } }
+    );
+    if (!response.ok) return ctx.json({ error: "Could not read Business Flip state", status: response.status }, 502);
+    const file = await response.json();
+    if (!file || typeof file.content !== "string") {
+      return ctx.json({ error: "Business Flip state file had no readable content" }, 502);
+    }
+    const binary = atob(file.content.replace(/\\s/g, ""));
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    const state = JSON.parse(new TextDecoder().decode(bytes));
+    const saved = state && state.deals && typeof state.deals === "object" ? state.deals : {};
+    const entries = Object.entries(saved);
+    if (!entries.length) return ctx.json({ error: "No saved deals found in Business Flip state" }, 404);
+
+    let inserted = 0;
+    for (const [dealId, deal] of entries) {
+      const occurredAt = Number(deal.updated_ts || deal.opened_ts) || nowSec();
+      const base = {
+        deal_id: String(dealId),
+        watch_id: String(deal.watch || ""),
+        title: String(deal.title || dealId),
+        asking: deal.asking ?? null,
+        city: String(deal.city || ""),
+        url: String(deal.url || ""),
+      };
+      const found = { ...base, event_id: "flip-" + dealId + "-found",
+        type: "flip.deal_found", source: "business-flip-", occurred_at: occurredAt };
+      const foundResult = await ctx.env.DB.prepare(
+        "INSERT OR IGNORE INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)"
+      ).bind(found.event_id, found.type, JSON.stringify(found), occurredAt).run();
+      inserted += Number(foundResult.meta && foundResult.meta.changes || 0);
+
+      const status = String(deal.status || "found").toLowerCase();
+      let statusType = "";
+      if (["won", "lost"].includes(status)) statusType = "flip.deal_closed";
+      else if (["taken", "contacted", "posted"].includes(status)) statusType = "flip.status_changed";
+      if (statusType) {
+        const suffix = statusType === "flip.deal_closed" ? "closed" : "status";
+        const event = { ...base, status, event_id: "flip-" + dealId + "-" + suffix + "-" + status,
+          type: statusType, source: "business-flip-", occurred_at: occurredAt };
+        const result = await ctx.env.DB.prepare(
+          "INSERT OR IGNORE INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)"
+        ).bind(event.event_id, event.type, JSON.stringify(event), occurredAt).run();
+        inserted += Number(result.meta && result.meta.changes || 0);
+      }
+    }
+    const jobId = "flip-state-sync-" + nowSec();
     await recordJob(ctx.env.DB, {
-      job_id: jobId, service: "business-flip-", kind: "repository_dispatch",
-      status: ok ? "dispatched" : "dispatch_failed",
-      detail: "Dashboard requested a saved-deal sync; marketplace discovery skipped",
+      job_id: jobId, service: "business-flip-", kind: "state_sync",
+      status: "success",
+      detail: "Imported " + entries.length + " saved deals from main state.json; " + inserted + " new events; marketplace discovery skipped",
     });
     return ctx.json({
-      ok, job_id: jobId,
-      message: ok ? "Saved-deal sync queued. Marketplace discovery was skipped." : "Flip engine dispatch failed.",
-    }, ok ? 202 : 502);
+      ok: true, job_id: jobId, total: entries.length, inserted,
+      message: "Synced " + entries.length + " saved Business Flip deals into OpsHub. No marketplace discovery or purchases were run.",
+    });
   } catch (e) {
-    return ctx.json({ error: "Flip sync failed: " + String(e).slice(0, 120) }, 500);
+    return ctx.json({ error: "Flip state sync failed: " + String(e).slice(0, 160) }, 500);
   }
 });
 
