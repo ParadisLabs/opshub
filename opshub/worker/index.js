@@ -2972,6 +2972,131 @@ app.get("/dashboard/artifacts/:jobId/:kind/:name", async (ctx) => {
   }
 });
 
+app.get("/dashboard/publish/channels", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const apiKey = String(ctx.env.POSTIZ_API_KEY || "").trim();
+  if (!apiKey) return ctx.json({ error: "Postiz API key is not configured" }, 503);
+  const configuredBase = String(ctx.env.POSTIZ_API_URL || "https://api.postiz.com").trim().replace(/\\/+$/, "");
+  const apiBase = configuredBase.endsWith("/public/v1") ? configuredBase : configuredBase + "/public/v1";
+  try {
+    const response = await fetch(apiBase + "/integrations", {
+      headers: { Authorization: apiKey, Accept: "application/json" },
+    });
+    if (!response.ok) return ctx.json({ error: "Postiz integrations unavailable", status: response.status }, 502);
+    const payload = await response.json();
+    const integrations = Array.isArray(payload) ? payload : (payload.integrations || payload.data || []);
+    return ctx.json({
+      integrations: integrations.filter((item) => item && item.id && item.disabled !== true).slice(0, 100).map((item) => ({
+        id: String(item.id), name: String(item.name || item.identifier || "Social channel").slice(0, 100),
+        identifier: String(item.identifier || "").slice(0, 80),
+      })),
+    });
+  } catch (e) {
+    console.error("Postiz channel lookup failed:", e);
+    return ctx.json({ error: "Postiz channel lookup failed" }, 502);
+  }
+});
+
+app.post("/dashboard/publish/draft", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (await globalStopEnabled(ctx.env.DB)) return ctx.json({ error: "Global stop is active" }, 423);
+  const apiKey = String(ctx.env.POSTIZ_API_KEY || "").trim();
+  if (!apiKey) return ctx.json({ error: "Postiz API key is not configured" }, 503);
+  if (!ctx.env.FILES) return ctx.json({ error: "Durable artifact storage is unavailable" }, 503);
+  let body = {};
+  try { body = await ctx.req.json(); } catch { return ctx.json({ error: "Invalid JSON body" }, 400); }
+  const jobId = String(body.job_id || "");
+  const integrationId = String(body.integration_id || "");
+  const caption = String(body.caption || "").trim().slice(0, 2200);
+  if (!/^[a-zA-Z0-9._-]{1,120}$/.test(jobId) || !integrationId || integrationId.length > 180) {
+    return ctx.json({ error: "job_id and integration_id are required" }, 400);
+  }
+  const row = await ctx.env.DB.prepare(
+    "SELECT job_id, topic, status, qa FROM productions WHERE job_id = ? LIMIT 1"
+  ).bind(jobId).first();
+  if (!row) return ctx.json({ error: "Production job not found" }, 404);
+  let qa = {};
+  try { qa = JSON.parse(row.qa || "{}"); } catch { qa = {}; }
+  if (row.status !== "approved" || qa.verdict !== "pass" || qa.publishable !== true ||
+      qa.synthetic === true || !qa.durable_uploads || qa.durable_uploads.verified !== true) {
+    return ctx.json({ error: "Only QA-passed, durably stored, editorially approved videos can become Postiz drafts" }, 409);
+  }
+  const outputs = Array.isArray(qa.video_outputs) ? qa.video_outputs : [];
+  const selected = outputs.find((item) => Number(item.height) > Number(item.width)) || outputs[0];
+  const match = selected && String(selected.url || "").match(
+    /^\\/dashboard\\/artifacts\\/([a-zA-Z0-9._-]{1,120})\\/video\\/([a-zA-Z0-9._-]{1,180})$/
+  );
+  if (!match || match[1] !== jobId) return ctx.json({ error: "No verified video preview is available" }, 409);
+  const filename = match[2];
+  const object = await ctx.env.FILES.get("jobs/" + jobId + "/video/" + filename);
+  if (!object) return ctx.json({ error: "Stored video artifact not found" }, 404);
+
+  const configuredBase = String(ctx.env.POSTIZ_API_URL || "https://api.postiz.com").trim().replace(/\\/+$/, "");
+  const apiBase = configuredBase.endsWith("/public/v1") ? configuredBase : configuredBase + "/public/v1";
+  try {
+    const channelsResponse = await fetch(apiBase + "/integrations", {
+      headers: { Authorization: apiKey, Accept: "application/json" },
+    });
+    if (!channelsResponse.ok) return ctx.json({ error: "Postiz integrations unavailable", status: channelsResponse.status }, 502);
+    const channelsPayload = await channelsResponse.json();
+    const channels = Array.isArray(channelsPayload) ? channelsPayload : (channelsPayload.integrations || channelsPayload.data || []);
+    const channel = channels.find((item) => String(item.id) === integrationId && item.disabled !== true);
+    if (!channel) return ctx.json({ error: "Selected Postiz channel is not connected" }, 400);
+
+    const form = new FormData();
+    form.append("file", new Blob([await object.arrayBuffer()], { type: "video/mp4" }), filename);
+    const uploadResponse = await fetch(apiBase + "/upload", {
+      method: "POST", headers: { Authorization: apiKey }, body: form,
+    });
+    if (!uploadResponse.ok) return ctx.json({ error: "Postiz media upload failed", status: uploadResponse.status }, 502);
+    const media = await uploadResponse.json();
+    if (!media || !media.id || !media.path || !/^https:\\/\\//i.test(String(media.path))) {
+      return ctx.json({ error: "Postiz returned an invalid media receipt" }, 502);
+    }
+
+    const draftPayload = {
+      type: "draft", date: new Date().toISOString(), shortLink: false, tags: [],
+      posts: [{
+        integration: { id: integrationId },
+        value: [{ content: caption || String(row.topic || "New video").slice(0, 2200),
+                  image: [{ id: media.id, path: media.path }] }],
+      }],
+    };
+    const draftResponse = await fetch(apiBase + "/posts", {
+      method: "POST",
+      headers: { Authorization: apiKey, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(draftPayload),
+    });
+    if (!draftResponse.ok) return ctx.json({ error: "Postiz draft creation failed", status: draftResponse.status }, 502);
+    const draftResult = await draftResponse.json();
+    const first = Array.isArray(draftResult) ? draftResult[0] : draftResult;
+    const postId = String(first && (first.postId || first.id || first.post_id) || "");
+    qa.postiz_draft = {
+      post_id: postId, integration_id: integrationId,
+      integration_name: String(channel.name || channel.identifier || "").slice(0, 100),
+      created_at: nowSec(), type: "draft",
+    };
+    await ctx.env.DB.prepare("UPDATE productions SET qa = ?, updated_at = ? WHERE job_id = ?")
+      .bind(JSON.stringify(qa), nowSec(), jobId).run();
+    await recordJob(ctx.env.DB, {
+      job_id: "postiz-draft-" + (postId || jobId), service: "postiz",
+      kind: "draft_created", status: "recorded",
+      detail: "Postiz draft created for " + String(channel.name || channel.identifier || "connected channel").slice(0, 100),
+      url: "",
+    });
+    return ctx.json({
+      ok: true, type: "draft", post_id: postId,
+      integration: String(channel.name || channel.identifier || integrationId).slice(0, 100),
+      message: "Draft created in Postiz. It has not been scheduled or published.",
+    }, 201);
+  } catch (e) {
+    console.error("Postiz draft creation failed:", e);
+    return ctx.json({ error: "Postiz draft creation failed" }, 502);
+  }
+});
+
 app.post("/dashboard/jobs/:id/approve", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
