@@ -1199,8 +1199,19 @@ async function repoStatuses(ctx) {
       if (Date.now() / 1000 - parsed.t < REPORT_TTL_S) return parsed.data;
     }
   } catch (e) { /* cache miss is fine */ }
+  // Discover every repository in the organization so the command centre
+  // grows with the user's projects instead of enforcing a fixed business count.
+  let names = REPO_NAMES.slice();
+  try {
+    const orgRepos = await ghGet(`/orgs/${owner}/repos?per_page=100&type=all&sort=updated`, token);
+    if (Array.isArray(orgRepos) && orgRepos.length) {
+      names = Array.from(new Set([...orgRepos.map((r) => r.name).filter(Boolean), ...REPO_NAMES]));
+    }
+  } catch (e) {
+    // Some fine-grained tokens cannot list org repositories; known engines remain visible.
+  }
   const out = [];
-  for (const name of REPO_NAMES) {
+  for (const name of names) {
     try {
       const j = await ghGet(`/repos/${owner}/${name}/actions/runs?per_page=1`, token);
       const run = j.workflow_runs && j.workflow_runs[0];
