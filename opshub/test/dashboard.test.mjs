@@ -44,7 +44,7 @@ describe("dashboard", () => {
     assert.equal(res.headers.get("cache-control"), "no-store");
     const html = await res.text();
     for (const marker of ["Live Command Centre", "Weather", "System pulse", "Engine health",
-                          "Business Flip", "Studio launchpad", "Run synthetic video test", "First visit: importing saved Business Flip deals", "Approve next stage", "Publishing desk", "Publish approved video", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
+                          "Business Flip", "Studio launchpad", "Run synthetic test", "Generate real episode", "First visit: importing saved Business Flip deals", "Approve next stage", "Publishing desk", "Publish approved video", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
       assert.ok(html.includes(marker), "missing marker: " + marker);
     }
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
@@ -172,6 +172,65 @@ describe("dashboard", () => {
     } finally {
       globalThis.fetch = previousFetch;
     }
+  });
+
+  test("authenticated real production launch dispatches a publish-gated live job", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = {
+      DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token",
+    };
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+      "content-type": "application/json",
+    };
+    const previousFetch = globalThis.fetch;
+    let dispatch = null;
+    globalThis.fetch = async (url, options) => {
+      dispatch = { url: String(url), body: JSON.parse(options.body) };
+      return new Response(null, { status: 204 });
+    };
+    try {
+      const res = await app.request("/dashboard/produce", {
+        method: "POST", headers,
+        body: JSON.stringify({ studio: "trendscope", topic: "Evidence-based real production", mode: "production" }),
+      }, env);
+      assert.equal(res.status, 202);
+      const data = await res.json();
+      assert.equal(dispatch.body.event_type, "opshub.phase3_produce");
+      assert.equal(dispatch.body.client_payload.synthetic, false);
+      assert.equal(dispatch.body.client_payload.production_mode, "production");
+      assert.equal(dispatch.body.client_payload.approval_required, true);
+      assert.equal(dispatch.body.client_payload.publishing_enabled, false);
+      const row = sqlite.prepare("SELECT status, qa FROM productions WHERE job_id = ?").get(data.job_id);
+      assert.equal(row.status, "dispatched");
+      assert.equal(JSON.parse(row.qa).synthetic, false);
+      assert.equal(JSON.parse(row.qa).publishable, false);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
+  test("authenticated artifact preview serves only the operator-protected R2 object", async () => {
+    const bytes = new TextEncoder().encode("video-bytes");
+    const env = {
+      DB: d1(new DatabaseSync(":memory:")),
+      DASHBOARD_PASSWORD: "dashboard-test-password",
+      FILES: {
+        async get(key) {
+          assert.equal(key, "jobs/job-123/video/preview.mp4");
+          return { size: bytes.length, arrayBuffer: async () => bytes.buffer };
+        },
+      },
+    };
+    const auth = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const denied = await app.request("/dashboard/artifacts/job-123/video/preview.mp4", {}, env);
+    assert.equal(denied.status, 401);
+    const res = await app.request("/dashboard/artifacts/job-123/video/preview.mp4", { headers: auth }, env);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "video/mp4");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(new TextDecoder().decode(await res.arrayBuffer()), "video-bytes");
   });
 
   test("studio launch is blocked by the global emergency stop", async () => {
