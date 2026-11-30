@@ -44,7 +44,7 @@ describe("dashboard", () => {
     assert.equal(res.headers.get("cache-control"), "no-store");
     const html = await res.text();
     for (const marker of ["Live Command Centre", "Weather", "System pulse", "Engine health",
-                          "Business Flip", "Studio launchpad", "Run synthetic video test", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
+                          "Business Flip", "Studio launchpad", "Run synthetic video test", "Approve next stage", "Publishing desk", "Publish approved video", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
       assert.ok(html.includes(marker), "missing marker: " + marker);
     }
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
@@ -86,11 +86,14 @@ describe("dashboard", () => {
     const res = await app.request("/dashboard/data", { headers }, env);
     assert.equal(res.status, 200);
     const data = await res.json();
-    for (const key of ["location", "weather", "engines", "tasks", "productions", "deals", "reminders", "safety"]) {
+    for (const key of ["location", "weather", "engines", "tasks", "productions", "deals", "reminders", "publishing", "safety"]) {
       assert.ok(Object.prototype.hasOwnProperty.call(data, key), "missing snapshot section: " + key);
     }
     assert.equal(data.safety.live_trading_enabled, false);
     assert.equal(data.safety.publishing_enabled, false);
+    assert.equal(data.publishing.enabled, false);
+    assert.equal(data.publishing.ready, false);
+    assert.equal(data.publishing.providers.youtube, false);
     assert.equal(data.engines.length, 6, "all six existing project engines should be listed");
     assert.equal(data.deals.length, 1);
     assert.equal(data.deals[0].status, "contacted");
@@ -182,6 +185,33 @@ describe("dashboard", () => {
     } finally {
       globalThis.fetch = previousFetch;
     }
+  });
+
+  test("dashboard approval rejects synthetic output and approves only passing editorial QA", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = { DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password" };
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+    };
+    const warm = await app.request("/dashboard/data", { headers }, env);
+    assert.equal(warm.status, 200);
+    const now = Math.floor(Date.now() / 1000);
+    sqlite.prepare("INSERT INTO productions (job_id,studio,topic,status,stage,progress,detail,output,qa,approved_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("synthetic-1","trendscope","Synthetic fixture","awaiting_approval","approval",100,"fixture","",
+        JSON.stringify({verdict:"pass",synthetic:true,publishable:false,blocking_failures:[]}),null,now,now);
+    sqlite.prepare("INSERT INTO productions (job_id,studio,topic,status,stage,progress,detail,output,qa,approved_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("editorial-1","trendscope","Verified editorial video","awaiting_approval","approval",100,"real QA","https://github.com/ParadisLabs/faceless-studio/actions/runs/123",
+        JSON.stringify({verdict:"pass",synthetic:false,publishable:true,blocking_failures:[]}),null,now,now);
+
+    const blocked = await app.request("/dashboard/jobs/synthetic-1/approve", {method:"POST",headers}, env);
+    assert.equal(blocked.status, 409);
+    const approved = await app.request("/dashboard/jobs/editorial-1/approve", {method:"POST",headers}, env);
+    assert.equal(approved.status, 200);
+    const body = await approved.json();
+    assert.equal(body.status, "approved");
+    assert.equal(body.publishing_enabled, false);
+    const row = sqlite.prepare("SELECT status FROM productions WHERE job_id = ?").get("editorial-1");
+    assert.equal(row.status, "approved");
   });
 
   test("dashboard performs no server-side fetches", async () => {
