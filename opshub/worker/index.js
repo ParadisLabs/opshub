@@ -2564,9 +2564,10 @@ app.get("/dashboard/data", async (ctx) => {
   try {
     await ensureTables(ctx.env.DB);
     const settings = await getSettings(ctx.env.DB);
-    const [engineRuns, jobCounts, jobs, productions, flipEvents, reminders] = await Promise.all([
+    const [engineRuns, jobCounts, productionCounts, jobs, productions, flipEvents, reminders] = await Promise.all([
       repoStatuses(ctx),
-      ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM jobs GROUP BY status").all(),
+      ctx.env.DB.prepare("SELECT kind, status, COUNT(*) AS count FROM jobs GROUP BY kind, status").all(),
+      ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM productions GROUP BY status").all(),
       ctx.env.DB.prepare("SELECT job_id, service, kind, status, detail, url, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 40").all(),
       ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30").all(),
       ctx.env.DB.prepare("SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at DESC LIMIT 150").all(),
@@ -2578,18 +2579,23 @@ app.get("/dashboard/data", async (ctx) => {
       const n = Number(row.count) || 0;
       counts.total += n;
       const status = String(row.status || "").toLowerCase();
+      if (status === "recorded") counts.recordedEvents += n;
+      if (row.kind === "production_status") continue;
       if (["success", "complete", "completed"].includes(status)) counts.completed += n;
       if (["running", "in_progress", "queued", "accepted"].includes(status)) counts.running += n;
       if (["failed", "dispatch_failed", "failure", "timed_out"].includes(status)) counts.failed += n;
       if (["awaiting_approval", "quality_review", "blocked"].includes(status)) counts.awaiting += n;
-      if (["recorded"].includes(status)) counts.recordedEvents += n;
+    }
+
+    for (const row of productionCounts.results || []) {
+      const n = Number(row.count) || 0;
+      if (row.status === "complete") counts.completed += n;
+      if (["accepted", "dispatched", "running"].includes(row.status)) counts.running += n;
+      if (row.status === "failed") counts.failed += n;
+      if (["awaiting_approval", "quality_review", "blocked"].includes(row.status)) counts.awaiting += n;
     }
 
     const productionRows = productions.results || [];
-    counts.completed += productionRows.filter((p) => p.status === "complete").length;
-    counts.running += productionRows.filter((p) => ["accepted", "dispatched", "running"].includes(p.status)).length;
-    counts.failed += productionRows.filter((p) => p.status === "failed").length;
-    counts.awaiting += productionRows.filter((p) => ["awaiting_approval", "quality_review", "blocked"].includes(p.status)).length;
 
     // Rebuild each deal's latest state from the immutable, deduplicated event stream.
     const dealMap = new Map();
