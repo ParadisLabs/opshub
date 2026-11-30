@@ -446,6 +446,18 @@ describe("telegram routes and commands", () => {
     assert.match((await a.json()).reply, /icc-engine/);
   });
 
+  test("Telegram sync command is blocked while the global stop is active", async () => {
+    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
+    await initTables(env);
+    sqlite.prepare("INSERT INTO kv(k,v) VALUES('global_stop','true')").run();
+    const res = await post("/_telegram?echo=1", {
+      message: { chat: { id: 1 }, text: "/sync flip" },
+    }, env);
+    assert.equal(res.status, 200);
+    assert.match((await res.json()).reply, /Global stop is engaged/);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'repository_dispatch'").get().n, 0);
+  });
+
   test("/sync flip queues a no-discovery backfill through the organization bot", async () => {
     const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
     let dispatch = null;
