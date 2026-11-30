@@ -2117,7 +2117,7 @@ Commands:
 /directions <from> to <to> · /walk <from> to <to> · /area <place>
 /where <place> — move OpsHub with you (time, weather, alerts shift)
 /tz <IANA> — set timezone · /time [place] — what time is it there
-/health · /jobs · /repos · /status · /forget <chain>
+/health · /jobs · /repos · /status · /sync flip · /run english|turkce|history|all · /forget <chain>
 
 Or just talk to me: "I'm in Turkey now", "remind me every day at 08:00",
 "delete it", "any news before I trade?", "how do I get to Limassol?"`;
