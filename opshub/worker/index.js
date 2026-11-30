@@ -2814,10 +2814,28 @@ app.get("/dashboard/data", async (ctx) => {
     const productionRows = (productions.results || []).map((row) => {
       let rawQa = {};
       try { rawQa = JSON.parse(row.qa || "{}"); } catch (_) { rawQa = {}; }
+      const videoOutputs = Array.isArray(rawQa.video_outputs) ? rawQa.video_outputs.slice(0, 4).map((item) => ({
+        label: String(item.label || "Video").slice(0, 60),
+        url: /^\/dashboard\/artifacts\/[a-zA-Z0-9._-]{1,120}\/[a-zA-Z0-9._-]{1,40}\/[a-zA-Z0-9._-]{1,180}$/.test(String(item.url || "")) ? item.url : "",
+        width: Number(item.width) || 0, height: Number(item.height) || 0,
+        duration: Number(item.duration) || 0, bytes: Number(item.bytes) || 0,
+      })).filter((item) => item.url) : [];
       const qa = {
         verdict: typeof rawQa.verdict === "string" ? rawQa.verdict : "",
         synthetic: rawQa.synthetic === true,
         publishable: rawQa.publishable === false ? false : rawQa.publishable === true ? true : undefined,
+        approval_required: rawQa.approval_required !== false,
+        production_mode: typeof rawQa.production_mode === "string" ? rawQa.production_mode : "",
+        weighted_score: Number.isFinite(Number(rawQa.weighted_score)) ? Number(rawQa.weighted_score) : null,
+        narration_mode: typeof rawQa.narration_mode === "string" ? rawQa.narration_mode : "",
+        video_outputs: videoOutputs,
+        durable_uploads: rawQa.durable_uploads && typeof rawQa.durable_uploads === "object" ? {
+          enabled: rawQa.durable_uploads.enabled === true,
+          verified: rawQa.durable_uploads.verified === true,
+          uploaded: Array.isArray(rawQa.durable_uploads.uploaded) ? rawQa.durable_uploads.uploaded.length : 0,
+          errors: Array.isArray(rawQa.durable_uploads.errors) ? rawQa.durable_uploads.errors.slice(0, 4) : [],
+        } : { enabled: false, verified: false, uploaded: 0, errors: [] },
+        workflow_run_url: /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+$/.test(String(rawQa.workflow_run_url || "")) ? rawQa.workflow_run_url : "",
         blocking_failures: Array.isArray(rawQa.blocking_failures)
           ? rawQa.blocking_failures.slice(0, 8).map((v) => String(v).slice(0, 160)) : [],
       };
