@@ -2144,6 +2144,16 @@ const telegramHandler = async (ctx) => {
       return ctx.json({ error: "forbidden" }, 403);
     }
     const update = await ctx.req.json();
+    const incomingChat =
+      (update.message && update.message.chat && update.message.chat.id) ??
+      (update.callback_query && update.callback_query.message &&
+        update.callback_query.message.chat && update.callback_query.message.chat.id);
+    const allowedChats = String(ctx.env.TELEGRAM_CHAT_ID || "")
+      .split(",").map((value) => value.trim()).filter(Boolean);
+    if (incomingChat == null) return ctx.json({ error: "unsupported update" }, 400);
+    if (allowedChats.length && !allowedChats.includes(String(incomingChat))) {
+      return ctx.json({ error: "forbidden" }, 403);
+    }
     const botToken = ctx.env.TELEGRAM_BOT_TOKEN;
     const db = ctx.env.DB;
     const settings = db ? await getSettings(db) : { ...DEFAULT_SETTINGS };
