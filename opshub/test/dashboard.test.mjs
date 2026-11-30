@@ -213,7 +213,7 @@ describe("dashboard", () => {
       const data = await res.json();
       assert.equal(dispatch.body.event_type, "opshub.phase3_produce");
       assert.equal(dispatch.body.client_payload.synthetic, false);
-      assert.equal(dispatch.body.client_payload.production_mode, "production");
+      assert.equal(dispatch.body.client_payload.production_mode, "live");
       assert.equal(dispatch.body.client_payload.approval_required, true);
       assert.equal(dispatch.body.client_payload.publishing_enabled, false);
       const row = sqlite.prepare("SELECT status, qa FROM productions WHERE job_id = ?").get(data.job_id);
