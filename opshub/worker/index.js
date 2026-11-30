@@ -3201,7 +3201,7 @@ app.post("/dashboard/produce", async (ctx) => {
     return ctx.json({ error: "Studio dispatch failed", detail: result.error || result.status }, 502);
   }
   return ctx.json({
-    ok: true, job_id: jobId, repo, workflow_event: "opshub.synthetic_test",
+    ok: true, job_id: jobId, repo, workflow_event: eventType,
     message: "Synthetic render queued. The finished MP4 will be attached to its GitHub Actions run; it will not be published.",
   }, 202);
 });
