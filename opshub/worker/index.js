@@ -1205,7 +1205,7 @@ async function repoStatuses(ctx) {
   try {
     const orgRepos = await ghGet(`/orgs/${owner}/repos?per_page=100&type=all&sort=updated`, token);
     if (Array.isArray(orgRepos) && orgRepos.length) {
-      names = Array.from(new Set([...orgRepos.map((r) => r.name).filter(Boolean), ...REPO_NAMES]));
+      names = Array.from(new Set([...orgRepos.map((r) => r.name).filter((name) => name && name !== "opshub"), ...REPO_NAMES]));
     }
   } catch (e) {
     // Some fine-grained tokens cannot list org repositories; known engines remain visible.
@@ -2812,18 +2812,18 @@ app.get("/dashboard/data", async (ctx) => {
     }
 
     const activityAliases = { "business-flip-": "flip", "icc-engine": "icc" };
-    const engines = REPO_NAMES.map((repo) => {
-      const run = (engineRuns || []).find((item) => item.repo === repo) || {};
-      return {
-        repo,
-        workflow: run.wf || "—",
-        state: run.state || "unknown",
-        result: run.result || "unknown",
-        updated_at: run.at || null,
-        url: run.url || null,
-        last_activity: lastActivity.get(repo) || lastActivity.get(activityAliases[repo] || "") || null,
-      };
-    });
+    const statusRows = engineRuns && engineRuns.length
+      ? engineRuns
+      : REPO_NAMES.map((repo) => ({ repo, wf: "—", state: "unknown", result: "unknown", at: null, url: null }));
+    const engines = statusRows.map((run) => ({
+      repo: run.repo,
+      workflow: run.wf || "—",
+      state: run.state || "unknown",
+      result: run.result || "unknown",
+      updated_at: run.at || null,
+      url: run.url || null,
+      last_activity: lastActivity.get(run.repo) || lastActivity.get(activityAliases[run.repo] || "") || null,
+    }));
     return ctx.json({
       generated_at: nowSec(),
       location: { place: settings.place, timezone: settings.tz, lat: settings.lat, lon: settings.lon },
@@ -2853,6 +2853,37 @@ app.get("/dashboard/data", async (ctx) => {
   } catch (e) {
     console.error("Dashboard snapshot failed:", e);
     return ctx.json({ error: "dashboard snapshot unavailable" }, 500);
+  }
+});
+
+app.post("/dashboard/sync/flip", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const token = ctx.env.HUB_GITHUB_TOKEN;
+  if (!token) return ctx.json({ error: "Flip dispatch is not configured" }, 503);
+  try {
+    await ensureTables(ctx.env.DB);
+    const recent = await ctx.env.DB.prepare(
+      "SELECT job_id FROM jobs WHERE service = 'business-flip-' AND kind = 'repository_dispatch' AND status = 'dispatched' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 1"
+    ).bind(nowSec() - 300).first();
+    if (recent) return ctx.json({ ok: true, deduplicated: true, job_id: recent.job_id });
+    const jobId = `flip-sync-dashboard-${nowSec()}`;
+    const ok = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
+      schema_version: 1, action: "sync_deals", requested_by: "dashboard",
+      approval_required: true,
+    });
+    await recordJob(ctx.env.DB, {
+      job_id: jobId, service: "business-flip-", kind: "repository_dispatch",
+      status: ok ? "dispatched" : "dispatch_failed",
+      detail: "Dashboard requested a saved-deal sync; marketplace discovery skipped",
+    });
+    return ctx.json({
+      ok, job_id: jobId,
+      message: ok ? "Saved-deal sync queued. Marketplace discovery was skipped." : "Flip engine dispatch failed.",
+    }, ok ? 202 : 502);
+  } catch (e) {
+    return ctx.json({ error: "Flip sync failed: " + String(e).slice(0, 120) }, 500);
   }
 });
 
