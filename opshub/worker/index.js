@@ -2631,15 +2631,19 @@ app.get("/dashboard/data", async (ctx) => {
       if (!lastActivity.has(key)) lastActivity.set(key, Number(job.updated_at || 0));
     }
 
-    const engines = (engineRuns || []).map((run) => ({
-      repo: run.repo,
-      workflow: run.wf || "—",
-      state: run.state || "unknown",
-      result: run.result || "unknown",
-      updated_at: run.at || null,
-      url: run.url || null,
-      last_activity: lastActivity.get(run.repo) || null,
-    }));
+    const activityAliases = { "business-flip-": "flip", "icc-engine": "icc" };
+    const engines = REPO_NAMES.map((repo) => {
+      const run = (engineRuns || []).find((item) => item.repo === repo) || {};
+      return {
+        repo,
+        workflow: run.wf || "—",
+        state: run.state || "unknown",
+        result: run.result || "unknown",
+        updated_at: run.at || null,
+        url: run.url || null,
+        last_activity: lastActivity.get(repo) || lastActivity.get(activityAliases[repo] || "") || null,
+      };
+    });
     return ctx.json({
       generated_at: nowSec(),
       location: { place: settings.place, timezone: settings.tz, lat: settings.lat, lon: settings.lon },
