@@ -42,7 +42,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;colo
 <section class="card"><div class="metric-label">Awaiting approval</div><div class="big" id="awaiting-tasks">—</div></section>
 <section class="card"><div class="metric-label">Events recorded</div><div class="big" id="events-recorded">—</div></section>
 </div>
-<div class="card" style="margin-top:14px"><h2>Engine health · GitHub workflow + OpsHub activity signals</h2><div class="grid engine-grid" id="engines"><div class="empty">Loading connected engines…</div></div><div class="foot">A successful workflow is a workflow signal, not proof that an external runtime is healthy. No recent activity is shown as unknown/stale, never green by assumption.</div></div>
+<div class="card" style="margin-top:14px"><h2>Engine health · GitHub workflow + OpsHub activity signals</h2><div class="grid engine-grid" id="engines"><div class="empty">Loading connected engines…</div></div><div class="foot">A successful workflow is a workflow signal, not proof that an external runtime is healthy. Missing or older-than-48-hour workflow signals stay unknown.</div></div>
 <div class="grid cols">
 <section class="card"><h2>Business Flip · live deal pipeline</h2><div class="scroll" id="deals"><div class="empty">Loading deal events…</div></div></section>
 <section class="card"><h2>Recent operations</h2><div class="scroll" id="activity"><div class="empty">Loading activity…</div></div></section>
