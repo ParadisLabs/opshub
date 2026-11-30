@@ -2785,7 +2785,7 @@ app.get("/dashboard/data", async (ctx) => {
       ctx.env.DB.prepare("SELECT kind, status, COUNT(*) AS count FROM jobs GROUP BY kind, status").all(),
       ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM productions GROUP BY status").all(),
       ctx.env.DB.prepare("SELECT job_id, service, kind, status, detail, url, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 40").all(),
-      ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30").all(),
+      ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, detail, output, qa, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30").all(),
       ctx.env.DB.prepare("SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at DESC, rowid DESC LIMIT 150").all(),
       ctx.env.DB.prepare("SELECT id, text, due_at, repeat_h FROM reminders WHERE active = 1 ORDER BY due_at ASC LIMIT 12").all(),
     ]);
@@ -2811,7 +2811,11 @@ app.get("/dashboard/data", async (ctx) => {
       if (["awaiting_approval", "quality_review", "blocked"].includes(row.status)) counts.awaiting += n;
     }
 
-    const productionRows = productions.results || [];
+    const productionRows = (productions.results || []).map((row) => {
+      let qa = {};
+      try { qa = JSON.parse(row.qa || "{}"); } catch (_) { qa = {}; }
+      return { ...row, qa };
+    });
 
     // Rebuild each deal's latest state from the immutable, deduplicated event stream.
     const dealMap = new Map();
@@ -2890,6 +2894,41 @@ app.get("/dashboard/data", async (ctx) => {
     console.error("Dashboard snapshot failed:", e);
     return ctx.json({ error: "dashboard snapshot unavailable" }, 500);
   }
+});
+
+app.post("/dashboard/jobs/:id/approve", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const jobId = ctx.req.param("id");
+  const job = await getProduction(ctx.env.DB, jobId);
+  if (!job) return ctx.json({ error: "Unknown production job" }, 404);
+  if (!["quality_review", "awaiting_approval"].includes(job.status)) {
+    return ctx.json({ error: "This job is not awaiting editorial approval." }, 409);
+  }
+  const qa = job.qa || {};
+  if (qa.verdict !== "pass" ||
+      (Array.isArray(qa.blocking_failures) && qa.blocking_failures.length)) {
+    return ctx.json({ error: "QA must pass with no blocking failures before approval." }, 409);
+  }
+  if (qa.synthetic === true || qa.publishable === false) {
+    return ctx.json({ error: "Synthetic or explicitly non-publishable content cannot be approved." }, 409);
+  }
+  const approved = await updateProduction(ctx.env.DB, jobId, {
+    status: "approved", approved_at: nowSec(),
+    detail: "approved from OpsHub dashboard; public publishing remains disabled",
+  });
+  await recordJob(ctx.env.DB, {
+    job_id: "production:" + jobId + ":approved",
+    service: job.studio, kind: "production_status", status: "approved",
+    detail: "Editorial approval recorded from OpsHub; publishing remains disabled",
+  });
+  return ctx.json({
+    ok: true, job_id: jobId, status: approved.status,
+    publishing_enabled: false,
+    message: "Editorial approval recorded. Public publishing remains disabled until a platform publisher is configured and separately enabled.",
+  });
 });
 
 app.post("/dashboard/stop", async (ctx) => {
