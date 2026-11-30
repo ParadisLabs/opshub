@@ -229,6 +229,17 @@ async function kvSet(db, k, v) {
     .run();
 }
 
+async function globalStopEnabled(db) {
+  if (!db) return false;
+  const value = await kvGet(db, "global_stop");
+  return value === "true" || value === "1";
+}
+
+async function setGlobalStop(db, enabled) {
+  await kvSet(db, "global_stop", enabled ? "true" : "false");
+  return enabled;
+}
+
 // R2 access lives in ./files.js: the old helpers here used Buffer, which does
 // not exist in the Workers runtime, so they would have thrown on first use.
 
@@ -1975,6 +1986,21 @@ async function handleCommand(text, chatId, ctx, settings) {
     } catch (e) {
       return "Could not read studios: " + String(e).slice(0, 120);
     }
+  }
+  if (text.toLowerCase() === "/stop all") {
+    await setGlobalStop(db, true);
+    await ensureTables(db);
+    await recordJob(db, { job_id: `global-stop-${nowSec()}`, service: "opshub", kind: "global_stop", status: "stopped", detail: "Global stop engaged; new dispatches are blocked" });
+    return "🛑 Global stop engaged. New engine dispatches are blocked. Already-running jobs may need to be cancelled in their own workflow.";
+  }
+  if (text.toLowerCase() === "/resume all") {
+    await setGlobalStop(db, false);
+    await ensureTables(db);
+    await recordJob(db, { job_id: `global-resume-${nowSec()}`, service: "opshub", kind: "global_stop", status: "resumed", detail: "Manual dispatch unlocked; no jobs were started" });
+    return "Manual dispatch is unlocked again. Nothing has been started automatically.";
+  }
+  if ((text.toLowerCase() === "/sync flip" || /^\/run\b/i.test(text)) && await globalStopEnabled(db)) {
+    return "🛑 Global stop is engaged. New dispatches are blocked. Use /resume all only when you are ready.";
   }
   if (text.toLowerCase() === "/sync flip") {
     const token = ctx.env.HUB_GITHUB_TOKEN;
