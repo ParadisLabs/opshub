@@ -264,12 +264,28 @@ describe("telegram button acks -> /acks relay", () => {
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM tgacks").get().n, 1);
   });
 
-  test("non-icc callback data is ignored (business-flip presses are not relayed)", async () => {
-    const { env, sqlite } = makeEnv();
-    await initTables(env);
-    const j = await (await press("T|contacted:5", 43, env)).json();
-    assert.equal(j.reply, undefined);
-    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM tgacks").get().n, 0);
+  test("Business Flip buttons dispatch through the OpsHub bot without a second poller", async () => {
+    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
+    let dispatch = null;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      dispatch = { url: String(url), body: JSON.parse(init.body) };
+      return { ok: true, status: 204 };
+    };
+    try {
+      const res = await press("T|contacted:deal-123", 43, env);
+      assert.equal(res.status, 200);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    assert.match(dispatch.url, /ParadisLabs\/business-flip-\/dispatches$/);
+    assert.equal(dispatch.body.event_type, "opshub.flip");
+    assert.equal(dispatch.body.client_payload.action, "deal_status");
+    assert.equal(dispatch.body.client_payload.deal_id, "deal-123");
+    assert.equal(dispatch.body.client_payload.status, "contacted");
+    const job = sqlite.prepare("SELECT service, status FROM jobs WHERE kind = 'telegram_button'").get();
+    assert.equal(job.service, "business-flip-");
+    assert.equal(job.status, "dispatched");
   });
 
   test("/acks rejects unsigned and wrong-signature callers", async () => {
