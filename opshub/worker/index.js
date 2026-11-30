@@ -1988,14 +1988,14 @@ async function handleCommand(text, chatId, ctx, settings) {
     }
   }
   if (text.toLowerCase() === "/stop all") {
-    await setGlobalStop(db, true);
     await ensureTables(db);
+    await setGlobalStop(db, true);
     await recordJob(db, { job_id: `global-stop-${nowSec()}`, service: "opshub", kind: "global_stop", status: "stopped", detail: "Global stop engaged; new dispatches are blocked" });
     return "🛑 Global stop engaged. New engine dispatches are blocked. Already-running jobs may need to be cancelled in their own workflow.";
   }
   if (text.toLowerCase() === "/resume all") {
-    await setGlobalStop(db, false);
     await ensureTables(db);
+    await setGlobalStop(db, false);
     await recordJob(db, { job_id: `global-resume-${nowSec()}`, service: "opshub", kind: "global_stop", status: "resumed", detail: "Manual dispatch unlocked; no jobs were started" });
     return "Manual dispatch is unlocked again. Nothing has been started automatically.";
   }
