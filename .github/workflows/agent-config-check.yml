@@ -48,9 +48,9 @@ jobs:
                   raise SystemExit(f"{path}: malformed frontmatter")
               header = parts[1]
               for key in ("name", "description", "tools"):
-                  if not re.search(rf"(?m)^{key}:\\s*.+$", header):
+                  if not re.search(rf"(?m)^{key}:\s*.+$", header):
                       raise SystemExit(f"{path}: missing {key}")
-              tools = re.search(r"(?m)^tools:\\s*(.+)$", header).group(1)
+              tools = re.search(r"(?m)^tools:\s*(.+)$", header).group(1)
               if "Bash" in tools or "Write" in tools or "Edit" in tools:
                   raise SystemExit(f"{path}: agent tools must remain read-only")
           print(f"Validated {len(agents)} read-only specialist agents")
