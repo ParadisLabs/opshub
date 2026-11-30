@@ -72,11 +72,15 @@ export async function audit({ env = process.env, fetchImpl = fetch, previous = n
 
   const hub = { ok: false, health: null, readiness: null, dashboard: null, error: null };
   const hubUrl = String(env.HUB_URL || "").trim().replace(/\/$/, "");
+  const hubHeaders = { accept: "application/json" };
+  if (String(env.DASHBOARD_PASSWORD || "").trim()) {
+    hubHeaders.authorization = "Basic " + Buffer.from("operator:" + env.DASHBOARD_PASSWORD).toString("base64");
+  }
   if (hubUrl) {
     try {
-      hub.health = await getJson(fetchImpl, hubUrl + "/health", { accept: "application/json" });
-      hub.readiness = await getJson(fetchImpl, hubUrl + "/api-readiness", { accept: "application/json" });
-      hub.dashboard = await getJson(fetchImpl, hubUrl + "/dashboard/data", { accept: "application/json" });
+      hub.health = await getJson(fetchImpl, hubUrl + "/health", hubHeaders);
+      hub.readiness = await getJson(fetchImpl, hubUrl + "/api-readiness", hubHeaders);
+      hub.dashboard = await getJson(fetchImpl, hubUrl + "/dashboard/data", hubHeaders);
       hub.ok = hub.health?.ok === true;
     } catch (e) {
       hub.error = String(e.message || e).slice(0, 200);
