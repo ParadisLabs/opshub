@@ -398,6 +398,31 @@ describe("telegram routes and commands", () => {
     assert.match((await a.json()).reply, /icc-engine/);
   });
 
+  test("/sync flip queues a no-discovery backfill through the organization bot", async () => {
+    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
+    let dispatch = null;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      dispatch = { url: String(url), body: JSON.parse(init.body) };
+      return { ok: true, status: 204 };
+    };
+    try {
+      const res = await post("/_telegram?echo=1", {
+        message: { chat: { id: 1 }, text: "/sync flip" },
+      }, env);
+      assert.equal(res.status, 200);
+      assert.match((await res.json()).reply, /marketplace discovery is skipped/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    assert.match(dispatch.url, /ParadisLabs\/business-flip-\/dispatches$/);
+    assert.equal(dispatch.body.event_type, "opshub.flip");
+    assert.equal(dispatch.body.client_payload.action, "sync_deals");
+    const job = sqlite.prepare("SELECT service, status FROM jobs WHERE kind = 'repository_dispatch'").get();
+    assert.equal(job.service, "business-flip-");
+    assert.equal(job.status, "dispatched");
+  });
+
   test("help lists the health and jobs commands", async () => {
     const { env } = makeEnv();
     const j = await (await post("/_telegram?echo=1", { message: { chat: { id: 1 }, text: "/help" } }, env)).json();
