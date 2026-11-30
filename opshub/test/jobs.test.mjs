@@ -41,7 +41,7 @@ function d1(sqlite) {
 
 function makeEnv(extra = {}) {
   const sqlite = new DatabaseSync(":memory:");
-  return { sqlite, env: { DB: d1(sqlite), HUB_WEBHOOK_SECRET: SECRET, ...extra } };
+  return { sqlite, env: { DB: d1(sqlite), HUB_WEBHOOK_SECRET: SECRET, TELEGRAM_WEBHOOK_SECRET: "jobs-test-webhook-secret", DASHBOARD_PASSWORD: "dashboard-test-password", ...extra } };
 }
 
 const sign = (raw, secret = SECRET) =>
@@ -232,7 +232,7 @@ describe("telegram /run all: independent jobs and failure isolation", () => {
   const telegram = (text, env) =>
     app.request("/_telegram?echo=1", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": "jobs-test-webhook-secret" },
       body: JSON.stringify({ message: { chat: { id: 1 }, text } }),
     }, env).then((r) => r.json());
 
@@ -369,12 +369,13 @@ describe("telegram /run all: independent jobs and failure isolation", () => {
     await createJob(env);
     assert.equal((await app.request("/jobs", {}, env)).status, 401);
     assert.equal((await signedGet("/jobs", env)).status, 200);
-    const dashboard = await app.request("/dashboard/data", {}, env);
+    const auth = "Basic " + Buffer.from("operator:dashboard-test-password").toString("base64");
+    const dashboard = await app.request("/dashboard/data", { headers: { authorization: auth } }, env);
     assert.equal(dashboard.status, 200);
     const body = await dashboard.json();
-    assert.equal(body.jobs[0].studio, "trendscope");
-    assert.ok(!("output" in body.jobs[0]));
-    assert.ok(!("detail" in body.jobs[0]));
+    assert.equal(body.productions[0].studio, "trendscope");
+    assert.ok(!("output" in body.productions[0]));
+    assert.ok(!("detail" in body.productions[0]));
   });
 });
 
@@ -395,8 +396,9 @@ describe("retention: dry-run default and approved preservation", () => {
     sqlite.prepare("INSERT INTO productions (job_id, studio, status, created_at, updated_at) VALUES (?,?,?,?,?)")
       .run("approved", "trendscope", "approved", 1, 1);
 
-    const dry = await app.request("/retention/run?secret=" + SECRET, {
-      method: "POST", headers: { "content-type": "application/json" },
+    const auth = "Basic " + Buffer.from("operator:dashboard-test-password").toString("base64");
+    const dry = await app.request("/retention/run", {
+      method: "POST", headers: { "content-type": "application/json", authorization: auth },
       body: JSON.stringify({ days: 30, dry_run: true }),
     }, env);
     assert.equal(dry.status, 200);
@@ -405,8 +407,8 @@ describe("retention: dry-run default and approved preservation", () => {
     assert.equal(dryBody.kept, 2);
     assert.deepEqual(files.deleted, []);
 
-    const real = await app.request("/retention/run?secret=" + SECRET, {
-      method: "POST", headers: { "content-type": "application/json" },
+    const real = await app.request("/retention/run", {
+      method: "POST", headers: { "content-type": "application/json", authorization: auth },
       body: JSON.stringify({ days: 30, dry_run: false }),
     }, env);
     assert.equal(real.status, 200);
