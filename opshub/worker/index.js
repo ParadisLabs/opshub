@@ -2887,6 +2887,34 @@ app.get("/dashboard/data", async (ctx) => {
   }
 });
 
+app.post("/dashboard/stop", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  await setGlobalStop(ctx.env.DB, true);
+  await recordJob(ctx.env.DB, {
+    job_id: `global-stop-dashboard-${nowSec()}`,
+    service: "opshub", kind: "global_stop", status: "stopped",
+    detail: "Dashboard emergency stop engaged; new dispatches are blocked",
+  });
+  return ctx.json({ ok: true, global_stop: true, message: "Global stop engaged. New dispatches are blocked; already-running jobs are not automatically cancelled." });
+});
+
+app.post("/dashboard/resume", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  await setGlobalStop(ctx.env.DB, false);
+  await recordJob(ctx.env.DB, {
+    job_id: `global-resume-dashboard-${nowSec()}`,
+    service: "opshub", kind: "global_stop", status: "resumed",
+    detail: "Dashboard unlocked manual dispatch; no jobs were started",
+  });
+  return ctx.json({ ok: true, global_stop: false, message: "Manual dispatch unlocked. Nothing has been started automatically." });
+});
+
 app.post("/dashboard/sync/flip", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
