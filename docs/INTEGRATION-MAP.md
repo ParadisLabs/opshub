@@ -107,21 +107,23 @@ The end-of-day analyst and oversight roles must remain separate from the strateg
 
 ## Research dossier handoff and operational gates
 
+The project-local configurations and agents described below are prepared in the current open PR set. They are not active on main until the corresponding PRs are reviewed and merged.
+
 ### Studio research flow
 
-- Firecrawl MCP is configured in TrendScope, Turkish True Crime, Deep History, ICC Engine, Business Flip and Rwanda Crypto Access. Each project has local Claude Code specialist profiles under .claude/agents.
+- The open PRs add Firecrawl MCP and local Claude Code specialist profiles under .claude/agents to TrendScope, Turkish True Crime, Deep History, ICC Engine, Business Flip and Rwanda Crypto Access.
 - The studio research analyst returns a compact JSON dossier. The parent Claude Code agent can use the Composio GitHub connection to create a dossier PR; never push directly to main or merge without review.
 - Dossiers live under each studio's research/dossiers/ directory. Studio CI validates the JSON contract before it can be used.
-- Live Phase 3 runs require a specific topic, a committed dossier path under research/dossiers/, and the operator-controlled PHASE3_LIVE_PRODUCTION_ENABLED variable. Synthetic remains the default.
+- The open studio PRs make live Phase 3 runs require a specific topic, a committed dossier path under research/dossiers/, and the operator-controlled PHASE3_LIVE_PRODUCTION_ENABLED variable. Synthetic remains the default.
 - The production script injects the validated dossier into script generation and requires source_ids on every factual scene/chapter. Synthetic fixtures remain watermarked and non-publishable.
 - TrendScope enforces HTTPS sources, publisher independence and 14-day freshness; each claim needs two independent sources.
 - Turkish True Crime enforces legal-status labels, primary court/official evidence for conviction claims, sourced timeline events, victim/minor protection and non-sensational framing.
 - Deep History enforces independent sources, primary/academic/archive evidence, ordered chronology and source-linked chapters while preserving the native stick-figure renderer.
-- The legacy generators are disabled in favor of the evidence-gated Phase 3 path. OpsHub editorial approval remains a separate gate; a valid dossier is not permission to publish.
+- The open studio PRs disable the legacy generators in favor of the evidence-gated Phase 3 path. OpsHub editorial approval remains a separate gate; a valid dossier is not permission to publish.
 
 ### Project-specific agent boundaries
 
-- **ICC Engine:** read-only trade analyst and end-of-day analyst; paper-order reviewer prepares inputs for a manual workflow. The manual Alpaca workflow uses only the paper host, separate paper credentials, a repository feature flag and one-run human approval. It does not enable live trading.
-- **Business Flip:** Firecrawl may research public product specifications, recall notices and reputable price context. The authorized marketplace provider remains the listing source. No purchases, messages or reposting without explicit operator approval.
-- **Rwanda Crypto Access:** public regulatory research only; wallets, RWF Mobile Money, deposits, withdrawals and operator approvals remain simulated. No real on-chain transaction or money movement.
-- **OpsHub:** read-only oversight agent reviews health, job ledger, approvals and incidents. Dispatch, stop/resume, deployment and publishing remain operator-controlled.
+- **ICC Engine:** the draft ICC PR #11 adds read-only trade analyst and end-of-day analyst profiles, a paper-order reviewer and a manual Alpaca paper workflow. That workflow uses only the paper host, separate paper credentials, a repository feature flag and one-run human approval. It does not enable live trading.
+- **Business Flip:** PR #9 adds Firecrawl research for public product specifications, recall notices and reputable price context. The authorized marketplace provider remains the listing source. No purchases, messages or reposting without explicit operator approval.
+- **Rwanda Crypto Access:** PR #2 adds public regulatory research and simulation-risk profiles; wallets, RWF Mobile Money, deposits, withdrawals and operator approvals remain simulated. No real on-chain transaction or money movement.
+- **OpsHub:** PR #22 adds a read-only oversight agent to review health, job ledger, approvals and incidents. Dispatch, stop/resume, deployment and publishing remain operator-controlled.
