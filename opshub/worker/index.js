@@ -27,7 +27,6 @@
 
 import { Hono } from "hono";
 import {
-  STUDIO_REPO,
   TERMINAL_JOBS,
   STUDIO_REPO,
   canonStudio,
