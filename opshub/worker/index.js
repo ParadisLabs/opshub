@@ -3035,7 +3035,8 @@ app.post("/dashboard/publish/draft", async (ctx) => {
   const object = await ctx.env.FILES.get("jobs/" + jobId + "/video/" + filename);
   if (!object) return ctx.json({ error: "Stored video artifact not found" }, 404);
 
-  const configuredBase = String(ctx.env.POSTIZ_API_URL || "https://api.postiz.com").trim().replace(/\\/+$/, "");
+  let configuredBase = String(ctx.env.POSTIZ_API_URL || "https://api.postiz.com").trim();
+  while (configuredBase.endsWith("/")) configuredBase = configuredBase.slice(0, -1);
   const apiBase = configuredBase.endsWith("/public/v1") ? configuredBase : configuredBase + "/public/v1";
   try {
     const channelsResponse = await fetch(apiBase + "/integrations", {
