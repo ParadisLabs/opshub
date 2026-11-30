@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const OWNER = "landryparadis012-git";
+const DEFAULT_OWNER = "ParadisLabs";
 export const REPOS = [
   "opshub",
   "faceless-studio",
@@ -17,6 +17,7 @@ export const REPOS = [
   "deep-history-studio",
   "business-flip-",
   "icc-engine",
+  "rwanda-crypto-access-platform",
 ];
 
 function apiHeaders(token) {
@@ -39,11 +40,12 @@ export async function audit({ env = process.env, fetchImpl = fetch, previous = n
   const token = String(env.GITHUB_TOKEN || "").trim();
   if (!token) throw new Error("GITHUB_TOKEN is required");
   const headers = apiHeaders(token);
+  const owner = String(env.GITHUB_OWNER || DEFAULT_OWNER).trim();
   const startedAt = Math.floor(now.getTime() / 1000);
   const repos = [];
 
   for (const repo of REPOS) {
-    const base = `https://api.github.com/repos/${OWNER}/${repo}`;
+    const base = `https://api.github.com/repos/${owner}/${repo}`;
     const entry = { repo, ok: false, default_branch: null, head: null, open_prs: 0,
       failed_runs: 0, skipped_runs: 0, latest_runs: [], error: null };
     try {
