@@ -2047,7 +2047,7 @@ async function handleCommand(text, chatId, ctx, settings) {
         let active = null;
         if (spec.studio) {
           active = await db.prepare(
-            "SELECT job_id FROM productions WHERE studio = ? AND status IN ('dispatched','accepted','running','quality_review','awaiting_approval') AND created_at >= ? ORDER BY created_at DESC LIMIT 1"
+            "SELECT job_id FROM productions WHERE studio = ? AND status IN ('dispatched','accepted','running') AND created_at >= ? ORDER BY created_at DESC LIMIT 1"
           ).bind(target, cutoff).first();
         } else {
           active = await db.prepare(
@@ -3150,7 +3150,7 @@ app.post("/dashboard/produce", async (ctx) => {
     job_id: jobId, studio, topic, language: target.language || "en",
     format: body.format === "documentary" ? "documentary" : "short",
     requested_by: "dashboard",
-    synthetic, production_mode: synthetic ? "test" : "production",
+    synthetic, production_mode: synthetic ? "test" : "live",
     approval_required: true, publishing_enabled: false,
   };
   const result = await dispatchGitHubDetailed(token, repo, eventType, payload);
