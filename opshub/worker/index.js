@@ -2359,6 +2359,10 @@ const telegramHandler = async (ctx) => {
         } else {
           try {
             await ensureTables(db);
+            if (await globalStopEnabled(db)) {
+              await answerCb("🛑 Global stop is engaged; new dispatches are blocked.");
+              return ctx.json({ status: "ok" });
+            }
             const token = ctx.env.HUB_GITHUB_TOKEN;
             if (!token) {
               await answerCb("Flip dispatch is not configured.");
@@ -2875,7 +2879,7 @@ app.get("/dashboard/data", async (ctx) => {
       deals,
       reminders: reminders.results || [],
       telegram: { configured: !!String(ctx.env.TELEGRAM_BOT_TOKEN || "").trim() },
-      safety: { publishing_enabled: false, live_trading_enabled: false, unattended_purchases_enabled: false },
+      safety: { global_stop: await globalStopEnabled(ctx.env.DB), publishing_enabled: false, live_trading_enabled: false, unattended_purchases_enabled: false },
     });
   } catch (e) {
     console.error("Dashboard snapshot failed:", e);
@@ -2887,6 +2891,9 @@ app.post("/dashboard/sync/flip", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
+  }
   const token = ctx.env.HUB_GITHUB_TOKEN;
   if (!token) return ctx.json({ error: "Flip dispatch is not configured" }, 503);
   try {
