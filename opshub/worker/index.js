@@ -2922,8 +2922,8 @@ app.post("/dashboard/jobs/:id/approve", async (ctx) => {
       (Array.isArray(qa.blocking_failures) && qa.blocking_failures.length)) {
     return ctx.json({ error: "QA must pass with no blocking failures before approval." }, 409);
   }
-  if (qa.synthetic === true || qa.publishable === false) {
-    return ctx.json({ error: "Synthetic or explicitly non-publishable content cannot be approved." }, 409);
+  if (qa.synthetic === true || qa.publishable !== true) {
+    return ctx.json({ error: "Synthetic or not-yet-cleared content cannot be approved. QA must explicitly mark it publishable." }, 409);
   }
   const approved = await updateProduction(ctx.env.DB, jobId, {
     status: "approved", approved_at: nowSec(),
