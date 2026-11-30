@@ -47,7 +47,7 @@ const REPOS = [
   { name: "faceless-studio", event: "opshub.produce" },
   { name: "faceless-turkce-studio", event: "opshub.produce" },
   { name: "deep-history-studio", event: "opshub.produce" },
-  { name: "business-flip-", event: "opshub.produce" },
+  { name: "business-flip-", event: "opshub.flip" },
   { name: "icc-engine", event: "icc.run" },
   // Monitored as an existing project; no automated dispatch or real-money actions.
   { name: "rwanda-crypto-access-platform", event: null },
