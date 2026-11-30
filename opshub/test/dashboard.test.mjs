@@ -394,6 +394,9 @@ describe("dashboard", () => {
         body: JSON.stringify({ studio: "deep-history", topic: "Synthetic history QA" }),
       }, env);
       assert.equal(res.status, 202);
+      const data = await res.json();
+      assert.equal(data.workflow_event, "opshub.synthetic_smoke");
+      assert.equal(data.workflow_event, dispatch.body.event_type);
       assert.equal(dispatch.body.event_type, "opshub.synthetic_smoke");
       assert.equal(dispatch.body.client_payload.synthetic, true);
       assert.equal(dispatch.body.client_payload.studio, "deep-history");
