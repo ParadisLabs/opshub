@@ -158,6 +158,7 @@ async function ghGet(path, token) {
       Accept: "application/vnd.github+json",
       "User-Agent": "OpsHub",
     },
+    signal: AbortSignal.timeout(7000),
   });
   if (!r.ok) throw new Error("github " + r.status + " " + path);
   return r.json();
@@ -562,12 +563,14 @@ function feelFor(maxC) {
 
 async function getWeather(ctx, settings) {
   const db = ctx.env.DB;
+  let stale = null;
   try {
     const raw = await kvGet(db, "weather");
     if (raw) {
       const w = JSON.parse(raw);
-      if (Date.now() / 1000 - w.t < WEATHER_TTL_S && w.lat === settings.lat && w.tz === settings.tz) {
-        return w;
+      if (w.lat === settings.lat && w.tz === settings.tz) {
+        stale = w;
+        if (Date.now() / 1000 - w.t < WEATHER_TTL_S) return w;
       }
     }
   } catch (e) { /* refetch below */ }
@@ -577,7 +580,7 @@ async function getWeather(ctx, settings) {
       `&current=temperature_2m,weather_code,wind_speed_10m` +
       `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
       `&timezone=${encodeURIComponent(settings.tz)}&forecast_days=3`;
-    const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
     const j = await r.json();
     const w = {
       t: Date.now() / 1000, lat: settings.lat, tz: settings.tz,
@@ -594,7 +597,9 @@ async function getWeather(ctx, settings) {
     try { await kvSet(db, "weather", w); } catch (e) { /* cache best-effort */ }
     return w;
   } catch (e) {
-    return null;
+    // A stale but location-matched observation is more useful than blank
+    // telemetry when the free weather endpoint is temporarily unavailable.
+    return stale;
   }
 }
 
@@ -1230,22 +1235,26 @@ async function repoStatuses(ctx) {
     // Some fine-grained tokens cannot list org repositories; known engines remain visible.
   }
   const out = [];
-  for (const name of names) {
-    try {
-      const j = await ghGet(`/repos/${owner}/${name}/actions/runs?per_page=1`, token);
-      const run = j.workflow_runs && j.workflow_runs[0];
-      out.push(
-        run
+  // Fetch workflow signals in small concurrent batches. A serial request per
+  // repository made the dashboard wait linearly as the organization grew.
+  // Bounded batches preserve API headroom while keeping the dashboard useful.
+  for (let offset = 0; offset < names.length; offset += 8) {
+    const batch = await Promise.all(names.slice(offset, offset + 8).map(async (name) => {
+      try {
+        const j = await ghGet(`/repos/${owner}/${name}/actions/runs?per_page=1`, token);
+        const run = j.workflow_runs && j.workflow_runs[0];
+        return run
           ? {
               repo: name, wf: run.name || "?", state: run.status,
               result: run.conclusion || (run.status === "in_progress" ? "running" : "-"),
               at: run.updated_at, url: run.html_url,
             }
-          : { repo: name, wf: "-", state: "none", result: "no runs", at: "", url: "" }
-      );
-    } catch (e) {
-      out.push({ repo: name, wf: "-", state: "error", result: String(e).slice(0, 60), at: "", url: "" });
-    }
+          : { repo: name, wf: "-", state: "none", result: "no runs", at: "", url: "" };
+      } catch (e) {
+        return { repo: name, wf: "-", state: "error", result: String(e).slice(0, 60), at: "", url: "" };
+      }
+    }));
+    out.push(...batch);
   }
   try {
     await kvSet(db, "repostatus", { t: Date.now() / 1000, data: out });
