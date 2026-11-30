@@ -317,13 +317,17 @@ export function registerProductionRoutes(app, deps) {
         job_id: jobId, studio, topic: body.topic, status: "dispatched", stage: "research",
         detail: `dispatch requested by ${body.requested_by || "api"}`,
       });
+      const productionMode = body.production_mode === "test" ? "test" : "production";
+      const synthetic = productionMode === "test";
+      const eventType = synthetic ? "opshub.synthetic_test" : "opshub.phase3_produce";
       let ok = false;
       try {
-        ok = await dispatchGitHub(token, STUDIO_REPO[studio], "opshub.produce", {
-          schema_version: "1.0", event: "opshub.produce", job_id: jobId, studio,
+        ok = await dispatchGitHub(token, STUDIO_REPO[studio], eventType, {
+          schema_version: "1.0", event: eventType, job_id: jobId, studio,
           topic: body.topic || "", language: studio === "true-crime" ? "tr" : "en",
           format: body.format || "short", requested_by: body.requested_by || "api",
-          production_mode: body.production_mode || "test", approval_required: true,
+          synthetic, production_mode: productionMode, approval_required: true,
+          publishing_enabled: false,
         });
       } catch (e) { ok = false; }
       await recordJob(ctx.env.DB, {
