@@ -45,7 +45,7 @@ if (cfg) {
       if (String(process.env.D1_DATABASE_ID || "").trim()) {
         pass("D1 database id", "injected from D1_DATABASE_ID at deploy time");
       } else {
-        fail("D1 database id", "empty in wrangler.jsonc and D1_DATABASE_ID is not set");
+        warn("D1 database id", "not committed to source; provision-cloudflare.mjs creates/verifies D1 and injects the ID before deploy");
       }
     } else {
       pass("D1 database id", "configured");
