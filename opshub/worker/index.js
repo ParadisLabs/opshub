@@ -27,7 +27,9 @@
 
 import { Hono } from "hono";
 import {
+  STUDIO_REPO,
   TERMINAL_JOBS,
+  STUDIO_REPO,
   canonStudio,
   createProduction,
   getProduction,
@@ -51,6 +53,25 @@ const REPOS = [
   { name: "rwanda-crypto-access-platform", event: null },
 ];
 const REPO_NAMES = REPOS.map((r) => r.name);
+const DISPATCH_TARGETS = {
+  trendscope: { label: "TrendScope", repo: "faceless-studio", event: "opshub.produce", studio: true, language: "en" },
+  "true-crime": { label: "True Crime", repo: "faceless-turkce-studio", event: "opshub.produce", studio: true, language: "tr" },
+  "deep-history": { label: "Deep History", repo: "deep-history-studio", event: "opshub.produce", studio: true, language: "en" },
+  icc: { label: "ICC (shadow/paper only)", repo: "icc-engine", event: "icc.run", studio: false },
+  flip: { label: "Business Flip (discovery only)", repo: "business-flip-", event: "opshub.flip", studio: false },
+  benji: { label: "Free Benji", repo: null, event: null, studio: false, unavailable: "no Free Benji repository or workflow is connected" },
+};
+const TARGET_ALIASES = {
+  english: "trendscope", trend: "trendscope", faceless: "trendscope",
+  turkce: "true-crime", turkish: "true-crime", truecrime: "true-crime", true_crime: "true-crime",
+  history: "deep-history", deep_history: "deep-history", deephistory: "deep-history",
+  business: "flip", "business-flip": "flip", dealbridge: "flip",
+};
+function canonTarget(value) {
+  const raw = String(value || "").trim().toLowerCase();
+  const key = TARGET_ALIASES[raw] || raw;
+  return Object.prototype.hasOwnProperty.call(DISPATCH_TARGETS, key) ? key : null;
+}
 const REPORT_TTL_S = 900;
 const WEATHER_TTL_S = 21600;
 const FF_TTL_S = 21600;
@@ -143,20 +164,35 @@ async function ghGet(path, token) {
   return r.json();
 }
 
+function errorName(e) {
+  return e && e.name ? e.name : "network error";
+}
+async function dispatchGitHubDetailed(token, repo, eventType, payload) {
+  let last = "";
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const resp = await fetch(
+        "https://api.github.com/repos/ParadisLabs/" + repo + "/dispatches",
+        {
+          method: "POST",
+          headers: {
+            Authorization: "token " + token,
+            Accept: "application/vnd.github+json",
+            "User-Agent": "OpsHub",
+          },
+          body: JSON.stringify({ event_type: eventType, client_payload: payload || {} }),
+        }
+      );
+      if (resp.ok) return { ok: true, status: resp.status, attempts: attempt };
+      last = "HTTP " + resp.status;
+      if (resp.status < 500 && resp.status !== 429) return { ok: false, status: resp.status, error: last, attempts: attempt };
+    } catch (e) { last = errorName(e); }
+    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
+  }
+  return { ok: false, error: last || "dispatch failed", attempts: 3 };
+}
 async function dispatchGitHub(token, repo, eventType, payload) {
-  const resp = await fetch(
-    "https://api.github.com/repos/ParadisLabs/" + repo + "/dispatches",
-    {
-      method: "POST",
-      headers: {
-        Authorization: "token " + token,
-        Accept: "application/vnd.github+json",
-        "User-Agent": "OpsHub",
-      },
-      body: JSON.stringify({ event_type: eventType, client_payload: payload || {} }),
-    }
-  );
-  return resp.ok;
+  return (await dispatchGitHubDetailed(token, repo, eventType, payload)).ok;
 }
 
 async function callGroq(groqKey, messages) {
@@ -314,6 +350,23 @@ function fmtDayClock(epoch, tz) {
 }
 
 // ---------------- HMAC (events from studios / icc-engine) ----------------
+function telegramChatAllowed(env, chatId) {
+  const allowed = String((env && env.TELEGRAM_CHAT_ID) || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!allowed.length) return true; // development only; production is rejected below
+  return allowed.includes(String(chatId));
+}
+
+// Production may never run an open webhook or an unallowlisted chat.
+function telegramProductionError(env) {
+  const production = String((env && env.ENVIRONMENT) || "").trim().toLowerCase() === "production";
+  if (!production) return null;
+  const required = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "TELEGRAM_CHAT_ID"];
+  return required.filter((k) => !String((env && env[k]) || "").trim());
+}
+
 async function verifySignature(rawBody, header, secret) {
   if (!secret) return false;
   if (!header) return false;
@@ -1936,44 +1989,83 @@ async function handleCommand(text, chatId, ctx, settings) {
   }
   if (/^\/run\b/.test(text)) {
     const arg = (text.split(/\s+/)[1] || "").toLowerCase();
-    const targets =
-      arg === "all"
-        ? ["trendscope", "true-crime", "deep-history"]
-        : [canonStudio(arg)].filter(Boolean);
-    if (!targets.length) return "Usage: /run english | /run turkce | /run history | /run all";
+    const requested = arg === "all"
+      ? Object.keys(DISPATCH_TARGETS)
+      : [canonTarget(arg)].filter(Boolean);
+    if (!requested.length) {
+      return "Usage: /run trendscope | /run truecrime | /run history | /run icc | /run flip | /run benji | /run all";
+    }
     const token = ctx.env.HUB_GITHUB_TOKEN;
     if (!token) return "Cannot dispatch: HUB_GITHUB_TOKEN is not configured on the hub.";
     const lines = [];
-    for (const studio of targets) {
-      const jobId = `${studio}-${Math.floor(Date.now() / 1000)}-${Math.random().toString(36).slice(2, 8)}`;
+    for (const target of requested) {
+      const spec = DISPATCH_TARGETS[target];
+      if (!spec.repo || !spec.event) {
+        lines.push(`${target}: unavailable — ${spec.unavailable}`);
+        continue;
+      }
       try {
         await ensureTables(db);
-        await createProduction(db, {
-          job_id: jobId, studio, status: "dispatched", stage: "research",
-          detail: "telegram /run", production_mode: "test",
-        });
-        const ok = await dispatchGitHub(token, STUDIO_REPO[studio], "opshub.produce", {
-          schema_version: "1.0", event: "opshub.produce", job_id: jobId, studio,
-          topic: "", language: studio === "true-crime" ? "tr" : "en",
-          format: "short", requested_by: "telegram", production_mode: "test",
-          approval_required: true,
-        });
+        const cutoff = Math.floor(Date.now() / 1000) - 600;
+        let active = null;
+        if (spec.studio) {
+          active = await db.prepare(
+            "SELECT job_id FROM productions WHERE studio = ? AND status IN ('dispatched','accepted','running','quality_review','awaiting_approval') AND created_at >= ? ORDER BY created_at DESC LIMIT 1"
+          ).bind(target, cutoff).first();
+        } else {
+          active = await db.prepare(
+            "SELECT job_id FROM jobs WHERE service = ? AND kind = 'repository_dispatch' AND status = 'dispatched' AND created_at >= ? ORDER BY created_at DESC LIMIT 1"
+          ).bind(spec.repo, cutoff).first();
+        }
+        if (active && active.job_id) {
+          lines.push(`${target}: deduplicated (${active.job_id} already active)`);
+          continue;
+        }
+        const jobId = `${target}-${Math.floor(Date.now() / 1000)}-${Math.random().toString(36).slice(2, 8)}`;
+        if (spec.studio) {
+          await createProduction(db, {
+            job_id: jobId, studio: target, status: "dispatched", stage: "research",
+            detail: "telegram /run", production_mode: "test",
+          });
+        }
+        const payload = spec.studio ? {
+          schema_version: "1.0", event: spec.event, job_id: jobId, studio: target,
+          topic: "", language: spec.language, format: "short", requested_by: "telegram",
+          production_mode: "test", approval_required: true,
+        } : {
+          schema_version: "1.0", event: spec.event, job_id: jobId, source: "opshub",
+          requested_by: "telegram", production_mode: "test", approval_required: true,
+          ...(target === "icc" ? { shadow: true, paper_only: true } : { discovery_only: true }),
+        };
+        const result = await dispatchGitHubDetailed(token, spec.repo, spec.event, payload);
         await recordJob(db, {
-          job_id: `dispatch:${jobId}`, service: STUDIO_REPO[studio],
-          kind: "repository_dispatch", status: ok ? "dispatched" : "dispatch_failed",
-          detail: jobId,
+          job_id: `dispatch:${jobId}`, service: spec.repo,
+          kind: "repository_dispatch", status: result.ok ? "dispatched" : "dispatch_failed",
+          detail: `${target}: ${result.error || ("HTTP " + result.status)} job=${jobId}`,
         });
-        lines.push(`${studio}: ${ok ? "dispatched (not a production yet)" : "dispatch FAILED"}`);
+        if (spec.studio && !result.ok) {
+          await updateProduction(db, jobId, { status: "failed", detail: `dispatch failed: ${result.error || result.status}` });
+        }
+        lines.push(`${target}: ${result.ok ? `dispatched ${jobId} (not a production yet)` : `dispatch FAILED (${result.error || result.status})`}`);
       } catch (e) {
-        lines.push(`${studio}: dispatch error ${String(e).slice(0, 60)}`);
+        lines.push(`${target}: dispatch error ${String(e).slice(0, 80)}`);
       }
     }
-    return lines.join("\n") + "\nTracking: /jobs";
+    const queued = lines.filter((line) => /dispatched|deduplicated/.test(line)).length;
+    return lines.join("\n") + `\nQueued ${queued}/${requested.length}. Tracking: /jobs`;
   }
   if (/^\/(approve|cancel|retry)\b/.test(text)) {
     const parts = text.split(/\s+/);
     const verb = parts[0].slice(1);
-    const id = parts[1];
+    let id = parts[1];
+    if (!id && verb === "cancel" && db) {
+      try {
+        const active = await db.prepare(
+          "SELECT job_id FROM productions WHERE status NOT IN ('complete','cancelled','failed') ORDER BY updated_at DESC LIMIT 1"
+        ).first();
+        id = active && active.job_id;
+      } catch (e) { id = null; }
+    }
     if (!id) return `Usage: /${verb} JOB_ID`;
     if (!db) return "No database.";
     try {
@@ -1983,6 +2075,13 @@ async function handleCommand(text, chatId, ctx, settings) {
       if (verb === "approve") {
         if (!["quality_review", "awaiting_approval"].includes(job.status))
           return `Cannot approve ${id} while ${job.status}.`;
+        const qa = job.qa || {};
+        if (qa.verdict !== "pass" || (Array.isArray(qa.blocking_failures) && qa.blocking_failures.length)) {
+          return `Cannot approve ${id}: QA is ${qa.verdict || "missing"}. An empty or blocked QA cannot pass.`;
+        }
+        if (qa.synthetic === true || qa.publishable === false) {
+          return `Cannot approve ${id}: this is a synthetic fixture, not publishable editorial content.`;
+        }
         await updateProduction(db, id, {
           status: "approved", approved_at: nowSec(), detail: "approved from Telegram",
         });
@@ -2138,6 +2237,11 @@ function abort2(ms) {
 // x-telegram-bot-api-secret-token), older setups used /_telegram.
 const telegramHandler = async (ctx) => {
   try {
+    const missing = telegramProductionError(ctx.env);
+    if (missing) {
+      console.error("Telegram webhook refused: production auth missing", missing.join(","));
+      return ctx.json({ error: "telegram not configured", missing }, 503);
+    }
     const ws = String(ctx.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
     if (!ws) return ctx.json({ error: "telegram webhook authentication is not configured" }, 503);
     if (ctx.req.header("x-telegram-bot-api-secret-token") !== ws) {
@@ -2961,6 +3065,45 @@ registerProductionRoutes(app, {
 
 // Signed R2 object storage (upload / read / list / delete).
 registerFileRoutes(app, { verifySignature, HTTP_UNAVAILABLE });
+
+// Manual, admin-only retention. Dry-run by default; approved jobs are preserved.
+app.post("/retention/run", async (ctx) => {
+  if (!isAdmin(ctx)) return ctx.json({ error: "bad secret" }, 401);
+  if (!ctx.env.FILES) return ctx.json({ error: "FILES binding not configured" }, 503);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (e) { body = {}; }
+  const days = Math.max(1, Number(body.days || ctx.env.RETENTION_DAYS || 90));
+  const dryRun = body.dry_run !== false;
+  const cutoff = Date.now() - days * 86400000;
+  const approved = new Set();
+  if (ctx.env.DB) {
+    try {
+      await ensureTables(ctx.env.DB);
+      const rows = await ctx.env.DB.prepare("SELECT job_id FROM productions WHERE status = 'approved'").all();
+      for (const row of rows.results || []) approved.add(String(row.job_id));
+    } catch (e) { /* approval lookup is best-effort; dry-run still safe */ }
+  }
+  let cursor;
+  let scanned = 0, deleted = 0, kept = 0;
+  try {
+    do {
+      const page = await ctx.env.FILES.list({ prefix: "jobs/", cursor, limit: 1000 });
+      for (const obj of page.objects || []) {
+        scanned += 1;
+        const jobId = String(obj.key).split("/")[1] || "";
+        const uploaded = obj.uploaded ? new Date(obj.uploaded).getTime() : 0;
+        const expired = uploaded > 0 && uploaded < cutoff;
+        if (!expired || approved.has(jobId)) { kept += 1; continue; }
+        if (!dryRun) await ctx.env.FILES.delete(obj.key);
+        deleted += 1;
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    return ctx.json({ dry_run: dryRun, days, scanned, deleted, kept, approved_preserved: approved.size });
+  } catch (e) {
+    return ctx.json({ error: "retention failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
 
 export default app;
 
