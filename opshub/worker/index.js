@@ -1912,6 +1912,28 @@ async function handleCommand(text, chatId, ctx, settings) {
       return "Could not read studios: " + String(e).slice(0, 120);
     }
   }
+  if (text.toLowerCase() === "/sync flip") {
+    const token = ctx.env.HUB_GITHUB_TOKEN;
+    if (!token) return "Cannot sync Flip: HUB_GITHUB_TOKEN is not configured on the hub.";
+    try {
+      await ensureTables(db);
+      const ok = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
+        schema_version: 1, action: "sync_deals", requested_by: "telegram",
+        approval_required: true,
+      });
+      await recordJob(db, {
+        job_id: `flip-sync:${Math.floor(Date.now() / 1000)}`,
+        service: "business-flip-", kind: "repository_dispatch",
+        status: ok ? "dispatched" : "dispatch_failed",
+        detail: "OpsHub requested a no-discovery deal-state backfill",
+      });
+      return ok
+        ? "🔄 Flip deal sync queued. Existing saved deals will be sent to the dashboard; marketplace discovery is skipped."
+        : "Flip sync could not be queued. Check the engine's GitHub access.";
+    } catch (e) {
+      return "Flip sync failed: " + String(e).slice(0, 100);
+    }
+  }
   if (/^\/run\b/.test(text)) {
     const arg = (text.split(/\s+/)[1] || "").toLowerCase();
     const targets =
