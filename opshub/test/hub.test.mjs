@@ -408,7 +408,7 @@ describe("telegram routes and commands", () => {
   test("/repos lists all six monitored services", async () => {
     const { env } = makeEnv();
     const j = await (await get("/repos", env)).json();
-    assert.equal(j.repos.length, 5);
+    assert.equal(j.repos.length, 6);
   });
 });
 
