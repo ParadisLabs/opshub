@@ -2821,8 +2821,10 @@ app.get("/dashboard/data", async (ctx) => {
         blocking_failures: Array.isArray(rawQa.blocking_failures)
           ? rawQa.blocking_failures.slice(0, 8).map((v) => String(v).slice(0, 160)) : [],
       };
-      const output = /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+$/.test(String(row.output || ""))
-        ? row.output : "";
+      const output = (
+        /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+$/.test(String(row.output || "")) ||
+        /^\/dashboard\/artifacts\/[a-zA-Z0-9._-]{1,120}\/[a-zA-Z0-9._-]{1,40}\/[a-zA-Z0-9._-]{1,180}$/.test(String(row.output || ""))
+      ) ? row.output : "";
       const { output: _output, qa: _qa, ...safeRow } = row;
       return { ...safeRow, qa, ...(output ? { output } : {}) };
     });
@@ -2913,6 +2915,42 @@ app.get("/dashboard/data", async (ctx) => {
   } catch (e) {
     console.error("Dashboard snapshot failed:", e);
     return ctx.json({ error: "dashboard snapshot unavailable" }, 500);
+  }
+});
+
+app.get("/dashboard/artifacts/:jobId/:kind/:name", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.FILES) return ctx.json({ error: "Durable artifact storage is unavailable" }, 503);
+  const jobId = String(ctx.req.param("jobId") || "");
+  const kind = String(ctx.req.param("kind") || "");
+  const name = String(ctx.req.param("name") || "");
+  if (!/^[a-zA-Z0-9._-]{1,120}$/.test(jobId) ||
+      !/^[a-zA-Z0-9._-]{1,40}$/.test(kind) ||
+      !/^[a-zA-Z0-9._-]{1,180}$/.test(name) || name.includes("..")) {
+    return ctx.json({ error: "Invalid artifact path" }, 400);
+  }
+  try {
+    const key = "jobs/" + jobId + "/" + kind + "/" + name;
+    const object = await ctx.env.FILES.get(key);
+    if (!object) return ctx.json({ error: "Artifact not found" }, 404);
+    const ext = name.split(".").pop().toLowerCase();
+    const contentType = ({
+      mp4: "video/mp4", webm: "video/webm", png: "image/png",
+      jpg: "image/jpeg", jpeg: "image/jpeg", srt: "text/plain; charset=utf-8",
+      json: "application/json; charset=utf-8",
+    })[ext] || "application/octet-stream";
+    const headers = new Headers({
+      "Content-Type": contentType,
+      "Content-Disposition": 'inline; filename="' + name.replace(/["\\\\]/g, "") + '"',
+      "Cache-Control": "private, max-age=60",
+      "X-Content-Type-Options": "nosniff",
+    });
+    if (Number.isFinite(object.size)) headers.set("Content-Length", String(object.size));
+    return new Response(await object.arrayBuffer(), { status: 200, headers });
+  } catch (e) {
+    console.error("Dashboard artifact read failed:", e);
+    return ctx.json({ error: "Artifact read failed" }, 500);
   }
 });
 
@@ -3076,18 +3114,25 @@ app.post("/dashboard/produce", async (ctx) => {
   if (active) return ctx.json({ ok: true, deduplicated: true, job_id: active.job_id,
     message: "A recent studio run is already active." }, 200);
 
+  const mode = body.mode === "production" ? "production" : "test";
+  const synthetic = mode !== "production";
   const jobId = studio + "-" + nowSec() + "-" + Math.random().toString(36).slice(2, 8);
   await createProduction(ctx.env.DB, {
     job_id: jobId, studio, topic, status: "dispatched", stage: "research",
-    detail: "Synthetic render test requested from OpsHub dashboard",
-    qa: { synthetic: true, publishable: false, approval_required: true },
+    detail: synthetic
+      ? "Synthetic render test requested from OpsHub dashboard"
+      : "Real content production requested from OpsHub dashboard; editorial approval required",
+    qa: { synthetic, publishable: false, approval_required: true },
   });
-  const eventType = studio === "deep-history" ? "opshub.synthetic_smoke" : "opshub.synthetic_test";
+  const eventType = synthetic
+    ? (studio === "deep-history" ? "opshub.synthetic_smoke" : "opshub.synthetic_test")
+    : "opshub.phase3_produce";
   const payload = {
     schema_version: "1.0", event: eventType,
     job_id: jobId, studio, topic, language: target.language || "en",
-    format: "short", requested_by: "dashboard",
-    synthetic: true, production_mode: "test",
+    format: body.format === "documentary" ? "documentary" : "short",
+    requested_by: "dashboard",
+    synthetic, production_mode: synthetic ? "test" : "production",
     approval_required: true, publishing_enabled: false,
   };
   const result = await dispatchGitHubDetailed(token, repo, eventType, payload);
@@ -3095,8 +3140,9 @@ app.post("/dashboard/produce", async (ctx) => {
     job_id: "dispatch:" + jobId, service: repo,
     kind: "repository_dispatch", status: result.ok ? "dispatched" : "dispatch_failed",
     detail: result.ok
-      ? "Synthetic video test dispatched; no AI provider calls or public publishing"
-      : "Synthetic video test dispatch failed: " + String(result.error || result.status).slice(0, 120),
+      ? (synthetic ? "Synthetic video test dispatched; no paid AI provider calls or public publishing"
+                   : "Real content production dispatched; editorial approval required and public publishing remains off")
+      : (synthetic ? "Synthetic video test dispatch failed: " : "Production dispatch failed: ") + String(result.error || result.status).slice(0, 120),
   });
   if (!result.ok) {
     await updateProduction(ctx.env.DB, jobId, {
@@ -3105,8 +3151,10 @@ app.post("/dashboard/produce", async (ctx) => {
     return ctx.json({ error: "Studio dispatch failed", detail: result.error || result.status }, 502);
   }
   return ctx.json({
-    ok: true, job_id: jobId, repo, workflow_event: "opshub.synthetic_test",
-    message: "Synthetic render queued. The finished MP4 will be attached to its GitHub Actions run; it will not be published.",
+    ok: true, job_id: jobId, repo, workflow_event: eventType,
+    message: synthetic
+      ? "Synthetic render queued. The MP4 is watermarked and cannot be approved for publishing."
+      : "Real content production queued. Output must pass QA and receive editorial approval; public publishing remains disabled.",
   }, 202);
 });
 
