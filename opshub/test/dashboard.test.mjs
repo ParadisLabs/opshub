@@ -44,7 +44,7 @@ describe("dashboard", () => {
     assert.equal(res.headers.get("cache-control"), "no-store");
     const html = await res.text();
     for (const marker of ["Live Command Centre", "Weather", "System pulse", "Engine health",
-                          "Business Flip", "Studio launchpad", "Run synthetic video test", "Approve next stage", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
+                          "Business Flip", "Studio launchpad", "Run synthetic video test", "Approve next stage", "Publishing desk", "Publish approved video", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
       assert.ok(html.includes(marker), "missing marker: " + marker);
     }
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
@@ -86,11 +86,14 @@ describe("dashboard", () => {
     const res = await app.request("/dashboard/data", { headers }, env);
     assert.equal(res.status, 200);
     const data = await res.json();
-    for (const key of ["location", "weather", "engines", "tasks", "productions", "deals", "reminders", "safety"]) {
+    for (const key of ["location", "weather", "engines", "tasks", "productions", "deals", "reminders", "publishing", "safety"]) {
       assert.ok(Object.prototype.hasOwnProperty.call(data, key), "missing snapshot section: " + key);
     }
     assert.equal(data.safety.live_trading_enabled, false);
     assert.equal(data.safety.publishing_enabled, false);
+    assert.equal(data.publishing.enabled, false);
+    assert.equal(data.publishing.ready, false);
+    assert.equal(data.publishing.providers.youtube, false);
     assert.equal(data.engines.length, 6, "all six existing project engines should be listed");
     assert.equal(data.deals.length, 1);
     assert.equal(data.deals[0].status, "contacted");
