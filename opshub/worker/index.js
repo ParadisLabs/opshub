@@ -2420,8 +2420,8 @@ app.post("/ingest", async (ctx) => {
     await ensureTables(ctx.env.DB);
     const r = await storeEvent(ctx.env.DB, body);
     await recordJob(ctx.env.DB, {
-      job_id: body.event_id || `${body.type}:${body.repo || "hub"}`,
-      service: body.repo || "hub",
+      job_id: body.event_id || `${body.type}:${body.repo || body.channel_name || body.source || "hub"}`,
+      service: body.repo || body.channel_name || body.source || "hub",
       kind: body.type,
       status: r.stored ? "recorded" : "duplicate",
       detail: JSON.stringify(body).slice(0, 500),
@@ -2570,7 +2570,7 @@ app.get("/dashboard/data", async (ctx) => {
       ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM productions GROUP BY status").all(),
       ctx.env.DB.prepare("SELECT job_id, service, kind, status, detail, url, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 40").all(),
       ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30").all(),
-      ctx.env.DB.prepare("SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at DESC LIMIT 150").all(),
+      ctx.env.DB.prepare("SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at DESC, rowid DESC LIMIT 150").all(),
       ctx.env.DB.prepare("SELECT id, text, due_at, repeat_h FROM reminders WHERE active = 1 ORDER BY due_at ASC LIMIT 12").all(),
     ]);
 
