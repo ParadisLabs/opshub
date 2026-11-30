@@ -390,6 +390,19 @@ describe("telegram routes and commands", () => {
     assert.equal(wrong.status, 403);
   });
 
+  test("dashboard emergency stop blocks new dispatches and resume starts nothing", async () => {
+    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
+    const stopped = await app.request("/dashboard/stop", { method: "POST", headers: { authorization: AUTH } }, env);
+    assert.equal(stopped.status, 200);
+    assert.equal(sqlite.prepare("SELECT v FROM kv WHERE k = 'global_stop'").get().v, "true");
+    const blocked = await app.request("/dashboard/sync/flip", { method: "POST", headers: { authorization: AUTH } }, env);
+    assert.equal(blocked.status, 423);
+    const resumed = await app.request("/dashboard/resume", { method: "POST", headers: { authorization: AUTH } }, env);
+    assert.equal(resumed.status, 200);
+    assert.equal(sqlite.prepare("SELECT v FROM kv WHERE k = 'global_stop'").get().v, "false");
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'repository_dispatch'").get().n, 0);
+  });
+
   test("dashboard saved-deal sync dispatches Flip without marketplace discovery", async () => {
     const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
     let dispatch = null;
