@@ -47,6 +47,8 @@ const REPOS = [
   { name: "deep-history-studio", event: "opshub.produce" },
   { name: "business-flip-", event: "opshub.produce" },
   { name: "icc-engine", event: "icc.run" },
+  // Monitored as an existing project; no automated dispatch or real-money actions.
+  { name: "rwanda-crypto-access-platform", event: null },
 ];
 const REPO_NAMES = REPOS.map((r) => r.name);
 const REPORT_TTL_S = 900;
@@ -2550,6 +2552,117 @@ app.post("/set-webhook", async (ctx) => {
     return ctx.json({ ok: j && j.ok, result: j && j.result });
   } catch (e) {
     return ctx.json({ ok: false, error: String(e).slice(0, 200) }, 502);
+  }
+});
+
+// Authenticated, read-only command-centre snapshot. This is the single dashboard
+// contract: D1 ledger + production jobs + Flip events + repository workflow signals.
+app.get("/dashboard/data", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    await ensureTables(ctx.env.DB);
+    const settings = await getSettings(ctx.env.DB);
+    const [engineRuns, jobCounts, jobs, productions, flipEvents, reminders] = await Promise.all([
+      repoStatuses(ctx),
+      ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM jobs GROUP BY status").all(),
+      ctx.env.DB.prepare("SELECT job_id, service, kind, status, detail, url, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 40").all(),
+      ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30").all(),
+      ctx.env.DB.prepare("SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at DESC LIMIT 150").all(),
+      ctx.env.DB.prepare("SELECT id, text, due_at, repeat_h FROM reminders WHERE active = 1 ORDER BY due_at ASC LIMIT 12").all(),
+    ]);
+
+    const counts = { total: 0, completed: 0, running: 0, failed: 0, awaiting: 0, recordedEvents: 0 };
+    for (const row of jobCounts.results || []) {
+      const n = Number(row.count) || 0;
+      counts.total += n;
+      const status = String(row.status || "").toLowerCase();
+      if (["success", "complete", "completed"].includes(status)) counts.completed += n;
+      if (["running", "in_progress", "queued", "accepted"].includes(status)) counts.running += n;
+      if (["failed", "dispatch_failed", "failure", "timed_out"].includes(status)) counts.failed += n;
+      if (["awaiting_approval", "quality_review", "blocked"].includes(status)) counts.awaiting += n;
+      if (["recorded"].includes(status)) counts.recordedEvents += n;
+    }
+
+    const productionRows = productions.results || [];
+    counts.completed += productionRows.filter((p) => p.status === "complete").length;
+    counts.running += productionRows.filter((p) => ["accepted", "dispatched", "running"].includes(p.status)).length;
+    counts.failed += productionRows.filter((p) => p.status === "failed").length;
+    counts.awaiting += productionRows.filter((p) => ["awaiting_approval", "quality_review", "blocked"].includes(p.status)).length;
+
+    // Rebuild each deal's latest state from the immutable, deduplicated event stream.
+    const dealMap = new Map();
+    for (const row of [...(flipEvents.results || [])].reverse()) {
+      let event;
+      try { event = JSON.parse(row.payload || "{}"); } catch (_) { continue; }
+      const id = String(event.deal_id || "");
+      if (!id) continue;
+      const current = dealMap.get(id) || {};
+      dealMap.set(id, {
+        ...current,
+        deal_id: id,
+        title: event.title || current.title || id,
+        asking: event.asking ?? current.asking ?? null,
+        low_comp: event.low_comp ?? current.low_comp ?? null,
+        max_offer: event.max_offer ?? current.max_offer ?? null,
+        est_list: event.est_list ?? current.est_list ?? null,
+        est_spread: event.est_spread ?? current.est_spread ?? null,
+        city: event.city || current.city || "",
+        url: event.url || current.url || "",
+        watch_id: event.watch_id || current.watch_id || "",
+        status: event.type === "flip.deal_found" ? "found"
+          : event.type === "flip.deal_closed" ? String(event.status || "closed")
+          : String(event.status || current.status || "found"),
+        updated_at: Number(event.occurred_at || row.received_at || 0),
+      });
+    }
+    const deals = [...dealMap.values()].sort((a, b) => b.updated_at - a.updated_at).slice(0, 20);
+    const weather = await getWeather(ctx, settings);
+    const lastActivity = new Map();
+    for (const job of jobs.results || []) {
+      const key = String(job.service || "unknown");
+      if (!lastActivity.has(key)) lastActivity.set(key, Number(job.updated_at || 0));
+    }
+
+    const engines = (engineRuns || []).map((run) => ({
+      repo: run.repo,
+      workflow: run.wf || "—",
+      state: run.state || "unknown",
+      result: run.result || "unknown",
+      updated_at: run.at || null,
+      url: run.url || null,
+      last_activity: lastActivity.get(run.repo) || null,
+    }));
+    return ctx.json({
+      generated_at: nowSec(),
+      location: { place: settings.place, timezone: settings.tz, lat: settings.lat, lon: settings.lon },
+      weather: weather ? {
+        temperature_c: weather.cur?.temperature_2m ?? null,
+        wind_kmh: weather.cur?.wind_speed_10m ?? null,
+        code: weather.cur?.weather_code ?? weather.today?.code ?? null,
+        today_max_c: weather.today?.max ?? null,
+        today_min_c: weather.today?.min ?? null,
+        rain_probability: weather.today?.rain ?? null,
+        updated_at: weather.t || null,
+      } : null,
+      engines,
+      tasks: {
+        ...counts,
+        recent: (jobs.results || []).slice(0, 16).map((j) => ({
+          id: j.job_id, service: j.service, kind: j.kind, status: j.status,
+          detail: j.detail, url: j.url, updated_at: j.updated_at,
+        })),
+      },
+      productions: productionRows,
+      deals,
+      reminders: reminders.results || [],
+      telegram: { configured: !!String(ctx.env.TELEGRAM_BOT_TOKEN || "").trim() },
+      safety: { publishing_enabled: false, live_trading_enabled: false, unattended_purchases_enabled: false },
+    });
+  } catch (e) {
+    console.error("Dashboard snapshot failed:", e);
+    return ctx.json({ error: "dashboard snapshot unavailable" }, 500);
   }
 });
 
