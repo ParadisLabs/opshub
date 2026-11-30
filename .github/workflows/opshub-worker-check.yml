@@ -31,3 +31,18 @@ jobs:
         run: npx --yes esbuild@0.24.2 convex/*.ts --outdir=/tmp/opshub-convex-syntax --format=esm --platform=neutral
       - name: Lint GitHub Actions workflows
         uses: rhysd/actionlint@v1.7.12
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Run production pipeline tests
+        working-directory: opshub
+        env:
+          TTS_MODE: synthetic
+        run: python -m unittest test_py.test_phase3 test_py.test_storage
