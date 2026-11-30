@@ -213,7 +213,8 @@ describe("dispatch honesty + readiness", () => {
 
   test("readiness lists env names but never values", async () => {
     const { env } = makeEnv({ GROQ_API_KEY: "sk-should-not-leak" });
-    const res = await app.request("/api-readiness", {}, env);
+    const auth = "Basic " + Buffer.from("operator:dashboard-test-password").toString("base64");
+    const res = await app.request("/api-readiness", { headers: { authorization: auth } }, env);
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.publishing_enabled, false);
