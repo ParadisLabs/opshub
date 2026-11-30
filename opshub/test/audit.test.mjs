@@ -22,7 +22,7 @@ function fakeFetch({ failRepo = null } = {}) {
     if (String(url).includes("/hub.example/dashboard/data")) {
       return { ok: true, status: 200, json: async () => ({ jobs: [] }) };
     }
-    const repo = REPOS.find((r) => String(url).includes(`/repos/landryparadis012-git/${r}`));
+    const repo = REPOS.find((r) => String(url).includes(`/repos/ParadisLabs/${r}`));
     if (!repo) throw new Error("unexpected url " + url);
     if (repo === failRepo) throw new Error("simulated API outage");
     if (String(url).endsWith(`/${repo}`)) {
@@ -52,7 +52,7 @@ describe("weekly read-only audit", () => {
       env: { GITHUB_TOKEN: "t", HUB_URL: "https://hub.example" },
       fetchImpl: fn, now,
     });
-    assert.equal(report.repos.length, 6);
+    assert.equal(report.repos.length, 7);
     assert.equal(report.read_only, true);
     assert.ok(calls.every((c) => c.method === "GET"));
     assert.equal(report.summary.hub_healthy, true);
@@ -70,7 +70,7 @@ describe("weekly read-only audit", () => {
       env: { GITHUB_TOKEN: "t", HUB_URL: "https://hub.example" },
       fetchImpl: fn, now,
     });
-    assert.equal(report.summary.healthy_repos, 5);
+    assert.equal(report.summary.healthy_repos, 6);
     const icc = report.repos.find((r) => r.repo === "icc-engine");
     assert.equal(icc.ok, false);
     assert.match(icc.error, /outage/);
