@@ -71,6 +71,16 @@ describe("dashboard", () => {
     // First request creates the D1 tables.
     const warm = await app.request("/dashboard/data", { headers }, env);
     assert.equal(warm.status, 200);
+    const now = Math.floor(Date.now() / 1000);
+    sqlite.prepare("INSERT INTO productions (job_id,studio,topic,status,stage,progress,detail,output,qa,approved_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("video-job-1","deep-history","Silk Road","awaiting_approval","approval",100,"QA passed",
+        "/dashboard/artifacts/video-job-1/video/deep_history_vertical.mp4",
+        JSON.stringify({
+          verdict:"pass",synthetic:false,publishable:true,weighted_score:92,narration_mode:"edge-tts",
+          durable_uploads:{enabled:true,verified:true,uploaded:[{key:"jobs/video-job-1/video/deep_history_vertical.mp4"}],errors:[]},
+          video_outputs:[{label:"Vertical short",url:"/dashboard/artifacts/video-job-1/video/deep_history_vertical.mp4",width:1080,height:1920,duration:42}],
+          blocking_failures:[],workflow_run_url:"https://github.com/ParadisLabs/deep-history-studio/actions/runs/123",
+        }),null,now,now);
     sqlite.prepare("INSERT INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)")
       .run("flip-test-found", "flip.deal_found", JSON.stringify({
         event_id: "flip-test-found", type: "flip.deal_found", source: "flip",
@@ -95,6 +105,10 @@ describe("dashboard", () => {
     assert.equal(data.publishing.ready, false);
     assert.equal(data.publishing.providers.youtube, false);
     assert.equal(data.engines.length, 6, "all six existing project engines should be listed");
+    assert.equal(data.productions.length, 1);
+    assert.equal(data.productions[0].qa.video_outputs[0].url, "/dashboard/artifacts/video-job-1/video/deep_history_vertical.mp4");
+    assert.equal(data.productions[0].qa.durable_uploads.verified, true);
+    assert.equal(data.productions[0].qa.weighted_score, 92);
     assert.equal(data.deals.length, 1);
     assert.equal(data.deals[0].status, "contacted");
     assert.equal(data.deals[0].asking, 300);
