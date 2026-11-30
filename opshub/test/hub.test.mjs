@@ -269,7 +269,7 @@ describe("telegram button acks -> /acks relay", () => {
     let dispatch = null;
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
-      dispatch = { url: String(url), body: JSON.parse(init.body) };
+      dispatch = { url: String(url), body: JSON.parse(init.body), headers: init.headers };
       return { ok: true, status: 204 };
     };
     try {
@@ -279,6 +279,7 @@ describe("telegram button acks -> /acks relay", () => {
       globalThis.fetch = originalFetch;
     }
     assert.match(dispatch.url, /ParadisLabs\/business-flip-\/dispatches$/);
+    assert.equal(dispatch.headers["Content-Type"], "application/json");
     assert.equal(dispatch.body.event_type, "opshub.flip");
     assert.equal(dispatch.body.client_payload.action, "deal_status");
     assert.equal(dispatch.body.client_payload.deal_id, "deal-123");
