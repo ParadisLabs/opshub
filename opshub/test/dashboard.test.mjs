@@ -91,6 +91,7 @@ describe("dashboard", () => {
     }
     assert.equal(data.safety.live_trading_enabled, false);
     assert.equal(data.safety.publishing_enabled, false);
+    assert.equal(data.engines.length, 6, "all six existing project engines should be listed");
     assert.equal(data.deals.length, 1);
     assert.equal(data.deals[0].status, "contacted");
     assert.equal(data.deals[0].asking, 300);
