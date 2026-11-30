@@ -405,7 +405,7 @@ describe("telegram routes and commands", () => {
     assert.ok(j.ledger && typeof j.ledger.jobs === "number");
   });
 
-  test("/repos lists the five registered services", async () => {
+  test("/repos lists all six monitored services", async () => {
     const { env } = makeEnv();
     const j = await (await get("/repos", env)).json();
     assert.equal(j.repos.length, 5);
