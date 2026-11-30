@@ -276,6 +276,13 @@ async function ensureTables(db) {
       "CREATE TABLE IF NOT EXISTS productions (job_id TEXT PRIMARY KEY, studio TEXT NOT NULL, topic TEXT, status TEXT NOT NULL, stage TEXT, progress INTEGER DEFAULT 0, detail TEXT, output TEXT, qa TEXT, approved_at INTEGER, created_at INTEGER, updated_at INTEGER)"
     )
     .run();
+  await db
+    .prepare(
+      "CREATE TABLE IF NOT EXISTS platform_posts (id TEXT PRIMARY KEY, episode_id TEXT NOT NULL, studio TEXT NOT NULL, platform TEXT NOT NULL, channel_key TEXT NOT NULL, visibility TEXT NOT NULL, status TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, external_post_id TEXT, permalink TEXT, attempt_count INTEGER DEFAULT 0, last_error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, published_at INTEGER)"
+    )
+    .run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_platform_posts_episode ON platform_posts(episode_id)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_platform_posts_platform_channel ON platform_posts(platform, channel_key)").run();
 }
 
 // ---------------- settings: location + timezone ----------------
@@ -2780,14 +2787,15 @@ app.get("/dashboard/data", async (ctx) => {
   try {
     await ensureTables(ctx.env.DB);
     const settings = await getSettings(ctx.env.DB);
-    const [engineRuns, jobCounts, productionCounts, jobs, productions, flipEvents, reminders] = await Promise.all([
+    const [engineRuns, jobCounts, productionCounts, jobs, productions, flipEvents, reminders, platformPosts] = await Promise.all([
       repoStatuses(ctx),
       ctx.env.DB.prepare("SELECT kind, status, COUNT(*) AS count FROM jobs GROUP BY kind, status").all(),
       ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM productions GROUP BY status").all(),
       ctx.env.DB.prepare("SELECT job_id, service, kind, status, detail, url, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 40").all(),
-      ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, output, qa, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30").all(),
+      ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, output, qa, approved_at, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30").all(),
       ctx.env.DB.prepare("SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at DESC, rowid DESC LIMIT 150").all(),
       ctx.env.DB.prepare("SELECT id, text, due_at, repeat_h FROM reminders WHERE active = 1 ORDER BY due_at ASC LIMIT 12").all(),
+      ctx.env.DB.prepare("SELECT id, episode_id, studio, platform, channel_key, visibility, status, attempt_count, last_error, created_at, updated_at, published_at FROM platform_posts ORDER BY created_at DESC LIMIT 20").all(),
     ]);
 
     const counts = { total: 0, completed: 0, running: 0, failed: 0, awaiting: 0, recordedEvents: 0 };
@@ -2907,6 +2915,13 @@ app.get("/dashboard/data", async (ctx) => {
           instagram: !!(ctx.env.META_APP_ID && ctx.env.META_APP_SECRET && ctx.env.META_ACCESS_TOKEN),
           postiz: !!(ctx.env.POSTIZ_API_URL && ctx.env.POSTIZ_API_KEY),
         },
+        requests: (platformPosts.results || []).map((row) => ({
+          id: row.id, episode_id: row.episode_id, studio: row.studio,
+          platform: row.platform, channel_key: row.channel_key, visibility: row.visibility,
+          status: row.status, attempt_count: row.attempt_count,
+          last_error: row.last_error, created_at: row.created_at,
+          updated_at: row.updated_at, published_at: row.published_at,
+        })),
       },
       safety: { global_stop: await globalStopEnabled(ctx.env.DB), publishing_enabled: false, live_trading_enabled: false, unattended_purchases_enabled: false },
     });
@@ -2949,6 +2964,76 @@ app.post("/dashboard/jobs/:id/approve", async (ctx) => {
     publishing_enabled: false,
     message: "Editorial approval recorded. Public publishing remains disabled until a platform publisher is configured and separately enabled.",
   });
+});
+
+app.post("/dashboard/publish-request", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; new publish requests are blocked." }, 423);
+  }
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  const jobId = String(body.job_id || "").trim();
+  const platform = String(body.platform || "").trim().toLowerCase();
+  const channelKey = String(body.channel_key || "").trim().toLowerCase();
+  const visibility = String(body.visibility || "").trim().toLowerCase();
+  if (!jobId || jobId.length > 128) return ctx.json({ error: "A valid production job_id is required" }, 400);
+  if (!["youtube", "tiktok"].includes(platform)) {
+    return ctx.json({ error: "Only YouTube and TikTok request records are supported" }, 400);
+  }
+  if (!/^[a-z0-9][a-z0-9._-]{1,63}$/.test(channelKey)) {
+    return ctx.json({ error: "Provide a channel profile key (2-64 lowercase letters, digits, dot, underscore or hyphen)" }, 400);
+  }
+  if (platform === "youtube" && !["private", "unlisted"].includes(visibility)) {
+    return ctx.json({ error: "YouTube requests must be private or unlisted; public is disabled" }, 400);
+  }
+  if (platform === "tiktok" && visibility !== "inbox") {
+    return ctx.json({ error: "TikTok requests are limited to upload-to-inbox; Direct Post is disabled" }, 400);
+  }
+
+  const production = await getProduction(ctx.env.DB, jobId);
+  if (!production) return ctx.json({ error: "Unknown production job" }, 404);
+  if (!["approved", "complete"].includes(production.status) || !production.approved_at) {
+    return ctx.json({ error: "The production must be editorially approved before a publish request can be queued." }, 409);
+  }
+  const qa = production.qa || {};
+  if (qa.verdict !== "pass" || qa.synthetic === true || qa.publishable !== true ||
+      (Array.isArray(qa.blocking_failures) && qa.blocking_failures.length)) {
+    return ctx.json({ error: "QA must explicitly pass and mark the episode publishable; synthetic or blocked content is rejected." }, 409);
+  }
+  if (!/^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+$/.test(String(production.output || ""))) {
+    return ctx.json({ error: "No validated production workflow run is attached to this episode." }, 409);
+  }
+
+  const idempotencyKey = jobId + ":" + platform + ":" + channelKey;
+  const requestId = crypto.randomUUID();
+  const now = nowSec();
+  const insert = await ctx.env.DB.prepare(
+    "INSERT INTO platform_posts (id, episode_id, studio, platform, channel_key, visibility, status, idempotency_key, external_post_id, permalink, attempt_count, last_error, created_at, updated_at, published_at) VALUES (?, ?, ?, ?, ?, ?, 'needs_user_action', ?, NULL, NULL, 0, ?, ?, ?, NULL) ON CONFLICT(idempotency_key) DO NOTHING"
+  ).bind(requestId, jobId, production.studio, platform, channelKey, visibility,
+    idempotencyKey, "No upload attempted. Platform OAuth and a compliant publisher workflow are not configured.", now, now).run();
+  const request = await ctx.env.DB.prepare(
+    "SELECT id, episode_id, studio, platform, channel_key, visibility, status, attempt_count, last_error, created_at, updated_at, published_at FROM platform_posts WHERE idempotency_key = ?"
+  ).bind(idempotencyKey).first();
+  const created = Number(insert.meta?.changes || 0) > 0;
+  if (created) {
+    await recordJob(ctx.env.DB, {
+      job_id: "publish-request:" + requestId, service: production.studio,
+      kind: "publish_request", status: "needs_user_action",
+      detail: platform + " " + visibility + " request recorded for " + jobId + "; no upload or external dispatch attempted",
+    });
+  }
+  return ctx.json({
+    ok: true, duplicate: !created, upload_attempted: false, request,
+    message: created
+      ? "Publish request recorded. No upload or external dispatch was attempted; platform authorization and publisher setup are still required."
+      : "This publish request already exists. No duplicate was created and no upload was attempted.",
+  }, created ? 202 : 200);
 });
 
 app.post("/dashboard/stop", async (ctx) => {
