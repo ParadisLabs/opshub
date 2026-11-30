@@ -3006,8 +3006,10 @@ app.post("/dashboard/publish-request", async (ctx) => {
       (Array.isArray(qa.blocking_failures) && qa.blocking_failures.length)) {
     return ctx.json({ error: "QA must explicitly pass and mark the episode publishable; synthetic or blocked content is rejected." }, 409);
   }
-  if (!/^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+$/.test(String(production.output || ""))) {
-    return ctx.json({ error: "No validated production workflow run is attached to this episode." }, 409);
+  const expectedRepo = STUDIO_REPO[production.studio];
+  const runMatch = String(production.output || "").match(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/actions\/runs\/\d+$/);
+  if (!expectedRepo || !runMatch || runMatch[1] !== "ParadisLabs" || runMatch[2] !== expectedRepo) {
+    return ctx.json({ error: "No validated workflow run from the registered studio repository is attached to this episode." }, 409);
   }
 
   const idempotencyKey = jobId + ":" + platform + ":" + channelKey;
