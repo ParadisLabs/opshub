@@ -35,3 +35,12 @@ For an MCP-compatible client that explicitly needs Composio Connect, use the cur
 - Agent tools may research, summarize, draft and prepare actions.
 - Sending, publishing, purchasing, placing trades or changing account settings still requires the relevant project gate and explicit operator approval.
 - Composio OAuth approval does not override OpsHub or ICC authorization rules.
+
+
+## Project-local setup
+
+The same keyless Firecrawl MCP configuration and read-only specialist agent profiles are included in the studio repositories, ICC Engine, Business Flip and Rwanda Crypto Access. Open Claude Code at the root of the project you are working in; its local .mcp.json exposes Firecrawl and its .claude/agents directory exposes the relevant roles. Restart/reload the Claude Code session after first adding the project.
+
+The research analyst returns a dossier for review. The parent agent may use the Composio GitHub connection to open a PR containing the dossier under the studio's research/dossiers directory. Studio CI validates it; a human reviews/merges the dossier PR, and OpsHub editorial approval remains separate.
+
+Composio is not configured with a repository API key. Install the official Claude Code plugin and connect GitHub through its OAuth flow, granting only the required repository permissions. Never put GitHub tokens, broker credentials, marketplace credentials or connected-account tokens in prompts or committed files.
