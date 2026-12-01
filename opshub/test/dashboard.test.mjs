@@ -432,6 +432,30 @@ describe("dashboard", () => {
     assert.equal(row.status, "approved");
   });
 
+  test("health reports cron authentication readiness without exposing the secret", async () => {
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+    };
+    const secret = "cron-secret-must-not-leak";
+    const configured = await app.request("/health", { headers }, {
+      DB: d1(new DatabaseSync(":memory:")),
+      DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_CRON_SECRET: secret,
+    });
+    assert.equal(configured.status, 200);
+    const configuredBody = await configured.json();
+    assert.equal(configuredBody.cron_auth_configured, true);
+    assert.ok(!JSON.stringify(configuredBody).includes(secret));
+
+    const missing = await app.request("/health", { headers }, {
+      DB: d1(new DatabaseSync(":memory:")),
+      DASHBOARD_PASSWORD: "dashboard-test-password",
+    });
+    assert.equal(missing.status, 200);
+    const missingBody = await missing.json();
+    assert.equal(missingBody.cron_auth_configured, false);
+  });
+
   test("dashboard performs no server-side fetches", async () => {
     const env = { DB: d1(new DatabaseSync(":memory:")), HUB_WEBHOOK_SECRET: "x", DASHBOARD_PASSWORD: "dashboard-test-password" };
     const res = await app.request("/dashboard", { headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" } }, env);
