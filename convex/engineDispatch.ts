@@ -4,12 +4,12 @@ import { internal } from "./_generated/api";
 
 const ENGINES = {
   icc: {
-    repo: "landryparadis012-git/icc-engine",
+    repo: "ParadisLabs/icc-engine",
     eventType: "icc.run",
     label: "ICC Free Engine",
   },
   flip: {
-    repo: "landryparadis012-git/business-flip-",
+    repo: "ParadisLabs/business-flip-",
     eventType: "opshub.flip",
     label: "Business Flip",
   },
