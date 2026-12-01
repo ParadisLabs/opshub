@@ -140,6 +140,128 @@ app.get("/dashboard/data", async (ctx) => {
   }
 });
 
+// Read the persisted global emergency stop. Missing/corrupt state is OFF.
+async function getEmergencyStop(db) {
+  try {
+    const raw = await kvGet(db, "emergency_stop");
+    if (!raw) return { on: false };
+    const parsed = JSON.parse(raw);
+    return { on: parsed.on === true, at: parsed.at || null, by: parsed.by || null };
+  } catch (e) {
+    return { on: false };
+  }
+}
+
+// GitHub telemetry from the cache only: a dashboard load must never trigger
+// external writes or spend. Null means "not fetched yet", not "healthy".
+async function cachedRepoStatuses(db) {
+  try {
+    const raw = await kvGet(db, "repostatus");
+    if (!raw) return { data: null, age_s: null, stale: true };
+    const parsed = JSON.parse(raw);
+    const age = Math.max(0, Math.floor(Date.now() / 1000 - Number(parsed.t || 0)));
+    return { data: parsed.data || null, age_s: age, stale: age > REPORT_TTL_S };
+  } catch (e) {
+    return { data: null, age_s: null, stale: true };
+  }
+}
+
+// Sanitized read-only snapshot for the dashboard. No secrets, no writes, no
+// operational mutations: a GET here only reads D1/cache and (best effort) the
+// keyless weather cache.
+app.get("/dashboard/snapshot", async (ctx) => {
+  if (!ctx.env.DB) return ctx.json({ ok: false, error: "no db" }, 500);
+  try {
+    await ensureTables(ctx.env.DB);
+    const settings = await getSettings(ctx.env.DB);
+    const now = new Date();
+
+    let weather = null;
+    let weatherError = null;
+    try {
+      weather = await getWeather(ctx, settings);
+      if (!weather) weatherError = "weather unavailable";
+    } catch (e) {
+      weatherError = String(e).slice(0, 120);
+    }
+
+    const prodRows = await ctx.env.DB
+      .prepare("SELECT studio, status, stage, progress, updated_at FROM productions ORDER BY updated_at DESC LIMIT 50")
+      .all();
+    const jobs = prodRows.results || [];
+
+    const gh = await cachedRepoStatuses(ctx.env.DB);
+    const ghByRepo = {};
+    for (const s of gh.data || []) ghByRepo[s.repo] = s;
+
+    const engines = Object.entries(DISPATCH_TARGETS).map(([id, t]) => {
+      const latest = jobs.find((j) => j.studio === id) || null;
+      const wf = t.repo ? ghByRepo[t.repo] || null : null;
+      return {
+        id,
+        label: t.label,
+        repo: t.repo,
+        event: t.event,
+        studio: Boolean(t.studio),
+        connected: Boolean(t.repo),
+        unavailable: t.unavailable || null,
+        job_status: latest ? latest.status : "idle",
+        job_stage: latest ? latest.stage : null,
+        job_progress: latest ? Number(latest.progress) || 0 : 0,
+        job_updated_at: latest ? latest.updated_at : null,
+        workflow: wf
+          ? { state: wf.state, result: wf.result, at: wf.at, url: wf.url }
+          : null,
+        workflow_stale: Boolean(gh.stale),
+      };
+    });
+
+    const approved = await ctx.env.DB
+      .prepare("SELECT COUNT(*) AS n FROM productions WHERE status = 'approved'")
+      .first();
+    const rem = await ctx.env.DB
+      .prepare("SELECT COUNT(*) AS n, MIN(due_at) AS next FROM reminders WHERE active = 1")
+      .first();
+    const lastJob = await ctx.env.DB
+      .prepare("SELECT MAX(updated_at) AS t FROM jobs")
+      .first();
+
+    const estop = await getEmergencyStop(ctx.env.DB);
+    const lastJobAge = lastJob && lastJob.t
+      ? Math.max(0, Math.floor(Date.now() / 1000 - Number(lastJob.t)))
+      : null;
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        server_time: Math.floor(Date.now() / 1000),
+        settings: { tz: settings.tz, place: settings.place, lat: settings.lat, lon: settings.lon },
+        local: localParts(now, settings.tz),
+        weather: weather
+          ? { ok: true, fetched_at: Math.floor(Number(weather.t) || 0), data: weather }
+          : { ok: false, error: weatherError || "weather unavailable" },
+        engines,
+        jobs,
+        emergency_stop: estop,
+        publishing: { enabled: false, approved_not_published: approved ? Number(approved.n) || 0 : 0 },
+        reminders: {
+          active: rem ? Number(rem.n) || 0 : 0,
+          next_due_at: rem && rem.next ? Number(rem.next) : null,
+        },
+        telemetry: {
+          github: gh.data ? (gh.stale ? "cached_stale" : "cached") : "unavailable",
+          github_age_s: gh.age_s,
+          last_job_age_s: lastJobAge,
+          jobs_stale: lastJobAge === null ? null : lastJobAge > 86400,
+        },
+      }),
+      { headers: { "content-type": "application/json", "cache-control": "no-store" } }
+    );
+  } catch (e) {
+    return ctx.json({ ok: false, error: "snapshot unavailable" }, 500);
+  }
+});
+
 // ---------------- helpers ----------------
 async function sendTelegram(botToken, chatId, text) {
   try {
@@ -2816,6 +2938,35 @@ app.get("/reminders", async (ctx) => {
     await ensureTables(ctx.env.DB);
     const chatId = ctx.req.query("chat_id") || "0";
     return ctx.json({ reminders: await listReminders(ctx.env.DB, chatId) });
+  } catch (e) {
+    return ctx.json({ error: String(e).slice(0, 200) }, 500);
+  }
+});
+
+// Global emergency stop. Admin-only, explicit, persisted; when on, /dispatch
+// refuses to start new work. The dashboard only ever reads this state.
+app.post("/emergency-stop", async (ctx) => {
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  if (!isAdmin(ctx)) return ctx.json({ error: "bad secret" }, 401);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (e) { body = {}; }
+  const on = body.on === true || body.on === "true" || body.on === 1;
+  try {
+    await ensureTables(ctx.env.DB);
+    const state = {
+      on,
+      at: Math.floor(Date.now() / 1000),
+      by: String(body.by || "operator").slice(0, 40),
+    };
+    await kvSet(ctx.env.DB, "emergency_stop", state);
+    await recordJob(ctx.env.DB, {
+      job_id: `emergency_stop:${state.at}`,
+      service: "opshub",
+      kind: "emergency_stop",
+      status: on ? "stopped" : "cleared",
+      detail: `emergency stop ${on ? "engaged" : "cleared"}`,
+    });
+    return ctx.json({ emergency_stop: state });
   } catch (e) {
     return ctx.json({ error: String(e).slice(0, 200) }, 500);
   }

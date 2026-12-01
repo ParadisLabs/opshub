@@ -17,7 +17,9 @@
     "deploy:worker:dry": "node scripts/deploy-worker.mjs --dry-run",
     "deploy:secrets": "node scripts/sync-worker-secrets.mjs",
     "deploy:secrets:dry": "node scripts/sync-worker-secrets.mjs --dry-run",
-    "provision:r2": "node scripts/provision-r2.mjs"
+    "provision:r2": "node scripts/provision-r2.mjs",
+    "provision:d1": "node scripts/provision-d1.mjs",
+    "smoke": "node scripts/smoke-test.mjs"
   },
   "dependencies": {
     "hono": "^4.0.0",

@@ -295,6 +295,15 @@ export function registerProductionRoutes(app, deps) {
     if (!token) return ctx.json({ error: "OPSHUB_GITHUB_TOKEN not configured" }, 400);
     try {
       await ensureTables(ctx.env.DB);
+      // Global emergency stop: refuse to start new work while engaged.
+      let estop = { on: false };
+      try {
+        const row = await ctx.env.DB.prepare("SELECT v FROM kv WHERE k = 'emergency_stop'").first();
+        if (row && row.v) estop = JSON.parse(row.v) || { on: false };
+      } catch (e) { estop = { on: false }; }
+      if (estop && estop.on === true) {
+        return ctx.json({ error: "emergency stop is active", emergency_stop: estop }, 409);
+      }
       const created = await createProduction(ctx.env.DB, {
         job_id: jobId, studio, topic: body.topic, status: "dispatched", stage: "research",
         detail: `dispatch requested by ${body.requested_by || "api"}`,

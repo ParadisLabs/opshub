@@ -1,4 +1,8 @@
-name: Deploy
+# This workflow does NOT deploy the Cloudflare Worker. It runs the worker
+# regression tests on PRs and deploys the legacy Convex backend at the repo
+# root on main. Deploy the Worker with .github/workflows/deploy-worker.yml
+# (workflow_dispatch, dry_run defaults to true).
+name: Deploy (legacy Convex + worker tests)
 on:
   pull_request:
     branches: [main]
@@ -18,7 +22,7 @@ jobs:
         working-directory: opshub
         run: npm ci && npm test
 
-  deploy:
+  deploy-legacy-convex:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:

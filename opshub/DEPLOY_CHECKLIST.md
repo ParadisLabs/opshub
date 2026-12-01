@@ -89,8 +89,19 @@ node scripts/sync-worker-secrets.mjs --dry-run
 `npm run deploy:worker` injects `D1_DATABASE_ID` and `R2_BUCKET_NAME` into a
 temporary config and never prints credentials. The deploy workflow then syncs
 the Worker runtime secrets from the same organization-secret environment;
-values are piped to `wrangler secret put` and never written to disk. The Convex backend is deployed by
-`.github/workflows/deploy.yml`; the Worker and Convex are separate deployments.
+values are piped to `wrangler secret put` and never written to disk.
+
+Deployment topology (verified against the checked-in workflows):
+
+- **The Worker is NOT deployed by `.github/workflows/deploy.yml`.** That
+  workflow only runs the worker tests and then deploys the legacy Convex
+  backend at the repository root (`npx convex deploy`).
+- The Worker is deployed only by `.github/workflows/deploy-worker.yml`, which is
+  `workflow_dispatch`-only and defaults to `dry_run: true`. Set `dry_run: false`
+  to upload the current code and sync runtime secrets.
+- Consequence: merging dashboard/worker changes does not publish them. A stale
+  production dashboard usually means the manual worker deploy was not run, not
+  that the data layer is broken.
 
 Then verify against the deployed origin (`HUB` below):
 
