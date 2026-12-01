@@ -1,50 +1,96 @@
-# ParadisLabs studio integration map
+# ParadisLabs integration map
 
-This file records which external projects are actually integrated, which are intentionally optional, and why. The target architecture remains OpsHub-controlled, modular and $0/month where practical. We borrow capabilities and patterns rather than adopting large runtimes wholesale.
+The target architecture is modular, auditable and $0/month where practical. Prefer existing repositories, public APIs, standard-library code and free tiers. External provider quotas and credentials are not assumed to be unlimited or free.
 
-## Integrated
+## Integrated capabilities
 
-### Stickman Video Director — Deep History visual direction
+### Deep History visual direction
 
-- Upstream: https://github.com/kaomei/stickman-video-director
-- License: MIT.
-- Adapted: stable character proportions, action-led poses, story-specific props, native-ratio composition and visual QA principles.
-- Implemented in: `deep-history-studio/shared/production/stickman.py`.
-- The implementation is native Pillow + existing FFmpeg. It does not vendor upstream scripts or assets, and it does not call paid image/video APIs.
-- Deep History defaults to hand-drawn historical stick figures; archival evidence remains separately sourced and attributed.
+- Reference: https://github.com/kaomei/stickman-video-director (MIT).
+- Adapted ideas: consistent character proportions, action-led poses, story-specific props, native-ratio composition and visual QA.
+- Implemented natively with Pillow and FFmpeg in `deep-history-studio/shared/production/stickman.py`.
+- No upstream scripts/assets are vendored and no paid image/video API is required for the synthetic path.
+- Deep History retains its hand-drawn historical stick-figure identity; factual archive material remains separately sourced and attributed.
 
-## Existing capabilities retained
+### Public archival media
 
-### Wikimedia Commons and Internet Archive
+The studios retain a no-key discovery path for Wikimedia Commons and Internet Archive. Unknown or unspecified licences are rejected and source/creator/licence metadata is preserved.
 
-The studios already have a no-key discovery layer in `free_video.py`. It rejects unknown or unspecified licenses and preserves source/creator/license metadata. This remains the default for eligible archival footage.
+`yt-dlp` is not an automatic discovery source. Any future use is limited to a user-supplied URL with explicit ownership/licensing confirmation and the existing rights/provenance checks. A downloader cannot establish reuse rights.
 
-### yt-dlp — optional authorized-media intake only
+### Firecrawl public research
 
-- Upstream: https://github.com/yt-dlp/yt-dlp
-- License: Unlicense.
-- Not enabled as an automatic discovery or scraping source. A general downloader cannot establish that a video is licensed for reuse.
-- Future use is limited to a URL supplied by the user with explicit ownership/licensing confirmation and a narrow host allowlist. It must never bypass the existing rights/provenance checks.
+- Hosted MCP: https://mcp.firecrawl.dev/v2/mcp
+- Used for public source discovery and page extraction, subject to keyless-tier rate limits.
+- Preserve URLs, publication dates and source provenance in research dossiers.
+- Not a price feed, licence checker, private-marketplace scraper or replacement for a contracted provider.
 
-## Evaluated; not installed into the default pipeline
+## Agent and runtime references
 
 | Project | Decision | Reason |
 |---|---|---|
-| [OpenMontage](https://github.com/OpenMontageInc/OpenMontage) | Borrow workflow ideas only | AGPLv3 and a broad agentic runtime with many providers/tools. Do not vendor its code into ParadisLabs without a deliberate copyleft decision. Its live storyboard and approval-gate ideas are useful references. |
-| [ClipsAI](https://github.com/ClipsAI/ClipsAI) | Optional future post-production | MIT, but designed for audio-centric long-form content and relies on transcript-driven clipping/WhisperX. Our studios already create vertical and landscape outputs from a shared script; avoid duplicating that stage until a real repurposing need appears. |
-| [Postiz](https://github.com/gitroomhq/postiz-app) | Publisher adapter candidate, not self-hosted now | AGPL and a separate server/database/queue stack. A self-hosted deployment example uses PostgreSQL, Redis, Temporal and Elasticsearch. That is not a good fit for the current Cloudflare Worker + D1 + R2 zero-monthly architecture. OpsHub now has a publishing desk, provider-readiness indicators and an editorial approval gate; public posting remains disabled. |
-| [ComfyUI](https://github.com/Comfy-Org/ComfyUI) | Optional workstation GPU provider | Its API can accept workflow prompts and expose queue/history endpoints, but a real ComfyUI host and compatible models/custom nodes are required. No local GPU endpoint is currently connected to the cloud studios. |
-| [FreeVideo](https://github.com/FlashML-org/FreeVideo) | Workstation-only candidate | Apache-2.0 local inference; its documented target is RTX 30-series-or-newer hardware with about 8 GB VRAM and 16 GB RAM. Not suitable for GitHub-hosted CPU runners or Cloudflare Workers. |
-| [OmniVoice](https://github.com/k2-fsa/OmniVoice) | Optional local TTS candidate | Apache-2.0 and supports broad multilingual voice synthesis, but requires local model inference. The current Edge TTS fallback is keyless and does not add a GPU/model-hosting burden. |
-| [OpenHiggsfield](https://github.com/thehiggsfieldai/OpenHiggsfield) | Not in default pipeline | MIT self-hosted story studio, but generation depends on external fal/Higgsfield provider credentials and a Docker-hosted service. Those provider costs/credentials are not part of the zero-cost default. |
+| [RuFlow](https://github.com/henryalouf/ruflow) | Borrow workflow patterns | Use test-driven debugging, verification-before-completion and multi-repository coordination; do not import its full corpus/runtime. |
+| [Agency Agents](https://github.com/msitarzewski/agency-agents) | Borrow role-design patterns | Specialist mission, process, deliverables and success criteria; keep permissions narrow and roles advisory. |
+| [OpenClaw](https://github.com/openclaw/openclaw) and [Hermes Agent](https://github.com/NousResearch/hermes-agent) | Architecture references only | Channel gateways, persistent sessions, approvals and observability are useful ideas; OpsHub remains the control plane. |
+| [Composio](https://docs.composio.dev/docs/claude-code-plugin) | Optional operator-side connector | Keep OAuth and connected-account authorization outside prompts and repositories. No always-on service or Composio key is stored here. |
 
-## Needs exact repository identity
+## Video and post-production options
 
-- **RuFlow** — the name does not identify one unambiguous repository.
-- **Agency Agents** — several unrelated projects use similar names (agent prompt libraries, agent platforms and observability tools). Do not import the wrong one.
+| Project | Decision | Reason |
+|---|---|---|
+| [OpenMontage](https://github.com/OpenMontageInc/OpenMontage) | Borrow workflow ideas only | AGPLv3 and a broad agentic runtime; do not vendor without an explicit copyleft decision. |
+| [ClipsAI](https://github.com/ClipsAI/ClipsAI) | Optional future repurposing stage | MIT, but transcript-driven clipping/WhisperX overlaps with current multi-format production. Add only when there is a concrete need. |
+| [Postiz](https://github.com/gitroomhq/postiz-app) | Publisher candidate, not self-hosted | AGPL and a separate database/queue/runtime stack are not a good fit for the current Cloudflare Worker + D1 + R2 zero-monthly architecture. |
+| [ComfyUI](https://github.com/Comfy-Org/ComfyUI) | Optional workstation GPU provider | Requires a real local host, compatible models and custom nodes; no local GPU endpoint is currently connected to the cloud studios. |
+| [FreeVideo](https://github.com/FlashML-org/FreeVideo) | Workstation-only candidate | Local inference requirements make it unsuitable for GitHub-hosted CPU runners or Cloudflare Workers. |
+| [OmniVoice](https://github.com/k2-fsa/OmniVoice) | Optional local TTS candidate | Broad multilingual synthesis, but requires local model inference; current keyless Edge TTS fallback avoids a GPU host. |
+| [OpenHiggsfield](https://github.com/thehiggsfieldai/OpenHiggsfield) | Not in default pipeline | External provider credentials and a Docker-hosted service add cost/operations not included in the default path. |
 
-Supply the exact repository URLs before either is integrated.
+## Project boundaries
 
-## Publishing boundary
+### OpsHub
 
-OpsHub can now launch synthetic tests, link their GitHub artifact runs, show publishing-provider readiness, and record editorial approval for the next authorized stage. The publish button remains disabled until a real publisher adapter, platform OAuth credentials, compliance checks and an explicit publishing enablement are in place. Synthetic test artifacts are never approvable or publishable.
+- Cloudflare Worker + D1 + R2 is the control plane and durable job/approval ledger.
+- Telegram is the command and notification channel; the registered webhook accepts messages and callback queries.
+- Convex schedules call the Worker through a separate HMAC cron secret.
+- The global stop blocks new dispatches; it does not cancel already-running workflows.
+- Dashboard synthetic launches create non-publishable QA renders.
+- Editorial approval and publish requests are recorded separately. Actual YouTube/TikTok uploads remain disabled until OAuth, a compliant publisher adapter and explicit per-channel enablement are reviewed.
+
+### Content studios
+
+- TrendScope, Turkish True Crime and Deep History retain separate repositories and workflows.
+- Synthetic rendering is the default validation path and produces QA artifacts, not publishable episodes.
+- Live generation requires a committed research dossier and an operator-controlled repository gate.
+- A successful render is not permission to publish. Editorial QA, rights checks and explicit approval remain separate.
+
+### ICC Engine
+
+- V2 market-data and strategy research is isolated from the legacy engine.
+- Binance public Spot/USDM data and OANDA practice FX data preserve venue-specific semantics; FX spot is not represented as a centralized order book.
+- cTrader integration is currently demo-only and read-only. OAuth is restricted to the accounts scope; order submission, amendment and position closing remain disabled.
+- Backtests and paper/shadow outputs are not evidence of live profitability or execution quality.
+
+### Business Flip
+
+- Discovery and deal-state synchronization are separated from purchases, seller contact and reposting.
+- No purchase, message or repost occurs without explicit operator approval.
+- Marketplace provider credentials and access remain separately scoped.
+
+### Rwanda Crypto Access Platform
+
+- Wallet, RWF Mobile Money and operator approval flows remain simulation-only.
+- No real on-chain transaction, deposit, withdrawal or money movement is enabled.
+
+## Social publishing architecture
+
+The separate `SOCIAL_PUBLISHING_ARCHITECTURE.md` document is a design proposal only. The current publishing desk records an idempotent request after editorial approval; it does not upload, publish or call a platform API. YouTube starts private/unlisted in the proposed design, and TikTok starts with inbox upload; public posting and Direct Post remain disabled until the platform's authorization, review and compliance requirements are met.
+
+## Operating principles
+
+1. Preserve source, venue, timestamp, licence and market semantics.
+2. Keep secrets in the relevant provider's secret manager; never commit or log them.
+3. Use synthetic/test runs before live provider usage.
+4. Keep research, editorial approval, publishing, trading and purchases as separate authority boundaries.
+5. Prefer reversible, PR-based changes and automated regression tests.
+6. Treat provider quotas, API availability and licensing terms as real constraints, not assumptions.
