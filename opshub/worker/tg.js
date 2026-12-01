@@ -1,5 +1,12 @@
 /**
  * OpsHub Telegram Bot — webhook-based, not getUpdates poller.
+ *
+ * STATUS: unreferenced legacy module. Nothing imports this file; the live
+ * Telegram command router is `handleCommand()` in worker/index.js. Its imports
+ * (`@hono/d1`, `joi`, `@detect/crypto`) are not in package.json, so importing it
+ * would break the Worker bundle, and it uses SQL functions (`DATE_ADD`,
+ * `NOW()`) that D1/SQLite do not support. Kept for history only — wire up
+ * `handleCommand` instead.
  * 
  * Commands:
  * /repos       - List registered repos
@@ -180,7 +187,7 @@ bot.post("/", async (ctx) => {
       const rows = await ctx.env.DB.prepare(
         "SELECT * FROM reminders WHERE status != 'cancelled' AND status != 'sent'"
       ).all();
-      const remList = (rows.results || []).map(r => `${r.id}: ${r.text} (${r.mode}, repeats every ${r.interval_hours}h`).trim()).join("\n") || "No active reminders";
+      const remList = (rows.results || []).map(r => `${r.id}: ${r.text} (${r.mode}, repeats every ${r.interval_hours}h)`.trim()).join("\n") || "No active reminders";
       return ctx.json({ text: `Active reminders:\n${remList}` });
     }
     

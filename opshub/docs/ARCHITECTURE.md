@@ -148,5 +148,9 @@ self-heal and the admin debug routes.
 3. `convex/` legacy backend still deploys on push with unclear ownership.
 4. No rate limiting anywhere (see `SECURITY.md`).
 5. Admin secret travels in the query string for admin GETs.
-6. `rwanda-crypto-access-platform` has no checkout and no hub integration, so it
+6. `worker/tg.js` is an unreferenced legacy module with uninstalled imports and
+   SQL that D1 does not support. It does not parse into a loadable bundle and is
+   not used: the live command router is `handleCommand()` in `worker/index.js`.
+   It is left in place rather than deleted, with a warning header.
+7. `rwanda-crypto-access-platform` has no checkout and no hub integration, so it
    appears in the utilities registry as `unavailable` rather than being omitted.
