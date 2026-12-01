@@ -1,5 +1,9 @@
-name: Deploy Convex backend (manual)
+name: Deploy Convex backend
 on:
+  workflow_run:
+    workflows: ["Deploy"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       confirm:
@@ -12,10 +16,12 @@ permissions:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main' && inputs.confirm == 'DEPLOY'
+    if: (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm == 'DEPLOY')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -26,19 +32,45 @@ jobs:
           test -n "$CONVEX_DEPLOY_KEY" || { echo "::error::CONVEX_DEPLOY_KEY is not configured."; exit 1; }
       - name: Install Convex CLI
         run: npm install --no-audit --no-fund
-      - name: Sync Worker cron connection into Convex
+      - name: Generate and synchronize Worker cron authentication
+        working-directory: .
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-          HUB_URL: ${{ secrets.HUB_URL }}
-          HUB_CRON_SECRET: ${{ secrets.HUB_CRON_SECRET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          HUB_URL: https://opshub.landryparadis012.workers.dev
         run: |
-          if [[ -n "$HUB_URL" && -n "$HUB_CRON_SECRET" ]]; then
-            npx convex env set HUB_URL "$HUB_URL"
-            npx convex env set HUB_CRON_SECRET "$HUB_CRON_SECRET"
-          else
-            echo "::warning::HUB_URL and HUB_CRON_SECRET must both be configured as GitHub Actions secrets for Convex scheduled calls to reach the Worker. Existing Convex values are left unchanged."
-          fi
+          set -euo pipefail
+          test -n "$CONVEX_DEPLOY_KEY" || { echo "::error::CONVEX_DEPLOY_KEY is not configured."; exit 1; }
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is not configured."; exit 1; }
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]] || { echo "::error::CLOUDFLARE_ACCOUNT_ID is missing or invalid."; exit 1; }
+          cron_secret="$(openssl rand -hex 32)"
+          printf '%s' "$HUB_URL" | (cd opshub && npx wrangler@4 secret put HUB_URL --config wrangler.jsonc)
+          printf '%s' "$cron_secret" | (cd opshub && npx wrangler@4 secret put HUB_CRON_SECRET --config wrangler.jsonc)
+          npx convex env set HUB_URL "$HUB_URL"
+          npx convex env set HUB_CRON_SECRET "$cron_secret"
       - name: Deploy Convex functions
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
         run: npx convex deploy
+      - name: Verify authenticated Worker cron readiness
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          OPSHUB_BASE_URL: https://opshub.landryparadis012.workers.dev
+        run: |
+          set -euo pipefail
+          auth="$(printf 'operator:%s' "$DASHBOARD_PASSWORD" | base64 -w0)"
+          response="$(curl --fail --silent --show-error --retry 5 --retry-delay 2 --retry-all-errors \
+            -H "Authorization: Basic $auth" "$OPSHUB_BASE_URL/health")"
+          printf '%s' "$response" | node -e '
+            let body = "";
+            process.stdin.setEncoding("utf8");
+            process.stdin.on("data", chunk => body += chunk);
+            process.stdin.on("end", () => {
+              const health = JSON.parse(body);
+              if (health.ok !== true || health.cron_auth_configured !== true) {
+                throw new Error("OpsHub cron authentication is not ready");
+              }
+              console.log("OpsHub Worker and Convex cron authentication are synchronized");
+            });
+          '

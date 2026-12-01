@@ -97,7 +97,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          HUB_URL: ${{ secrets.HUB_URL }}
+          HUB_URL: https://opshub.landryparadis012.workers.dev
           HUB_WEBHOOK_SECRET: ${{ secrets.HUB_WEBHOOK_SECRET }}
           HUB_CRON_SECRET: ${{ secrets.HUB_CRON_SECRET }}
           HUB_GITHUB_TOKEN: ${{ secrets.OPSHUB_GITHUB_TOKEN }}
@@ -125,13 +125,13 @@ jobs:
 
       - name: Verify authenticated OpsHub runtime readiness
         env:
-          HUB_URL: ${{ secrets.HUB_URL }}
+          OPSHUB_BASE_URL: https://opshub.landryparadis012.workers.dev
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: |
           set -euo pipefail
           auth="$(printf 'operator:%s' "$DASHBOARD_PASSWORD" | base64 -w0)"
           response="$(curl --fail --silent --show-error --retry 5 --retry-delay 2 --retry-all-errors \
-            -H "Authorization: Basic $auth" "${HUB_URL%/}/health")"
+            -H "Authorization: Basic $auth" "$OPSHUB_BASE_URL/health")"
           printf '%s' "$response" | node -e '
             let body = "";
             process.stdin.setEncoding("utf8");
@@ -143,7 +143,7 @@ jobs:
               if (health.cron_auth_configured !== true) {
                 console.log("::warning::HUB_CRON_SECRET is not configured in the Worker; Convex sweep/report calls will return 503.");
               }
-              const expected = process.env.HUB_URL.replace(/\/+$/, "") + "/telegram";
+              const expected = process.env.OPSHUB_BASE_URL.replace(/\/+$/, "") + "/telegram";
               const actual = health.telegram?.url || "";
               if (!actual) console.log("::warning::Telegram webhook is not registered; run the manual register-webhook workflow.");
               else if (actual !== expected) console.log("::warning::Telegram webhook points to a different URL; inspect before changing it.");
