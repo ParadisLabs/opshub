@@ -99,6 +99,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           HUB_URL: ${{ secrets.HUB_URL }}
           HUB_WEBHOOK_SECRET: ${{ secrets.HUB_WEBHOOK_SECRET }}
+          HUB_CRON_SECRET: ${{ secrets.HUB_CRON_SECRET }}
           HUB_GITHUB_TOKEN: ${{ secrets.OPSHUB_GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -115,4 +116,9 @@ jobs:
           put_secret TELEGRAM_CHAT_ID "$TELEGRAM_CHAT_ID"
           put_secret HUB_URL "$HUB_URL"
           put_secret HUB_WEBHOOK_SECRET "$HUB_WEBHOOK_SECRET"
+          if [[ -n "$HUB_CRON_SECRET" ]]; then
+            put_secret HUB_CRON_SECRET "$HUB_CRON_SECRET"
+          else
+            echo "::warning::HUB_CRON_SECRET is not configured in GitHub Actions; scheduled /sweep and /report-tick calls require this secret to be provisioned directly in the Worker."
+          fi
           put_secret HUB_GITHUB_TOKEN "$HUB_GITHUB_TOKEN"
