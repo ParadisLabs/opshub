@@ -15,6 +15,7 @@ command you can run yourself. Nothing here requires a paid service.
 | Telemetry | snapshot → `telemetry.github` | `cached` (not `unavailable`/`cached_stale`) |
 | Job ledger | Telegram `/jobs` | recent rows with real timestamps |
 | Utilities | Telegram `/utilities` or `GET /utilities` | `ok`/`idle`, `stale` only where expected |
+| Connections | Dashboard → Connections, or Telegram `/connections` | every required entry is CONNECTED; no ERROR |
 
 If the dashboard is blank, the snapshot failed. It is read-only and never
 mutates: check D1 binding first, then `/health`.
@@ -113,3 +114,37 @@ spent, no GitHub dispatch is attempted.
 Publishing, purchases, seller contact, deal reposting, live broker orders, real
 crypto transfers, and enabling any of the `*_ENABLED` schedule flags. Each needs
 a human decision and an explicit variable.
+
+## 9. The dashboard
+
+Open `/dashboard`. The page works signed out: it shows the sanitized snapshot
+(engines, jobs, activity, weather, connection status) and hides job detail,
+artifacts and trading events.
+
+**To use the controls**, type `HUB_WEBHOOK_SECRET` into the unlock field. It is
+held in that tab's `sessionStorage`, sent only in the `x-ops-secret` header, and
+cleared by **Lock** or on a 401. It is never written to `localStorage`, the URL
+or a cookie.
+
+| Control | What it really does |
+|---|---|
+| Dispatch | Creates the production row, then asks GitHub for a `repository_dispatch`. A 502 means GitHub refused; the job stays `dispatched` with no work started. |
+| Approve | Allowed only from `quality_review` / `awaiting_approval` **and** only when QA passed, is not synthetic and has no blocking failures. Records a decision; uploads nothing. |
+| Reject | Sets `cancelled` with `rejected by operator`. Cancelled is final. |
+| Retry | Moves a failed/blocked job back to `accepted`, stage `research`, 0%. |
+| Cancel | Sets `cancelled`; refused when the job is already complete. |
+| Emergency stop | Writes the stop state and one ledger row, exactly like `/estop`. Dispatch refuses everywhere while it is on. |
+| Test connection | One read-only provider call; the result is cached in D1 and shown as the badge. |
+| Artifacts | Lists `jobs/<job_id>/` in R2 and mints 15-minute signed links. |
+
+### When something looks wrong
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Controls locked after a refresh in a new tab | secret is session-scoped by design | unlock again |
+| 401 on every action | wrong secret, or the Worker secret changed | rotate `HUB_WEBHOOK_SECRET` and re-sync the studios |
+| 403 `cross-origin write refused` | page served from an origin that is not `HUB_URL` and not the request origin | set `HUB_URL` to the canonical origin |
+| 429 | in-isolate limiter (30 actions/min, 6 probes/min) | wait and retry |
+| "cached snapshot" banner | the live snapshot failed | check `/dashboard/snapshot`; the page still shows the last good data and its timestamp |
+| Trading view says no live feed | correct — ICC is shadow/paper and the hub receives events only | connect nothing; this is not a fault |
+| Connection badge says PRESENT — TEST | the key exists but no test has run | press Test connection |

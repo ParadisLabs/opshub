@@ -36,8 +36,10 @@ They are **not** submodules; git operations must be run per directory.
 | `worker/index.js` | Hono app: Telegram webhook, dashboard, `/ingest`, `/jobs` helpers, weather/news/calendar/maps/AI, reminders, sweep, emergency stop, dispatch choke point |
 | `worker/productions.js` | Production job contract: `/jobs`, `/jobs/:id/status`, `/approve`, `/cancel`, `/retry`, `/dispatch`, `/api-readiness` |
 | `worker/files.js` | Signed R2 upload/download (`/files/*`), path and content-type validation |
-| `worker/dashboard.js` | Client-rendered control surface; one `GET /dashboard/snapshot` |
+| `worker/dashboard.js` | Client-rendered control surface: six views (Overview, Jobs, Trading, Flip, Publishing, Connections), actions, mobile layout, TradingView widget |
 | `worker/utilities.js` | Declarative utilities registry (source, requirements, last success, staleness) |
+| `worker/connections.js` | Declarative connection registry: env names, scopes, official links, probe id, honest status derivation |
+| `worker/control.js` | Control-plane helpers: constant-time secret compare, same-origin check, rate limiter, signed artifact links, derived trading/flip/publishing views, safe probes |
 
 `opshub/index.js` at the repo root is a **checked-in bundled build artifact**
 (contains `hono`). It is not the entry point; `wrangler.jsonc` points at
@@ -49,7 +51,7 @@ They are **not** submodules; git operations must be run per directory.
 |---|---|
 | `GET /` | Liveness + version |
 | `GET /dashboard` | HTML control surface (no secrets, no server-side fetches) |
-| `GET /dashboard/snapshot` | Sanitized JSON: server time, local time, weather state, six engines, jobs, emergency stop, publishing state, telemetry freshness, utilities |
+| `GET /dashboard/snapshot` | Sanitized JSON: server time, local time, weather state, six engines, jobs, emergency stop, publishing state, telemetry freshness, utilities, connection status, activity, flip deals, redacted trading note |
 | `GET /utilities` | Utilities registry: source, configured?, last success, staleness |
 | `GET /health` | Services, ledger counts, webhook health |
 | `GET /repos` | Registered dispatch targets |
@@ -58,6 +60,16 @@ They are **not** submodules; git operations must be run per directory.
 Everything that writes, or that exposes reminder text or job detail, requires
 either an HMAC signature (`x-hub-signature-256`) or the admin secret. See
 `SECURITY.md`.
+
+### Operator control surface (secret in `x-ops-secret`, same-origin)
+
+| Route | Purpose |
+|---|---|
+| `GET /dashboard/control` | Full job rows with QA, connection probes, recorded trade/flip events, publishing queue |
+| `POST /dashboard/action` | `dispatch`, `cancel`, `retry`, `approve`, `reject`, `estop` — same primitives as Telegram |
+| `POST /dashboard/test-connection` | Runs one read-only probe and stores the result in D1 |
+| `GET /dashboard/artifacts?job_id=` | Lists `jobs/<id>/` objects with 15-minute signed links |
+| `GET /dashboard/artifact?key=&exp=&sig=` | Streams one signed artifact (no secret in the URL) |
 
 ### Data model (D1, created idempotently by `ensureTables`)
 
@@ -116,8 +128,11 @@ the studio reports progress.
 → signed `POST /ingest` → stored once per `event_id`; falls back to legacy
 `/emit` for older hubs.
 
-**Reads (operator).** Dashboard reads only the sanitized snapshot; it never
-triggers a fetch, a write or a spend.
+**Reads (operator).** The public dashboard reads only the sanitized snapshot and
+never triggers a fetch, a write or a spend. With the operator secret unlocked it
+additionally calls `/dashboard/control`; every control action is an explicit
+POST through `/dashboard/action`, which reuses the same production and dispatch
+primitives as Telegram — there is no second control path.
 
 Every outbound GitHub dispatch passes through one function
 (`dispatchGitHubDetailed`) which refuses when the global emergency stop is on.
@@ -144,10 +159,10 @@ self-heal and the admin debug routes.
 ## 6. Structural debt (known, not hidden)
 
 1. `opshub/index.js` tracked bundle duplicates `worker/`.
-2. `/dashboard/data` and `/dashboard/snapshot` coexist.
+2. `/dashboard/data` (legacy) and `/dashboard/snapshot` coexist.
 3. `convex/` legacy backend still deploys on push with unclear ownership.
-4. No rate limiting anywhere (see `SECURITY.md`).
-5. Admin secret travels in the query string for admin GETs.
+4. Rate limiting is per-isolate only (see `SECURITY.md`); a Cloudflare rule is still recommended.
+5. Admin GETs still accept the secret in the query string; dashboard writes are header-only.
 6. `worker/tg.js` is an unreferenced legacy module with uninstalled imports and
    SQL that D1 does not support. It does not parse into a loadable bundle and is
    not used: the live command router is `handleCommand()` in `worker/index.js`.

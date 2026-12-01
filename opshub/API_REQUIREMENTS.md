@@ -98,3 +98,5 @@ python3 -m venv /tmp/ffvenv
 /tmp/ffvenv/bin/pip install static-ffmpeg
 export PATH="$(/tmp/ffvenv/bin/python -c 'from static_ffmpeg import run; print(run.get_or_fetch_platform_executables_else_raise()[0].rsplit("/",1)[0])'):$PATH"
 ```
+
+> Connection setup details: `docs/CONNECTIONS.md` (generated from `worker/connections.js`).

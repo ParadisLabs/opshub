@@ -41,7 +41,9 @@ describe("dashboard", () => {
     // Engine cards are rendered from the sanitized snapshot, so the page shell
     // must carry the stable structural markers instead of hardcoded studios.
     for (const marker of ["OpsHub Control", "clock", "weather", "estop", "telemetry",
-                          "API readiness", "Awaiting review", "/dashboard/snapshot"]) {
+                          "/dashboard/snapshot", "/dashboard/control", "/dashboard/action",
+                          "Connections", "Complete your connections", "TradingView",
+                          "Publishing workspace", "Business Flip", "emergency stop"]) {
       assert.ok(html.includes(marker), "missing marker: " + marker);
     }
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
@@ -77,6 +79,33 @@ describe("dashboard", () => {
     const text = JSON.stringify(body);
     assert.ok(!text.includes("s3cret-value-must-not-appear"));
     assert.ok(!text.includes("sk-also-must-not-appear"));
+  });
+
+  test("snapshot reports connection status and never claims a live feed", async () => {
+    const env = {
+      DB: d1(new DatabaseSync(":memory:")),
+      HUB_WEBHOOK_SECRET: "s3cret-value-must-not-appear",
+      GROQ_API_KEY: "sk-also-must-not-appear",
+    };
+    const body = await (await app.request("/dashboard/snapshot", {}, env)).json();
+    assert.ok(body.connections && Array.isArray(body.connections.items));
+    const github = body.connections.items.find((c) => c.id === "github");
+    assert.equal(github.status, "api_key_required");
+    assert.equal(body.trading.redacted, true);
+    assert.equal(body.trading.feed, "none");
+    assert.match(body.trading.price_note, /No live market feed/);
+    assert.equal(body.publishing_items.publishing_enabled, false);
+    const text = JSON.stringify(body);
+    assert.ok(!text.includes("s3cret-value-must-not-appear"));
+    assert.ok(!text.includes("sk-also-must-not-appear"));
+  });
+
+  test("the page never embeds the operator secret or a session cache of it", async () => {
+    const env = { DB: d1(new DatabaseSync(":memory:")), HUB_WEBHOOK_SECRET: "only-in-header" };
+    const html = await (await app.request("/dashboard", {}, env)).text();
+    assert.ok(!html.includes("only-in-header"));
+    assert.ok(!html.includes("localStorage.setItem(\"opshub:secret\""));
+    assert.ok(html.includes("sessionStorage"), "the secret is session-scoped, not persistent");
   });
 
   test("snapshot load does not create or mutate productions", async () => {

@@ -1,7 +1,7 @@
 # ParadisLabs — Master Execution Map
 
-Last updated: 2026-12-01 (final pass).
-Scope: audit, repair, reliability, testing and documentation across the ecosystem.
+Last updated: 2026-12-01 (functionality pass: dashboard v4, Connection Center, TradingView, publishing workspace).
+Scope: audit, repair, reliability, testing, documentation and operator functionality across the ecosystem.
 Constraint: zero additional monthly spend; no Google migration; no paid services.
 
 This is the single source of truth for what exists, what was verified, what was
@@ -23,7 +23,7 @@ nested clones (own `.git`), not submodules.
 
 | # | Repository | Branch (this pass) | HEAD | Tests (actual) |
 |---|---|---|---|---|
-| 1 | opshub (root, code in `opshub/`) | `audit/p0-dashboard-snapshot-safety` | `5b01a7a` + this pass | **128 Node tests pass** |
+| 1 | opshub (root, code in `opshub/`) | `audit/p0-dashboard-snapshot-safety` | `dda01c8` + this pass | **170 Node tests pass** |
 | 2 | faceless-studio | `phase3/real-media-production` | `c8faf20` + this pass | **21 Python tests pass** (added) |
 | 3 | faceless-turkce-studio | `brainrot/phase2-reliability` | `d85ece0` | **84 Python tests pass** |
 | 4 | deep-history-studio | `audit/p0-production-gate` | `a2f672f` + this pass | **40 Python tests pass** (added) |
@@ -31,7 +31,7 @@ nested clones (own `.git`), not submodules.
 | 6 | business-flip- | `audit/p0-discovery-gate` | `f5defc1` | **31 Python tests pass** |
 | 7 | rwanda-crypto-access-platform | — | — | **Blocked: not present, not clonable** |
 
-**Total: 367 automated tests, 0 failures** (was 273 at the start of this pass).
+**Total: 409 automated tests, 0 failures** (was 273 before this work, 367 before the dashboard pass).
 
 Preserved user work (untouched, uncommitted): ICC `engine/pressure.py`,
 `engine/regime.py`, `engine/risk.py`, `tests/test_config.py`,
@@ -60,6 +60,12 @@ Preserved user work (untouched, uncommitted): ICC `engine/pressure.py`,
 | 13 | `hono` moderate advisory (5 GHSAs) | vulnerable dependency | `npm audit fix` → 4.13.23, **0 vulnerabilities**, 128 tests still pass |
 | 14 | No utilities inventory | utilities could not be audited | `worker/utilities.js` + `GET /utilities` + `/utilities` + snapshot section |
 | 15 | Two studios had no tests | media pipelines unverified | 61 new tests across both, plus `tests.yml` workflows |
+| 16 | The dashboard was read-only, so its controls had no action | "stop", "approve", "retry" were instructions, not controls | `POST /dashboard/action` with header secret, same-origin check and limiter; reuses the Telegram primitives |
+| 17 | No Connection Center | the operator could not see what needed a key versus what was broken | `worker/connections.js` registry + Connections view + `/connections` + `docs/CONNECTIONS.md` |
+| 18 | Trading had no chart and no honest status | the ICC panel implied a feed it does not have | official TradingView public widget + recorded-event panel that says `feed: none` |
+| 19 | No publishing workspace | approved jobs had nowhere to be reviewed with their platform links | Publishing view with approve/reject, artifact links, official uploader buttons |
+| 20 | Artifacts were unreachable from the browser (HMAC-only R2 reads) | "view generated files" was impossible | `/dashboard/artifacts` + 15-minute signed `/dashboard/artifact` links |
+| 21 | Admin secret in query strings and unthrottled admin writes | credential leakage and flood risk | header-first `isAdmin`, constant-time compare, write limiter on `/emergency-stop` and `/dashboard/*` |
 
 ---
 
@@ -67,8 +73,13 @@ Preserved user work (untouched, uncommitted): ICC `engine/pressure.py`,
 
 | Subsystem | Status | Evidence |
 |---|---|---|
-| Dashboard snapshot (six engines, clock, weather state, telemetry freshness) | Verified (tests) | `test/dashboard.test.mjs`, `test/utilities.test.mjs` |
-| Dashboard UI (client clock, retry, last-good snapshot) | Implemented | no live origin to view |
+| Dashboard snapshot (six engines, clock, weather state, telemetry freshness, connections, activity, flip) | Verified (tests) | `test/dashboard.test.mjs`, `test/utilities.test.mjs` |
+| Dashboard UI v4 (six views, unlock, actions, mobile layout) | Implemented; client script syntax-checked | no live origin or browser used, so layout was not visually inspected |
+| Dashboard controls (dispatch/cancel/retry/approve/reject/estop) | Verified (tests) | `test/control.test.mjs` |
+| Connection Center + probes | Verified (tests) | `worker/connections.js`, `test/connections.test.mjs`, D1 probe in `test/control.test.mjs` |
+| TradingView public embed | Implemented (static widget config) | no browser used; private login deliberately not inherited |
+| Publishing workspace | Verified (queue derivation) | `test/control.test.mjs`; upload adapters still disabled |
+| Signed artifact links | Verified (tests) | `test/control.test.mjs` (signature scope, expiry, key prefix) |
 | Emergency stop (Telegram + HTTP + enforcement) | Verified (tests) | `test/emergency.test.mjs` (7 tests) |
 | Job ledger, idempotency, cancel-final | Verified (tests) | `test/jobs.test.mjs` |
 | Cross-repo contract (job status, events, dispatch) | Verified (tests) | `test/contract.test.mjs` (14 tests) |
@@ -115,6 +126,7 @@ New coverage added this pass:
 | `docs/SECURITY.md` | trust boundaries, route authorisation matrix, fixed findings, open risks |
 | `docs/OPERATIONS_RUNBOOK.md` | daily checks, emergency stop, incidents, rollback |
 | `docs/DEPLOYMENT_CHECKLIST.md` | prerequisites, provision, deploy, first-run verification, rollback |
+| `docs/CONNECTIONS.md` | per-service checklist: status meaning, env names, scopes, official links, manual login, what is deliberately unavailable |
 | `docs/PARADISLABS_EXECUTION_MAP.md` | this file |
 
 ---
@@ -123,8 +135,9 @@ New coverage added this pass:
 
 | Check | Command | Result |
 |---|---|---|
-| Worker tests | `cd opshub && npm test` | **128 pass / 0 fail** |
-| Worker syntax | `node --check worker/index.js worker/productions.js worker/utilities.js` | clean |
+| Worker tests | `cd opshub && npm test` | **170 pass / 0 fail** |
+| Worker syntax | `node --check worker/*.js` | clean |
+| Dashboard client script | extracted `<script>` body, `node --check` | clean (syntax only; layout not viewed) |
 | Dependency audit | `npm audit --omit=dev` | **0 vulnerabilities** |
 | Turkish studio | `python3 -m unittest discover -s tests` | **84 pass** |
 | Deep History | same | **40 pass** |
@@ -146,13 +159,14 @@ Not run (no credentials / not installed): `provision:d1`, `deploy-worker`,
 - [ ] Push the six audit branches and open PRs (no GitHub credential here)
 - [ ] Deploy the Worker and run the live smoke test (no Cloudflare credentials)
 - [ ] Audit `rwanda-crypto-access-platform` (no checkout, no clone access)
+- [ ] Open `/dashboard` on a deployed origin and confirm the TradingView widget and mobile layout (needs a browser and a Worker URL)
 
 **P1 — safe to schedule next**
 
 - [ ] Decide ownership of the legacy Convex backend (`deploy.yml` still deploys it)
 - [ ] Add a `reported_at` freshness window to signed writes (replay hardening)
-- [ ] Rate limiting on `/ingest`, `/jobs/*`, `/telegram`
-- [ ] Move the admin secret from query string to a header
+- [ ] Rate limiting on `/ingest`, `/jobs/*`, `/telegram` (dashboard writes are limited per isolate)
+- [ ] Move the remaining legacy admin GETs (`/report`, `/settings`, `/init-db`) from query string to header
 - [ ] Long-form compilation for the studios (all three are short-form first)
 
 **P2 — cleanup**
@@ -176,3 +190,8 @@ Not run (no credentials / not installed): `provision:d1`, `deploy-worker`,
 4. **Decision on legacy Convex** — keep, freeze or remove (removing it stops the
    5-minute sweep until the Worker takes over scheduling).
 5. **Explicit approval** before enabling any schedule or discovery flag.
+6. **Connection credentials** — GitHub and Telegram are required before the
+   dashboard can dispatch or notify; the rest are optional. The exact names,
+   scopes and links are in `docs/CONNECTIONS.md` and on the Connections view.
+7. **A browser check** of the dashboard after the first deploy (TradingView
+   widget load, mobile layout); this workspace used no browser.

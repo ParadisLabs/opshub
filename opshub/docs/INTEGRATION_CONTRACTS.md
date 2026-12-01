@@ -136,3 +136,33 @@ Proven locally (offline, mocked transport):
 **Not** proven: end-to-end delivery through GitHub to a running studio, and
 delivery against a deployed Worker. Both need credentials this workspace does
 not have.
+
+## 7. Operator API (dashboard ↔ hub)
+
+The dashboard is not a fourth wire. It calls the same Worker, the same D1 and
+the same dispatch choke point as Telegram, so the two interfaces cannot
+disagree about a job.
+
+| Endpoint | Method | Auth | Contract |
+|---|---|---|---|
+| `/dashboard/snapshot` | GET | none (sanitized) | read-only; no trade events, no QA detail |
+| `/dashboard/control` | GET | `x-ops-secret` + same-origin | full job rows with parsed QA, probe cache, trade/flip events |
+| `/dashboard/action` | POST | `x-ops-secret` + same-origin + 30/min | `dispatch`, `cancel`, `retry`, `approve`, `reject`, `estop` |
+| `/dashboard/test-connection` | POST | `x-ops-secret` + same-origin + 6/min | one read-only probe, cached under `kv` key `conn_probe:<id>` |
+| `/dashboard/artifacts` | GET | `x-ops-secret` + same-origin | lists `jobs/<id>/`, returns 15-minute signed links |
+| `/dashboard/artifact` | GET | HMAC over `GET\nkey\nexp` | streams one object; `jobs/` prefix only |
+
+Rules the action endpoint keeps, matching the signed contract:
+
+- approval requires status `quality_review` / `awaiting_approval` **and** QA
+  `verdict: "pass"`, no blocking failures, not synthetic, not `publishable:
+  false`;
+- approval never enables publishing (`publishing_enabled: false` in the reply);
+- `cancelled` is final — retry and approve refuse it;
+- dispatch refuses while the emergency stop is on, when no GitHub token is
+  configured, and when the target is explicitly unavailable;
+- a successful GitHub call is reported as `dispatched`, never as a production;
+  a failed call returns 502 with `status: "dispatch_failed"`.
+
+The dashboard's action responses are covered by `opshub/test/control.test.mjs`,
+which runs the real Hono app over in-memory D1 with the network blocked.

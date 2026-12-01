@@ -38,9 +38,32 @@ import {
 import { dashboardHtml } from "./dashboard.js";
 import { registerFileRoutes } from "./files.js";
 import { buildUtilities, utilitiesSummary } from "./utilities.js";
+import { CONNECTIONS, buildConnections, connectionSummary } from "./connections.js";
+import {
+  artifactSignatureOk,
+  buildActivity,
+  buildFlipState,
+  buildPublishingQueue,
+  buildTradingState,
+  clientKey,
+  controlAuthorized,
+  createRateLimiter,
+  originAllowed,
+  probeConnection,
+  safeArtifactKey,
+  safeJobId,
+  secureEquals,
+  signArtifactKey,
+} from "./control.js";
 
 const app = new Hono();
-const VERSION = "3.3.0";
+const VERSION = "4.0.0";
+
+// In-isolate fixed-window limiters. Cloudflare's edge rules remain the durable
+// control; these stop accidental loops and casual abuse of the write paths.
+const actionLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
+const probeLimiter = createRateLimiter({ limit: 6, windowMs: 60_000 });
+const adminLimiter = createRateLimiter({ limit: 20, windowMs: 60_000 });
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
   { name: "faceless-studio", event: "opshub.produce" },
@@ -153,6 +176,25 @@ async function getEmergencyStop(db) {
   }
 }
 
+// Persist one transition and write exactly one ledger row per change, whatever
+// the entry point (Telegram /estop, POST /emergency-stop, dashboard action).
+async function setEmergencyStop(db, on, by = "operator") {
+  const state = {
+    on: on === true,
+    at: Math.floor(Date.now() / 1000),
+    by: String(by || "operator").slice(0, 40),
+  };
+  await kvSet(db, "emergency_stop", state);
+  await recordJob(db, {
+    job_id: `emergency_stop:${state.at}:${state.on ? "on" : "off"}`,
+    service: "opshub",
+    kind: "emergency_stop",
+    status: state.on ? "stopped" : "cleared",
+    detail: `emergency stop ${state.on ? "engaged" : "cleared"} by ${state.by}`,
+  });
+  return state;
+}
+
 // GitHub telemetry from the cache only: a dashboard load must never trigger
 // external writes or spend. Null means "not fetched yet", not "healthy".
 async function cachedRepoStatuses(db) {
@@ -219,7 +261,7 @@ app.get("/dashboard/snapshot", async (ctx) => {
     }
 
     const prodRows = await ctx.env.DB
-      .prepare("SELECT studio, status, stage, progress, updated_at FROM productions ORDER BY updated_at DESC LIMIT 50")
+      .prepare("SELECT job_id, studio, topic, status, stage, progress, approved_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 50")
       .all();
     const jobs = prodRows.results || [];
 
@@ -265,6 +307,18 @@ app.get("/dashboard/snapshot", async (ctx) => {
       ? Math.max(0, Math.floor(Date.now() / 1000 - Number(lastJob.t)))
       : null;
 
+    const connections = buildConnections(ctx.env, await connectionProbes(ctx.env.DB));
+    const recentJobs = await ctx.env.DB
+      .prepare("SELECT job_id, service, kind, status, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 25")
+      .all();
+    // Flip deals are the owner's own stored events and already appear in the
+    // signed job feed; publishing items stay at summary level here and gain
+    // QA detail only through the authenticated control view.
+    const flipEvents = await eventRows(ctx.env.DB, "flip.%");
+    const publishing = buildPublishingQueue(
+      jobs.map((j) => ({ ...j, qa_verdict: null }))
+    );
+
     return new Response(
       JSON.stringify({
         ok: true,
@@ -292,11 +346,322 @@ app.get("/dashboard/snapshot", async (ctx) => {
           const list = buildUtilities(ctx.env, utilCache);
           return { summary: utilitiesSummary(list), items: list };
         })(),
+        connections: { summary: connectionSummary(connections), items: connections },
+        activity: buildActivity(recentJobs.results || []),
+        flip: buildFlipState(flipEvents),
+        publishing_items: {
+          awaiting: publishing.awaiting,
+          approved: publishing.approved,
+          items: publishing.items.map((p) => ({ ...p, publishable: false })),
+          publishing_enabled: false,
+        },
+        // Trade events stay behind the operator secret; the summary is enough
+        // for the public shell to state, honestly, that nothing is connected.
+        trading: {
+          redacted: true,
+          feed: "none",
+          price_note:
+            "No live market feed reaches the hub. The ICC engine is a shadow/paper simulator " +
+            "over local data; recorded events need the operator secret to view.",
+        },
       }),
       { headers: { "content-type": "application/json", "cache-control": "no-store" } }
     );
   } catch (e) {
     return ctx.json({ ok: false, error: "snapshot unavailable" }, 500);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Authenticated dashboard control plane
+//
+// Reads stay public and sanitized. Every write needs HUB_WEBHOOK_SECRET in the
+// x-ops-secret (or bearer) header — never a query string — plus a same-origin
+// browser check and a rate limit. This is the one place the browser can start,
+// stop, retry or approve work; it reuses the same production/estop primitives
+// as Telegram so the two interfaces cannot disagree.
+// ---------------------------------------------------------------------------
+
+async function connectionProbes(db) {
+  const out = {};
+  for (const c of CONNECTIONS) {
+    if (!c.probe) continue;
+    try {
+      const raw = await kvGet(db, "conn_probe:" + c.id);
+      if (raw) out[c.id] = JSON.parse(raw);
+    } catch (e) { /* unreadable probe cache = never tested */ }
+  }
+  return out;
+}
+
+async function eventRows(db, like) {
+  try {
+    const r = await db
+      .prepare("SELECT event_id, type, payload, received_at FROM events WHERE type LIKE ? ORDER BY received_at DESC LIMIT 200")
+      .bind(like)
+      .all();
+    return r.results || [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function controlDenied(ctx, env) {
+  if (!(env.HUB_WEBHOOK_SECRET || "")) return ctx.json({ error: "hub misconfigured" }, 503);
+  if (!controlAuthorized(ctx, env)) return ctx.json({ error: "bad secret" }, 401);
+  if (!originAllowed(ctx, env)) return ctx.json({ error: "cross-origin write refused" }, 403);
+  return null;
+}
+
+app.get("/dashboard/control", async (ctx) => {
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const denied = controlDenied(ctx, ctx.env);
+  if (denied) return denied;
+  try {
+    await ensureTables(ctx.env.DB);
+    const rows = await ctx.env.DB
+      .prepare("SELECT * FROM productions ORDER BY updated_at DESC LIMIT 100")
+      .all();
+    const jobs = (rows.results || []).map((j) => {
+      let qa = {};
+      try { qa = JSON.parse(j.qa || "{}"); } catch (e) { qa = {}; }
+      return { ...j, qa, qa_verdict: qa.verdict || null };
+    });
+    const connections = buildConnections(ctx.env, await connectionProbes(ctx.env.DB));
+    const trading = buildTradingState(await eventRows(ctx.env.DB, "trade.%"));
+    const flip = buildFlipState(await eventRows(ctx.env.DB, "flip.%"));
+    const publishing = buildPublishingQueue(jobs);
+    const estop = await getEmergencyStop(ctx.env.DB);
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        jobs,
+        connections: { summary: connectionSummary(connections), items: connections },
+        trading,
+        flip,
+        publishing_items: publishing,
+        emergency_stop: estop,
+      }),
+      { headers: { "content-type": "application/json", "cache-control": "no-store" } }
+    );
+  } catch (e) {
+    return ctx.json({ error: "control view unavailable" }, 500);
+  }
+});
+
+// Stored artifacts for one job, each with a 15-minute signed link the browser
+// can play or download. The link carries a signature, never the secret.
+app.get("/dashboard/artifacts", async (ctx) => {
+  const denied = controlDenied(ctx, ctx.env);
+  if (denied) return denied;
+  const jobId = safeJobId(ctx.req.query("job_id"));
+  if (!jobId) return ctx.json({ error: "invalid job_id" }, 400);
+  if (!ctx.env.FILES) return ctx.json({ objects: [], note: "FILES binding is not configured" });
+  try {
+    const listed = await ctx.env.FILES.list({ prefix: `jobs/${jobId}/`, limit: 100 });
+    const exp = Math.floor(Date.now() / 1000) + 900;
+    const objects = [];
+    for (const o of listed.objects || []) {
+      const key = safeArtifactKey(o.key);
+      if (!key) continue;
+      const sig = await signArtifactKey(ctx.env.HUB_WEBHOOK_SECRET, key, exp);
+      objects.push({
+        key: o.key,
+        size: o.size || 0,
+        uploaded: o.uploaded || null,
+        url: "/dashboard/artifact?key=" + encodeURIComponent(key) + "&exp=" + exp + "&sig=" + sig,
+      });
+    }
+    return ctx.json({ objects });
+  } catch (e) {
+    return ctx.json({ error: "artifact listing failed" }, 500);
+  }
+});
+
+// Signed artifact read: the signature covers GET, key and expiry, so a leaked
+// URL stops working and never grants access to other objects.
+app.get("/dashboard/artifact", async (ctx) => {
+  if (!ctx.env.FILES) return ctx.json({ error: "FILES binding is not configured" }, 503);
+  const secret = ctx.env.HUB_WEBHOOK_SECRET;
+  if (!secret) return ctx.json({ error: "hub misconfigured" }, 503);
+  const key = safeArtifactKey(ctx.req.query("key"));
+  const exp = Number(ctx.req.query("exp"));
+  const sig = ctx.req.query("sig") || "";
+  if (!key) return ctx.json({ error: "invalid key" }, 400);
+  if (!(await artifactSignatureOk(secret, key, exp, sig))) {
+    return ctx.json({ error: "invalid or expired link" }, 401);
+  }
+  try {
+    const obj = await ctx.env.FILES.get(key);
+    if (!obj) return ctx.json({ error: "not found" }, 404);
+    const headers = {
+      "content-type": (obj.httpMetadata && obj.httpMetadata.contentType) || "application/octet-stream",
+      "cache-control": "private, no-store",
+      "content-disposition": "inline; filename=\"" + key.split("/").pop().replace(/[^A-Za-z0-9._-]/g, "_") + "\"",
+      "x-content-type-options": "nosniff",
+    };
+    if (obj.size) headers["content-length"] = String(obj.size);
+    return new Response(obj.body, { headers });
+  } catch (e) {
+    return ctx.json({ error: "artifact read failed" }, 500);
+  }
+});
+
+app.post("/dashboard/test-connection", async (ctx) => {
+  const denied = controlDenied(ctx, ctx.env);
+  if (denied) return denied;
+  const limit = probeLimiter.check(clientKey(ctx));
+  if (!limit.allowed) {
+    return ctx.json({ error: "too many probes", retry_after_s: limit.retry_after_s }, 429);
+  }
+  let body = {};
+  try { body = await ctx.req.json(); } catch (e) { body = {}; }
+  const entry = CONNECTIONS.find((c) => c.id === String(body.id || ""));
+  if (!entry || !entry.probe) return ctx.json({ error: "no probe exists for that id" }, 400);
+  const result = await probeConnection(entry.id, ctx.env);
+  const record = {
+    ok: result.ok === true,
+    at: Math.floor(Date.now() / 1000),
+    detail: String(result.detail || "").slice(0, 200),
+    latency_ms: result.latency_ms || null,
+  };
+  try {
+    await ensureTables(ctx.env.DB);
+    await kvSet(ctx.env.DB, "conn_probe:" + entry.id, record);
+    await recordJob(ctx.env.DB, {
+      job_id: `probe:${entry.id}:${record.at}`,
+      service: "opshub",
+      kind: "connection_probe",
+      status: record.ok ? "ok" : "failed",
+      detail: entry.name + ": " + record.detail,
+    });
+  } catch (e) { /* the probe result still returns; caching is best effort */ }
+  return ctx.json({ id: entry.id, result: record });
+});
+
+app.post("/dashboard/action", async (ctx) => {
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const denied = controlDenied(ctx, ctx.env);
+  if (denied) return denied;
+  const limit = actionLimiter.check(clientKey(ctx));
+  if (!limit.allowed) {
+    return ctx.json({ error: "too many actions", retry_after_s: limit.retry_after_s }, 429);
+  }
+  let body = {};
+  try { body = await ctx.req.json(); } catch (e) { body = {}; }
+  const action = String(body.action || "");
+  try {
+    await ensureTables(ctx.env.DB);
+
+    if (action === "estop") {
+      const on = body.on === true;
+      const state = await setEmergencyStop(ctx.env.DB, on, "dashboard");
+      return ctx.json({ ok: true, action, emergency_stop: state });
+    }
+
+    if (action === "dispatch") {
+      const target = canonTarget(body.target);
+      if (!target) return ctx.json({ error: "unknown target" }, 400);
+      const t = DISPATCH_TARGETS[target];
+      if (!t.repo) return ctx.json({ error: t.unavailable || "target is not connected" }, 409);
+      if (body.format && !["short", "documentary"].includes(body.format)) {
+        return ctx.json({ error: "unknown format" }, 400);
+      }
+      const stop = await getEmergencyStop(ctx.env.DB);
+      if (stop.on) return ctx.json({ error: "emergency stop is active", emergency_stop: stop }, 409);
+      const token = ctx.env.OPSHUB_GITHUB_TOKEN;
+      if (!token) return ctx.json({ error: "OPSHUB_GITHUB_TOKEN is not configured" }, 503);
+      const jobId = safeJobId(body.job_id) ||
+        `${target}-${new Date().toISOString().slice(0, 10)}-${Math.random().toString(36).slice(2, 8)}`;
+      const topic = String(body.topic || "").slice(0, 200);
+      if (t.studio) {
+        await createProduction(ctx.env.DB, {
+          job_id: jobId, studio: target, topic, status: "dispatched", stage: "research",
+          detail: "dispatch requested from the dashboard",
+        });
+      }
+      const result = await dispatchGitHubDetailed(
+        token, t.repo, t.event,
+        {
+          schema_version: "1.0", event: t.event, job_id: jobId, studio: target,
+          topic, language: target === "true-crime" ? "tr" : "en",
+          format: body.format || "short", requested_by: "dashboard",
+          production_mode: "test", approval_required: true,
+        },
+        ctx.env.GITHUB_OWNER || "ParadisLabs", ctx.env.DB
+      );
+      await recordJob(ctx.env.DB, {
+        job_id: `dispatch:${jobId}`,
+        service: t.repo,
+        kind: "dashboard_dispatch",
+        status: result.ok ? "dispatched" : "dispatch_failed",
+        detail: `${jobId} → ${t.repo}`,
+      });
+      return ctx.json({
+        ok: result.ok,
+        action,
+        status: result.ok ? "dispatched" : "dispatch_failed",
+        job_id: jobId,
+        error: result.error || null,
+        note: "dispatch is not a production; wait for studio status updates",
+      }, result.ok ? 200 : 502);
+    }
+
+    const jobId = safeJobId(body.job_id);
+    if (!jobId) return ctx.json({ error: "invalid job_id" }, 400);
+    const cur = await getProduction(ctx.env.DB, jobId);
+    if (!cur) return ctx.json({ error: "unknown job" }, 404);
+
+    if (action === "cancel" || action === "reject") {
+      if (cur.status === "complete") return ctx.json({ error: "already complete" }, 409);
+      if (cur.status === "cancelled") return ctx.json({ error: "already cancelled" }, 409);
+      const detail = action === "reject" ? "rejected by operator in dashboard" : "cancelled from dashboard";
+      const job = await updateProduction(ctx.env.DB, jobId, { status: "cancelled", detail });
+      await recordJob(ctx.env.DB, {
+        job_id: `dashboard:${jobId}:${action}`, service: job.studio,
+        kind: "dashboard_action", status: action === "reject" ? "rejected" : "cancelled", detail,
+      });
+      return ctx.json({ ok: true, action, job });
+    }
+
+    if (action === "retry") {
+      if (TERMINAL_JOBS.has(cur.status) || cur.status === "approved") {
+        return ctx.json({ error: `cannot retry while ${cur.status}` }, 409);
+      }
+      const job = await updateProduction(ctx.env.DB, jobId, {
+        status: "accepted", stage: "research", progress: 0, detail: "retry requested from dashboard",
+      });
+      await recordJob(ctx.env.DB, {
+        job_id: `dashboard:${jobId}:retry`, service: job.studio,
+        kind: "dashboard_action", status: "retry_requested", detail: jobId,
+      });
+      return ctx.json({ ok: true, action, job });
+    }
+
+    if (action === "approve") {
+      if (!["quality_review", "awaiting_approval"].includes(cur.status)) {
+        return ctx.json({ error: `cannot approve while ${cur.status}` }, 409);
+      }
+      const qa = cur.qa || {};
+      if (qa.verdict !== "pass" || (Array.isArray(qa.blocking_failures) && qa.blocking_failures.length)) {
+        return ctx.json({ error: `QA is ${qa.verdict || "missing"}; empty or blocked QA cannot pass` }, 409);
+      }
+      if (qa.synthetic === true || qa.publishable === false) {
+        return ctx.json({ error: "synthetic fixtures cannot be approved for publishing" }, 409);
+      }
+      const job = await updateProduction(ctx.env.DB, jobId, {
+        status: "approved", approved_at: nowSec(), detail: "approved from dashboard",
+      });
+      await recordJob(ctx.env.DB, {
+        job_id: `dashboard:${jobId}:approve`, service: job.studio,
+        kind: "dashboard_action", status: "approved", detail: "approval recorded; publishing stays disabled",
+      });
+      return ctx.json({ ok: true, action, job, publishing_enabled: false });
+    }
+
+    return ctx.json({ error: "unknown action" }, 400);
+  } catch (e) {
+    return ctx.json({ error: String(e).slice(0, 200) }, 500);
   }
 });
 
@@ -2301,6 +2666,33 @@ async function handleCommand(text, chatId, ctx, settings) {
       return "Utilities unavailable: " + String(e).slice(0, 120);
     }
   }
+  if (text === "/connections") {
+    if (!db) return "No database — connection state unavailable.";
+    try {
+      await ensureTables(db);
+      const list = buildConnections(ctx.env, await connectionProbes(db));
+      const icon = {
+        connected: "✅", unverified: "🔎", api_key_required: "🔑",
+        needs_login: "🔑", optional: "•", error: "⛔", unavailable: "⛔",
+      };
+      const need = list.filter((c) => c.required && c.status !== "connected");
+      return (
+        "🔌 Connections:\n" +
+        list.map((c) => `${icon[c.status] || "•"} ${c.name} · ${c.status}` +
+          (c.required ? " (required)" : "") +
+          (c.missing_env && c.missing_env.length ? ` — ${c.missing_env.join(", ")}` : ""))
+          .join("\n") +
+        "\n\n" +
+        (need.length
+          ? "Needs you: " + need.map((c) => c.name).join(", ")
+          : "Every required connection has passed a test.") +
+        "\n✅ means a test passed in the dashboard; 🔎 means configured but untested. " +
+        "Open the dashboard → Connections for exact env names, scopes and links."
+      );
+    } catch (e) {
+      return "Connections unavailable: " + String(e).slice(0, 120);
+    }
+  }
   if (text === "/storage") {
     if (!db) return "No database.";
     try {
@@ -2415,7 +2807,7 @@ Commands:
 /directions <from> to <to> · /walk <from> to <to> · /area <place>
 /where <place> — move OpsHub with you (time, weather, alerts shift)
 /tz <IANA> — set timezone · /time [place] — what time is it there
-/health · /jobs · /repos · /status · /utilities · /forget <chain>
+/health · /jobs · /repos · /status · /utilities · /connections · /forget <chain>
 /run trendscope | truecrime | history | icc | flip | benji | all
 /cancel <job-id> · /approve <job-id> · /retry <job-id>
 /estop — engage the global emergency stop · /estop off — clear it · /estop status
@@ -3029,13 +3421,15 @@ app.post("/set-owner", async (ctx) => {
   }
 });
 
-// HTTP read endpoints expose reminder texts — require the webhook secret.
+// Admin routes. The header is the supported form (a query string can land in
+// logs, history and Referer headers); ?secret= stays accepted for existing
+// operator bookmarks and scripts, and both use a constant-time comparison.
 function isAdmin(ctx) {
   const secret = ctx.env.HUB_WEBHOOK_SECRET;
-  if (!secret) {
-    return false;
-  }
-  return ctx.req.query("secret") === secret;
+  if (!secret) return false;
+  const header = ctx.req.header("x-ops-secret") || "";
+  if (header) return controlAuthorized(ctx, ctx.env);
+  return secureEquals(ctx.req.query("secret") || "", secret);
 }
 
 app.get("/reminders", async (ctx) => {
@@ -3057,24 +3451,16 @@ app.get("/reminders", async (ctx) => {
 app.post("/emergency-stop", async (ctx) => {
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   if (!isAdmin(ctx)) return ctx.json({ error: "bad secret" }, 401);
+  const limit = adminLimiter.check(clientKey(ctx));
+  if (!limit.allowed) {
+    return ctx.json({ error: "too many requests", retry_after_s: limit.retry_after_s }, 429);
+  }
   let body = {};
   try { body = await ctx.req.json(); } catch (e) { body = {}; }
   const on = body.on === true || body.on === "true" || body.on === 1;
   try {
     await ensureTables(ctx.env.DB);
-    const state = {
-      on,
-      at: Math.floor(Date.now() / 1000),
-      by: String(body.by || "operator").slice(0, 40),
-    };
-    await kvSet(ctx.env.DB, "emergency_stop", state);
-    await recordJob(ctx.env.DB, {
-      job_id: `emergency_stop:${state.at}:${on ? "on" : "off"}`,
-      service: "opshub",
-      kind: "emergency_stop",
-      status: on ? "stopped" : "cleared",
-      detail: `emergency stop ${on ? "engaged" : "cleared"}`,
-    });
+    const state = await setEmergencyStop(ctx.env.DB, on, body.by || "operator");
     return ctx.json({ emergency_stop: state });
   } catch (e) {
     return ctx.json({ error: String(e).slice(0, 200) }, 500);

@@ -2,6 +2,16 @@
 
 **OpsHub** is the central hub that coordinates your five repos: `icc-engine`, `faceless-studio`, `faceless-turkce-studio`, `deep-history-studio`, and `business-flip-`.
 
+## Two operator surfaces, one state
+
+`GET /dashboard` is a working control surface: Overview, Jobs, Trading, Flip,
+Publishing and Connections. It reads the public snapshot signed out, and its
+buttons (dispatch, cancel, retry, approve, reject, emergency stop, artifact
+viewer) work once you type `HUB_WEBHOOK_SECRET` into the unlock field. The secret
+stays in that tab's `sessionStorage` and travels only in the `x-ops-secret`
+header. Telegram uses the same production and dispatch code, so both show the
+same truth. See `docs/CONNECTIONS.md` for what each integration needs.
+
 ## Philosophy: Telegram-first, web-API second
 
 The primary human interface is **Telegram**. The web API (`/ingest`, `/emit`, etc.) is the machine interface — your repos' `hub.py`/`hub_sync.py` POST signed events to it. The Telegram bot lets you interact with OpsHub directly from any chat.

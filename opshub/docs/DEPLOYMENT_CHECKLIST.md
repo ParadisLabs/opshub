@@ -88,12 +88,21 @@ Or the workflow: `Deploy OpsHub Worker` → `dry_run = false`.
 
 ```bash
 curl -s https://<origin>/                     # {"status":"ok"}
-HUB_URL=https://<origin> npm run smoke        # 8 read-only checks
+HUB_URL=https://<origin> npm run smoke        # 11 read-only checks (no writes)
 ```
 
 - [ ] `/` returns 200
 - [ ] `/dashboard` renders (HTML, no secrets)
 - [ ] `/dashboard/snapshot` returns `ok:true`, six engines, `publishing.enabled:false`
+- [ ] `/dashboard` shows all six views; on a phone-width screen the tables and
+      buttons do not overflow
+- [ ] unlock the dashboard with `HUB_WEBHOOK_SECRET`; a wrong value is rejected
+      and the controls lock again
+- [ ] Connections: required entries are CONNECTED after pressing Test, optional
+      ones say OPTIONAL, unavailable ones say UNAVAILABLE
+- [ ] Trading view loads the TradingView widget and states that no live feed is
+      connected (that statement is correct, not a bug)
+- [ ] `/dashboard/control` without the header returns 401
 - [ ] `/utilities` lists the registry; `unavailable` entries are honest
 - [ ] `/health` lists services and ledger counts
 - [ ] register the Telegram webhook (`register-webhook.yml`), then send `/start`

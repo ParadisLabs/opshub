@@ -37,6 +37,9 @@ const CHECKS = [
   "publishing stays disabled",
   "signed /jobs refuses an unsigned read",
   "R2 binding is reported",
+  "dashboard HTML serves the control surface",
+  "connection registry is present in the snapshot",
+  "control view refuses an unauthenticated read",
 ];
 
 if (dryRun) {
@@ -82,6 +85,22 @@ async function main() {
   const storage = ready.body && ready.body.storage;
   record(CHECKS[7], Boolean(storage) && storage.r2 === true,
     storage ? "d1=" + storage.d1 + " r2=" + storage.r2 : "missing");
+
+  const page = await fetch(base + "/dashboard", { headers: { accept: "text/html" } });
+  const html = await page.text();
+  record(CHECKS[8], page.status === 200 && html.includes("Complete your connections") &&
+    html.includes("/dashboard/action"),
+    "status=" + page.status + " html=" + html.length + "B");
+
+  const conns = s.connections && s.connections.items;
+  const required = Array.isArray(conns)
+    ? conns.filter((c) => c.required && c.status !== "connected").map((c) => c.id)
+    : null;
+  record(CHECKS[9], Array.isArray(conns) && conns.length > 0,
+    required && required.length ? "need attention: " + required.join(", ") : "all required connected");
+
+  const control = await get("/dashboard/control");
+  record(CHECKS[10], control.status === 401, "status=" + control.status + " (401 expected without the secret)");
 
   const failed = results.filter((r) => !r.ok);
   if (asJson) {
