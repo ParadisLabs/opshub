@@ -40,7 +40,7 @@ import { dashboardHtml } from "./dashboard.js";
 import { registerFileRoutes } from "./files.js";
 
 const app = new Hono();
-const VERSION = "3.3.0";
+const VERSION = "3.4.0";
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
   { name: "faceless-studio", event: "opshub.synthetic_test" },
