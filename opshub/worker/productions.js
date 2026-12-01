@@ -315,7 +315,7 @@ export function registerProductionRoutes(app, deps) {
           topic: body.topic || "", language: studio === "true-crime" ? "tr" : "en",
           format: body.format || "short", requested_by: body.requested_by || "api",
           production_mode: body.production_mode || "test", approval_required: true,
-        });
+        }, "ParadisLabs", ctx.env.DB);
       } catch (e) { ok = false; }
       await recordJob(ctx.env.DB, {
         job_id: `dispatch:${jobId}`, service: STUDIO_REPO[studio],

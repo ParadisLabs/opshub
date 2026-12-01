@@ -37,6 +37,7 @@ import {
 } from "./productions.js";
 import { dashboardHtml } from "./dashboard.js";
 import { registerFileRoutes } from "./files.js";
+import { buildUtilities, utilitiesSummary } from "./utilities.js";
 
 const app = new Hono();
 const VERSION = "3.3.0";
@@ -166,6 +167,38 @@ async function cachedRepoStatuses(db) {
   }
 }
 
+// Read cached last-success timestamps for the utilities registry. Missing or
+// corrupt cache entries mean "never run", never "healthy".
+async function utilityCache(db) {
+  const cache = {};
+  for (const [key, id] of [["weather", "weather"], ["ffcal", "news"],
+                           ["headlines", "headlines"], ["repostatus", "github"]]) {
+    try {
+      const raw = await kvGet(db, key);
+      if (!raw) continue;
+      const t = Number(JSON.parse(raw).t) || 0;
+      if (t > 0) cache[id] = t;
+    } catch (e) { /* unreadable cache = never run */ }
+  }
+  return cache;
+}
+
+// Utilities registry: what exists, which source it uses, whether this
+// deployment can run it, and when it last succeeded. Presence-only, no values.
+app.get("/utilities", async (ctx) => {
+  if (!ctx.env.DB) return ctx.json({ error: "no db" }, 500);
+  try {
+    await ensureTables(ctx.env.DB);
+    const list = buildUtilities(ctx.env, await utilityCache(ctx.env.DB));
+    return new Response(
+      JSON.stringify({ summary: utilitiesSummary(list), utilities: list }),
+      { headers: { "content-type": "application/json", "cache-control": "no-store" } }
+    );
+  } catch (e) {
+    return ctx.json({ error: "utilities unavailable" }, 500);
+  }
+});
+
 // Sanitized read-only snapshot for the dashboard. No secrets, no writes, no
 // operational mutations: a GET here only reads D1/cache and (best effort) the
 // keyless weather cache.
@@ -227,6 +260,7 @@ app.get("/dashboard/snapshot", async (ctx) => {
       .first();
 
     const estop = await getEmergencyStop(ctx.env.DB);
+    const utilCache = await utilityCache(ctx.env.DB);
     const lastJobAge = lastJob && lastJob.t
       ? Math.max(0, Math.floor(Date.now() / 1000 - Number(lastJob.t)))
       : null;
@@ -254,6 +288,10 @@ app.get("/dashboard/snapshot", async (ctx) => {
           last_job_age_s: lastJobAge,
           jobs_stale: lastJobAge === null ? null : lastJobAge > 86400,
         },
+        utilities: (() => {
+          const list = buildUtilities(ctx.env, utilCache);
+          return { summary: utilitiesSummary(list), items: list };
+        })(),
       }),
       { headers: { "content-type": "application/json", "cache-control": "no-store" } }
     );
@@ -302,7 +340,22 @@ function errorName(e) {
   return e && e.name ? e.name : "network error";
 }
 
-async function dispatchGitHubDetailed(token, repo, eventType, payload, owner = "ParadisLabs") {
+async function dispatchGitHubDetailed(token, repo, eventType, payload, owner = "ParadisLabs", db = null) {
+  // Single choke point: every outbound GitHub dispatch passes through here, so
+  // the global emergency stop is enforced for Telegram /run, the sweep
+  // self-heal, the pre/post-news ICC guards, signed /dispatch and admin routes.
+  // Fail closed: without a readable DB the stop state is unknown, so no work
+  // is started.
+  if (!db) return { ok: false, status: 503, error: "emergency stop unverifiable (no db)" };
+  let stop;
+  try {
+    stop = await getEmergencyStop(db);
+  } catch (e) {
+    stop = { on: true };
+  }
+  if (!stop || stop.on !== false) {
+    return { ok: false, status: 409, error: "emergency stop active" };
+  }
   let last = "";
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -332,8 +385,8 @@ async function dispatchGitHubDetailed(token, repo, eventType, payload, owner = "
   return { ok: false, error: last || "dispatch failed", attempts: 3 };
 }
 
-async function dispatchGitHub(token, repo, eventType, payload, owner = "ParadisLabs") {
-  return (await dispatchGitHubDetailed(token, repo, eventType, payload, owner)).ok;
+async function dispatchGitHub(token, repo, eventType, payload, owner = "ParadisLabs", db = null) {
+  return (await dispatchGitHubDetailed(token, repo, eventType, payload, owner, db)).ok;
 }
 
 async function callGroq(groqKey, messages) {
@@ -861,7 +914,7 @@ async function newsAlerts(ctx) {
             currency: cur,
             event: e.title,
             event_ts: e.ts,
-          });
+          }, "ParadisLabs", db);
           if (ok) {
             await kvSet(db, guardKey, now);
           } else {
@@ -1006,7 +1059,7 @@ async function newsPost(ctx) {
             actual: e.actual,
             forecast: e.forecast,
             previous: e.previous,
-          });
+          }, "ParadisLabs", db);
           if (ok) {
             await kvSet(db, dispatchKey, now);
             await kvSet(db, "icc_dispatch", { t: Math.floor(Date.now() / 1000) });
@@ -2003,6 +2056,37 @@ async function handleCommand(text, chatId, ctx, settings) {
       return "Could not queue close: " + String(e).slice(0, 120);
     }
   }
+  if (/^\/estop\b/.test(text)) {
+    if (!db) return "No database — the emergency stop cannot be read or written.";
+    const arg = text.replace(/^\/estop\s*/, "").trim().toLowerCase();
+    try {
+      await ensureTables(db);
+      const current = await getEmergencyStop(db);
+      if (arg === "status") {
+        if (!current.on) return "✅ Emergency stop is OFF. Dispatches and gated schedules are allowed.";
+        const when = current.at ? ` ${ago(new Date(current.at * 1000).toISOString())}` : "";
+        return `🛑 EMERGENCY STOP IS ACTIVE${when} (${current.by || "operator"}).\nNew dispatches are refused server-side; monitoring stays read-only.\nClear with /estop off.`;
+      }
+      const on = arg !== "off" && arg !== "clear" && arg !== "resume";
+      if (on === current.on) {
+        return on ? "🛑 Emergency stop is already active." : "✅ Emergency stop is already off.";
+      }
+      const state = { on, at: Math.floor(Date.now() / 1000), by: `telegram:${chatId}` };
+      await kvSet(db, "emergency_stop", state);
+      await recordJob(db, {
+        job_id: `emergency_stop:${state.at}:${on ? "on" : "off"}`,
+        service: "opshub",
+        kind: "emergency_stop",
+        status: on ? "stopped" : "cleared",
+        detail: `emergency stop ${on ? "engaged" : "cleared"} from Telegram chat ${chatId}`,
+      });
+      return on
+        ? "🛑 EMERGENCY STOP ENGAGED.\nNew dispatches are now refused at the dispatch choke point, including /run, the sweep self-heal and the news guards. Running jobs are not killed and monitoring stays read-only.\nClear with /estop off."
+        : "✅ Emergency stop cleared. Dispatches are allowed again. Gated schedules still require their own opt-in variables.";
+    } catch (e) {
+      return "Emergency stop failed: " + String(e).slice(0, 120);
+    }
+  }
   if (text === "/report" || text === "/daily") {
     try {
       const cur = await kvGet(db, "report_owner");
@@ -2088,6 +2172,11 @@ async function handleCommand(text, chatId, ctx, settings) {
     }
     const token = ctx.env.OPSHUB_GITHUB_TOKEN;
     if (!token) return "Cannot dispatch: OPSHUB_GITHUB_TOKEN is not configured on the hub.";
+    let stopped = true;
+    try { stopped = (await getEmergencyStop(db)).on === true; } catch (e) { stopped = true; }
+    if (stopped) {
+      return "🛑 Emergency stop is active — refusing to dispatch. /estop status shows the state; /estop off clears it.";
+    }
     const lines = [];
     for (const target of requested) {
       const spec = DISPATCH_TARGETS[target];
@@ -2128,7 +2217,7 @@ async function handleCommand(text, chatId, ctx, settings) {
           requested_by: "telegram", production_mode: "test", approval_required: true,
           ...(target === "icc" ? { shadow: true, paper_only: true } : { discovery_only: true }),
         };
-        const result = await dispatchGitHubDetailed(token, spec.repo, spec.event, payload);
+        const result = await dispatchGitHubDetailed(token, spec.repo, spec.event, payload, "ParadisLabs", db);
         await recordJob(db, {
           job_id: `dispatch:${jobId}`, service: spec.repo,
           kind: "repository_dispatch", status: result.ok ? "dispatched" : "dispatch_failed",
@@ -2191,6 +2280,25 @@ async function handleCommand(text, chatId, ctx, settings) {
       return `🔁 ${id} marked for retry — the studio re-runs on its next dispatch.`;
     } catch (e) {
       return "Job action failed: " + String(e).slice(0, 120);
+    }
+  }
+  if (text === "/utilities") {
+    if (!db) return "No database — utility state unavailable.";
+    try {
+      await ensureTables(db);
+      const list = buildUtilities(ctx.env, await utilityCache(db));
+      const icon = { ok: "✅", stale: "🕗", idle: "•", on_demand: "•", unconfigured: "⚠️", unavailable: "⛔" };
+      return (
+        "🧰 Utilities:\n" +
+        list.map((u) => {
+          const age = u.age_s == null ? "" : ` (${ago(new Date(u.last_success_at * 1000).toISOString())})`;
+          const why = u.state === "unconfigured" || u.state === "unavailable" ? ` — ${u.detail}` : "";
+          return `${icon[u.state] || "•"} ${u.label} · ${u.state}${age}${why}`;
+        }).join("\n") +
+        "\n\nstale means the last success is older than its refresh window; idle means configured but never run."
+      );
+    } catch (e) {
+      return "Utilities unavailable: " + String(e).slice(0, 120);
     }
   }
   if (text === "/storage") {
@@ -2307,9 +2415,10 @@ Commands:
 /directions <from> to <to> · /walk <from> to <to> · /area <place>
 /where <place> — move OpsHub with you (time, weather, alerts shift)
 /tz <IANA> — set timezone · /time [place] — what time is it there
-/health · /jobs · /repos · /status · /forget <chain>
+/health · /jobs · /repos · /status · /utilities · /forget <chain>
 /run trendscope | truecrime | history | icc | flip | benji | all
 /cancel <job-id> · /approve <job-id> · /retry <job-id>
+/estop — engage the global emergency stop · /estop off — clear it · /estop status
 
 Or just talk to me: "I'm in Turkey now", "remind me every day at 08:00",
 "delete it", "any news before I trade?", "how do I get to Limassol?"`;
@@ -2609,7 +2718,7 @@ app.post("/sweep", async (ctx) => {
         if (!active && staleMin > 20 && dispAgeMin > 20) {
           const ok = await dispatchGitHub(token, "icc-engine", "icc.run", {
             reason: "sweep self-heal", staleMin: Math.round(staleMin),
-          });
+          }, "ParadisLabs", ctx.env.DB);
           if (ok) {
             await kvSet(ctx.env.DB, "icc_dispatch", { t: Math.floor(Date.now() / 1000) });
             icc = "dispatched";
@@ -2689,7 +2798,7 @@ app.post("/ingest", async (ctx) => {
     }
   }
 
-  const success = await dispatchGitHub(token, body.repo, "opshub.produce", body.client_payload);
+  const success = await dispatchGitHub(token, body.repo, "opshub.produce", body.client_payload, "ParadisLabs", ctx.env.DB);
   if (ctx.env.DB) {
     await recordJob(ctx.env.DB, {
       job_id: `dispatch:${dedupKey}`,
@@ -2728,7 +2837,7 @@ app.post("/emit", async (ctx) => {
 
     const token = ctx.env.OPSHUB_GITHUB_TOKEN;
     if (token && body.repo) {
-      await dispatchGitHub(token, body.repo, "legacy.produce", body.client_payload);
+      await dispatchGitHub(token, body.repo, "legacy.produce", body.client_payload, "ParadisLabs", ctx.env.DB);
     }
     return ctx.json({ status: "accepted" }, 200);
   } catch (e) {
@@ -2960,7 +3069,7 @@ app.post("/emergency-stop", async (ctx) => {
     };
     await kvSet(ctx.env.DB, "emergency_stop", state);
     await recordJob(ctx.env.DB, {
-      job_id: `emergency_stop:${state.at}`,
+      job_id: `emergency_stop:${state.at}:${on ? "on" : "off"}`,
       service: "opshub",
       kind: "emergency_stop",
       status: on ? "stopped" : "cleared",
@@ -2992,7 +3101,7 @@ app.post("/debug-dispatch", async (ctx) => {
     const repo = body.repo || "faceless-studio";
     const token = ctx.env.OPSHUB_GITHUB_TOKEN;
     if (!token) return ctx.json({ error: "OPSHUB_GITHUB_TOKEN not set" }, 500);
-    const success = await dispatchGitHub(token, repo, "opshub.produce", body.client_payload);
+    const success = await dispatchGitHub(token, repo, "opshub.produce", body.client_payload, "ParadisLabs", ctx.env.DB);
     return ctx.json({ success });
   } catch (e) {
     return ctx.json({ error: e.message }, 500);
