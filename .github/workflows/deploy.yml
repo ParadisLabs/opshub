@@ -143,7 +143,7 @@ jobs:
               if (health.cron_auth_configured !== true) {
                 console.log("::warning::HUB_CRON_SECRET is not configured in the Worker; Convex sweep/report calls will return 503.");
               }
-              const expected = process.env.HUB_URL.replace(/\/+$/, "") + "/telegram";
+              const expected = process.env.OPSHUB_BASE_URL.replace(/\/+$/, "") + "/telegram";
               const actual = health.telegram?.url || "";
               if (!actual) console.log("::warning::Telegram webhook is not registered; run the manual register-webhook workflow.");
               else if (actual !== expected) console.log("::warning::Telegram webhook points to a different URL; inspect before changing it.");
