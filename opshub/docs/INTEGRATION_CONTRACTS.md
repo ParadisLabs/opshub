@@ -147,8 +147,8 @@ disagree about a job.
 |---|---|---|---|
 | `/dashboard/snapshot` | GET | none (sanitized) | read-only; no trade events, no QA detail |
 | `/dashboard/control` | GET | `x-ops-secret` + same-origin | full job rows with parsed QA, probe cache, trade/flip events |
-| `/dashboard/action` | POST | `x-ops-secret` + same-origin + 30/min | `dispatch`, `cancel`, `retry`, `approve`, `reject`, `estop` |
-| `/dashboard/test-connection` | POST | `x-ops-secret` + same-origin + 6/min | one read-only probe, cached under `kv` key `conn_probe:<id>` |
+| `/dashboard/action` | POST | `x-ops-secret` + same-origin + 30/min (isolate **and** shared D1 bucket) | `dispatch`, `cancel`, `retry`, `approve`, `reject`, `estop` |
+| `/dashboard/test-connection` | POST | `x-ops-secret` + same-origin + 6/min (isolate + D1 bucket) | one read-only probe, cached under `kv` key `conn_probe:<id>` |
 | `/dashboard/artifacts` | GET | `x-ops-secret` + same-origin | lists `jobs/<id>/`, returns 15-minute signed links |
 | `/dashboard/artifact` | GET | HMAC over `GET\nkey\nexp` | streams one object; `jobs/` prefix only |
 

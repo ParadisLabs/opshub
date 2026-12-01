@@ -135,7 +135,7 @@ New coverage added this pass:
 
 | Check | Command | Result |
 |---|---|---|
-| Worker tests | `cd opshub && npm test` | **170 pass / 0 fail** |
+| Worker tests | `cd opshub && npm test` | **186 pass / 0 fail** (16 new security regressions) |
 | Worker syntax | `node --check worker/*.js` | clean |
 | Dashboard client script | extracted `<script>` body, `node --check` | clean (syntax only; layout not viewed) |
 | Dependency audit | `npm audit --omit=dev` | **0 vulnerabilities** |
@@ -164,18 +164,27 @@ Not run (no credentials / not installed): `provision:d1`, `deploy-worker`,
 **P1 — safe to schedule next**
 
 - [ ] Decide ownership of the legacy Convex backend (`deploy.yml` still deploys it)
-- [ ] Add a `reported_at` freshness window to signed writes (replay hardening)
-- [ ] Rate limiting on `/ingest`, `/jobs/*`, `/telegram` (dashboard writes are limited per isolate)
-- [ ] Move the remaining legacy admin GETs (`/report`, `/settings`, `/init-db`) from query string to header
+- [ ] Cloudflare edge rate-limit rule for `/ingest`, `/jobs/*`, `/telegram`
+      (needs dashboard access; the write paths already have a shared D1 bucket)
+- [ ] Make the signed-write timestamp mandatory once every studio is confirmed
+      updated (the window is enforced today whenever a timestamp is present)
 - [ ] Long-form compilation for the studios (all three are short-form first)
 
 **P2 — cleanup**
 
-- [ ] Delete the tracked bundle `opshub/index.js`
+- [ ] Delete the tracked bundle `opshub/index.js` (left in place deliberately)
 - [ ] Retire `/dashboard/data` in favour of `/dashboard/snapshot`
-- [ ] Convert `GET /init-db` to POST
 - [ ] Split `worker/index.js` (still ~3,100 lines) into the same module style as
       `productions.js` / `files.js` / `utilities.js`
+
+**Done in the security pass (2026-12-01)**
+
+- [x] Legacy admin query-string secrets removed — header/bearer only
+- [x] `GET /init-db` → `POST /init-db` (405 + `Allow: POST` on GET)
+- [x] Durable cross-isolate rate limiting for dashboard writes and the stop
+- [x] Signed-write freshness window + monotonic progress guard
+- [x] `?token=` removed from the failure watcher; `/set-owner` header-only
+- [x] 16 regression tests in `opshub/test/security.test.mjs`
 
 ---
 

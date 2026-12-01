@@ -395,8 +395,9 @@ describe("retention: dry-run default and approved preservation", () => {
     sqlite.prepare("INSERT INTO productions (job_id, studio, status, created_at, updated_at) VALUES (?,?,?,?,?)")
       .run("approved", "trendscope", "approved", 1, 1);
 
-    const dry = await app.request("/retention/run?secret=" + SECRET, {
-      method: "POST", headers: { "content-type": "application/json" },
+    const dry = await app.request("/retention/run", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ops-secret": SECRET },
       body: JSON.stringify({ days: 30, dry_run: true }),
     }, env);
     assert.equal(dry.status, 200);
@@ -405,8 +406,9 @@ describe("retention: dry-run default and approved preservation", () => {
     assert.equal(dryBody.kept, 2);
     assert.deepEqual(files.deleted, []);
 
-    const real = await app.request("/retention/run?secret=" + SECRET, {
-      method: "POST", headers: { "content-type": "application/json" },
+    const real = await app.request("/retention/run", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ops-secret": SECRET },
       body: JSON.stringify({ days: 30, dry_run: false }),
     }, env);
     assert.equal(real.status, 200);

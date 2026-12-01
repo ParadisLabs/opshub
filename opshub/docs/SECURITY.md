@@ -12,7 +12,7 @@ in this document — only environment variable **names**.
 |---|---|---|
 | Telegram operator | one allowlisted chat id | `x-telegram-bot-api-secret-token` must equal `TELEGRAM_WEBHOOK_SECRET`, then chat id must be in `TELEGRAM_CHAT_ID` |
 | Studios / engines | any holder of `HUB_WEBHOOK_SECRET` | HMAC-SHA256 over the raw body |
-| Admin HTTP | holder of `HUB_WEBHOOK_SECRET` | `x-ops-secret` header (preferred) or `?secret=…` on legacy admin routes |
+| Admin HTTP | holder of `HUB_WEBHOOK_SECRET` | `x-ops-secret` header or `Authorization: Bearer …` only; `?secret=` is refused |
 | Dashboard operator | holder of `HUB_WEBHOOK_SECRET` | `x-ops-secret` header only, same-origin check, rate limit |
 | Browser | anyone | public sanitized reads: `/`, `/dashboard`, `/dashboard/snapshot`, `/utilities`, `/health`, `/repos` |
 | GitHub | `OPSHUB_GITHUB_TOKEN` | dispatch only, never write to repos |
@@ -32,7 +32,8 @@ that is a local convenience and is explicitly blocked in production.
 | `/jobs` `/jobs/:id/status` `/jobs/:id/approve` `/cancel` `/retry` `/dispatch` | POST | HMAC |
 | `/jobs/:id` `/jobs` (list) | GET | HMAC over canonical string |
 | `/reminders` `/settings` | GET | admin secret |
-| `/emergency-stop` `/init-db` `/debug-dispatch` `/debug-ai` `/set-webhook` | POST | admin secret + write rate limit |
+| `/emergency-stop` `/init-db` `/debug-dispatch` `/debug-ai` `/set-webhook` `/retention/run` | POST | admin secret (header) + durable rate limit |
+| `GET /init-db` | GET | 405 with `Allow: POST` — schema creation is never a GET |
 | `/dashboard/control` | GET | admin secret (header), same-origin |
 | `/dashboard/action` | POST | admin secret (header), same-origin, 30/min per client |
 | `/dashboard/test-connection` | POST | admin secret (header), same-origin, 6/min per client |
@@ -73,21 +74,45 @@ that is a local convenience and is explicitly blocked in production.
    an expiry of at most 15 minutes; keys must start with `jobs/`, so a link
    cannot be pointed at another object or traverse upward.
 7. **Admin token comparisons are constant-time.** `isAdmin` and every control
-   route compare through `secureEquals`, and no new route accepts the secret in
-   a query string.
+   route compare through `secureEquals`, and no route accepts the secret in a
+   query string.
+8. **Query-string admin secrets removed.** `?secret=` worked on `/settings`,
+   `/report`, `/tg-webhook-info`, `/init-db`, `/retention/run` and
+   `/set-owner` (body field). A secret in a URL can be written to proxy logs,
+   browser history, bookmarks and `Referer` headers. `isAdmin` is now
+   header-only, `/set-owner` needs `x-ops-secret` to change an existing owner,
+   and the failure watcher no longer accepts `?token=`. Tests in
+   `test/security.test.mjs` pin each refusal.
+9. **Schema creation was a GET.** `GET /init-db` could create tables from a
+   link preview or a prefetch. It is `POST`-only now; a GET answers `405` with
+   `Allow: POST` and touches nothing.
+10. **Rate limiting was per-isolate.** Cloudflare runs many isolates, so the
+    in-memory window bounded only one of them. `dbRateLimit` keeps a shared
+    `rate_limits` bucket in D1 for `/dashboard/action`,
+    `/dashboard/test-connection` and `/emergency-stop`, on top of the cheap
+    in-memory check. It fails open on a storage error so a D1 hiccup can never
+    lock the operator out of the emergency stop.
+11. **Signed writes had no freshness bound.** A signature proves the sender,
+    not the moment. Bodies carrying `reported_at` / `occurred_at` / `sent_at` /
+    `timestamp` outside a 15-minute window are refused (`400 stale signed
+    request`), and a report older than the job's last update cannot rewind
+    progress (`409 stale status report ignored`). Payloads without a timestamp
+    stay accepted for older clients; `event_id` / `job_id` idempotency still
+    applies. The ICC backlog sync is deliberately exempt because it replays
+    stored events on purpose.
 
 ## 4. Open risks (accepted or scheduled, not hidden)
 
 | # | Risk | Impact | Recommendation |
 |---|---|---|---|
-| 1 | Legacy admin GETs (`/report`, `/settings`, `/tg-webhook-info`, `/init-db`) still accept `?secret=` | may appear in proxy/browser history | the header is now accepted everywhere and used by the dashboard; pick it up on the next edit of each script. `/emergency-stop` and all `/dashboard/*` writes are header-only |
-| 2 | Rate limiting is per-Client-IP in a single isolate | a coordinated multi-colo flood is not bounded | add a Cloudflare rate-limit rule for `/dashboard/action`, `/ingest` and `/telegram` before a public launch |
-| 3 | No replay window on signed writes | a captured signed body can be replayed | writes are idempotent by `event_id` / `job_id`, so replay cannot duplicate work; a replayed *older* status could still regress a job. Add a `reported_at` freshness check when convenient |
-| 4 | `GET /init-db` mutates schema | non-idempotent verb on a GET | admin-gated and harmless (`CREATE TABLE IF NOT EXISTS`); convert to POST on the next change |
-| 5 | `opshub/index.js` bundled artifact tracked at repo root | a stale copy of `hono` could be deployed by mistake | the Worker deploys `worker/index.js` only (`wrangler.jsonc`); the bundle is not referenced by any script and is left untouched rather than deleted without your say-so |
-| 6 | No CORS headers are set | browser cross-origin reads are blocked by default (good) | keep it that way; add explicit CORS only if a separate origin ever needs the snapshot |
-| 7 | Python dependency audit not run | unknown state | `pip-audit` is not installed in this workspace; run it in CI where the index is reachable |
-| 8 | `TELEGRAM_CHAT_ID` accepts a comma list | a second operator chat silently gains full control | keep it to one id unless a second operator is intended |
+| 1 | `/ingest` and `/jobs/*` are still limited only in-isolate (writes to D1 are limited durably) | a coordinated multi-colo flood on read-ish routes is not bounded | add a Cloudflare rate-limit rule for `/ingest`, `/jobs/*` and `/telegram` before a public launch — it needs dashboard access, not code |
+| 2 | Signed bodies without a timestamp are accepted | an old capture can be replayed | all current studios send `reported_at` / `occurred_at`, so the freshness check applies; make the timestamp mandatory once every client is confirmed updated |
+| 3 | `opshub/index.js` bundled artifact tracked at repo root | a stale copy of `hono` (and the old query-secret admin code) could be deployed by mistake | the Worker deploys `worker/index.js` only (`wrangler.jsonc`); the bundle is referenced by nothing. Deletion is left to you rather than done unilaterally |
+| 4 | No CORS headers are set | browser cross-origin reads are blocked by default (good) | keep it that way; add explicit CORS only if a separate origin ever needs the snapshot |
+| 5 | Python dependency audit not run | unknown state | `pip-audit` is not installed in this workspace; run it in CI where the index is reachable |
+| 6 | `TELEGRAM_CHAT_ID` accepts a comma list | a second operator chat silently gains full control | keep it to one id unless a second operator is intended |
+| 7 | The emergency stop is one `kv` row | a caller who can write D1 directly bypasses it | D1 access is account-scoped; keep the Cloudflare token least-privilege and rotate `HUB_WEBHOOK_SECRET` if it leaks |
+| 8 | Read routes still self-heal a missing schema (`CREATE TABLE IF NOT EXISTS`) | a public GET can issue DDL once per isolate on a fresh deployment | provisioning is explicit (`POST /init-db`, `npm run provision:d1`); the DDL is idempotent, non-destructive and now cached per database per isolate. Run `POST /init-db` right after a deploy and the reads never write |
 
 ## 5. Secret handling rules enforced here
 

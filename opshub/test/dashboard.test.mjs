@@ -128,9 +128,9 @@ describe("dashboard", () => {
     assert.equal(denied.status, 401);
     assert.equal((await denied.json()).error, "bad secret");
 
-    const ok = await app.request("/emergency-stop?secret=admin-secret", {
+    const ok = await app.request("/emergency-stop", {
       method: "POST", body: JSON.stringify({ on: true }),
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-ops-secret": "admin-secret" },
     }, env);
     assert.equal(ok.status, 200);
     assert.equal((await ok.json()).emergency_stop.on, true);

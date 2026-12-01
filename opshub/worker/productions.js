@@ -9,6 +9,8 @@
  *  - cancelled is final
  */
 
+import { signedWriteFresh, transitionIsStale } from "./control.js";
+
 const STUDIO_CANON = {
   english: "trendscope", trendscope: "trendscope", trend: "trendscope", faceless: "trendscope",
   turkce: "true-crime", "türkçe": "true-crime", truecrime: "true-crime",
@@ -122,11 +124,19 @@ export function registerProductionRoutes(app, deps) {
     if (!secret) return { error: ctx.json(HTTP_UNAVAILABLE, 503) };
     const ok = await verifySignature(raw, ctx.req.header("x-hub-signature-256") || "", secret);
     if (!ok) return { error: ctx.json({ error: "invalid signature" }, 401) };
+    let body;
     try {
-      return { body: JSON.parse(raw) };
+      body = JSON.parse(raw);
     } catch (e) {
       return { error: ctx.json({ error: "bad json" }, 400) };
     }
+    // A signature proves the sender, not the moment: refuse a captured body
+    // whose own timestamp is outside the replay window.
+    const fresh = signedWriteFresh(body);
+    if (!fresh.fresh) {
+      return { error: ctx.json({ error: "stale signed request", reason: fresh.reason }, 400) };
+    }
+    return { body };
   }
 
   app.get("/jobs", async (ctx) => {
@@ -197,6 +207,9 @@ export function registerProductionRoutes(app, deps) {
       const next = String(body.status || cur.status);
       if (cur.status === "cancelled" && next !== "cancelled")
         return ctx.json({ error: "cancelled jobs are final" }, 409);
+      // A replayed older report must not rewind progress.
+      if (transitionIsStale(body, cur.updated_at))
+        return ctx.json({ error: "stale status report ignored" }, 409);
       if (body.status && !JOB_STATUSES.has(next))
         return ctx.json({ error: "unknown status" }, 400);
       if (body.stage && !JOB_STAGES.has(String(body.stage)))

@@ -54,8 +54,10 @@ export function dashboardHtml(version = "4.0.0") {
   button.primary { border-color: var(--accent); color: var(--accent); }
   button.danger { border-color: var(--bad); color: var(--bad); }
   button.small { min-height: 32px; padding: 5px 10px; font-size: 12px; }
-  nav { display: flex; gap: 6px; padding: 0 14px 10px; overflow-x: auto; scrollbar-width: thin; }
-  nav button { border-radius: 999px; white-space: nowrap; min-height: 34px; padding: 6px 14px; }
+  nav { display: flex; gap: 6px; padding: 0 14px 10px; overflow-x: auto; scrollbar-width: thin;
+    scroll-snap-type: x proximity; overscroll-behavior-x: contain; }
+  nav button { border-radius: 999px; white-space: nowrap; min-height: 34px; padding: 6px 14px;
+    scroll-snap-align: start; flex: 0 0 auto; }
   nav button[aria-current="page"] { border-color: var(--accent); color: var(--accent); background: rgba(63,182,168,.08); }
   main { padding: 18px 18px 70px; max-width: 1320px; margin: 0 auto; }
   .grid { display: grid; gap: 14px; }
@@ -138,7 +140,13 @@ export function dashboardHtml(version = "4.0.0") {
     main { padding: 12px 12px 80px; }
     .hrow { padding: 10px 12px; gap: 8px; }
     h1 { font-size: 15px; }
-    nav { padding: 0 10px 8px; }
+    /* Touch: every control reaches the 44px target, and the section nav
+       scrolls with room to reveal the last tab instead of clipping it. */
+    button, .btn { min-height: 44px; }
+    button.small { min-height: 40px; }
+    nav { padding: 0 10px 8px; scroll-padding-left: 10px; }
+    nav button { min-height: 44px; padding: 8px 16px; }
+    nav::after { content: ""; flex: 0 0 14px; }
     .stats { grid-template-columns: repeat(2, 1fr); }
     .chartbox { min-height: 340px; }
     .twocol { grid-template-columns: 1fr; }

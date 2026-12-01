@@ -25,7 +25,8 @@ mutates: check D1 binding first, then `/health`.
 **Engage (Telegram):** `/estop`
 **Check:** `/estop status` (shows when it was engaged and by which chat)
 **Clear:** `/estop off`
-**HTTP equivalent:** `POST /emergency-stop?secret=…` with `{"on":true}`
+**HTTP equivalent:** `POST /emergency-stop` with `x-ops-secret: …` and `{"on":true}`
+(the secret is never accepted in a query string)
 
 What it stops: every outbound GitHub dispatch — Telegram `/run`, signed
 `/dispatch`, the sweep self-heal, the pre/post-news ICC guards, and the admin
@@ -43,7 +44,7 @@ not, the `kv` write failed — treat the deployment as untrusted and redeploy.
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| Telegram bot silent | webhook unregistered or secret mismatch | `GET /tg-webhook-info?secret=…`; if pending updates are climbing, re-register with `register-webhook.yml` or `POST /set-webhook` |
+| Telegram bot silent | webhook unregistered or secret mismatch | `GET /tg-webhook-info` with `x-ops-secret: …`; if pending updates are climbing, re-register with `register-webhook.yml` or `POST /set-webhook` |
 | Bot answers "AI is not configured" | `GROQ_API_KEY` missing | expected; slash commands still work |
 | `/run` says "dispatch FAILED" | `OPSHUB_GITHUB_TOKEN` missing/expired, or repo renamed | check the token scope (`repo`), then `/status` |
 | `/run` says "Emergency stop is active" | stop engaged | `/estop status`, then `/estop off` if intended |
@@ -51,7 +52,7 @@ not, the `kv` write failed — treat the deployment as untrusted and redeploy.
 | Job stuck at `running` for hours | studio crashed mid-run | GitHub run log; then `/cancel <job-id>` |
 | Weather "unavailable" | Open-Meteo unreachable or rate-limited | self-heals on next refresh; the dashboard keeps the last good snapshot |
 | `telemetry: unavailable` | repo status never cached | expected until the first `/status` or sweep |
-| Dashboard blank but `/` is ok | snapshot 500 (D1 missing/corrupt) | `POST /init-db?secret=…`, then redeploy if it persists |
+| Dashboard blank but `/` is ok | snapshot 500 (D1 missing/corrupt) | `POST /init-db` with `x-ops-secret: …` (a GET returns 405), then redeploy if it persists |
 | Reminders not firing | the Convex sweep is down (it drives `/sweep`) | check `convex/crons.ts` deployment; this is the one cross-backend dependency |
 
 ## 4. Reading job state honestly

@@ -40,6 +40,8 @@ const CHECKS = [
   "dashboard HTML serves the control surface",
   "connection registry is present in the snapshot",
   "control view refuses an unauthenticated read",
+  "schema init is POST-only (GET answers 405)",
+  "admin routes refuse a query-string secret",
 ];
 
 if (dryRun) {
@@ -101,6 +103,13 @@ async function main() {
 
   const control = await get("/dashboard/control");
   record(CHECKS[10], control.status === 401, "status=" + control.status + " (401 expected without the secret)");
+
+  // Schema creation must never be a GET, and a secret in the URL must not work.
+  const initGet = await get("/init-db");
+  record(CHECKS[11], initGet.status === 405, "status=" + initGet.status + " (405 expected on GET)");
+  const settingsQuery = await get("/settings?secret=smoke-not-the-secret");
+  record(CHECKS[12], settingsQuery.status !== 200,
+    "status=" + settingsQuery.status + " (200 would mean a query secret was accepted)");
 
   const failed = results.filter((r) => !r.ok);
   if (asJson) {

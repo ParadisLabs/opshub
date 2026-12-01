@@ -146,9 +146,10 @@ describe("emergency stop — server-side enforcement", () => {
     const { env } = makeEnv();
     await tg("/estop", env);
     const res = await post(
-      `/debug-dispatch?secret=${SECRET}`,
+      "/debug-dispatch",
       { repo: "faceless-studio", client_payload: { topic: "x" } },
-      env
+      env,
+      { "x-ops-secret": SECRET }
     );
     assert.equal(res.status, 200);
     assert.equal((await res.json()).success, false);
@@ -170,7 +171,7 @@ describe("emergency stop — server-side enforcement", () => {
     // No DB binding: the stop state is unverifiable, so the admin route must
     // report failure rather than start work.
     const env = { HUB_WEBHOOK_SECRET: SECRET, OPSHUB_GITHUB_TOKEN: TOKEN };
-    const res = await post(`/debug-dispatch?secret=${SECRET}`, { repo: "faceless-studio" }, env);
+    const res = await post("/debug-dispatch", { repo: "faceless-studio" }, env, { "x-ops-secret": SECRET });
     assert.equal(res.status, 200);
     assert.equal((await res.json()).success, false);
   });

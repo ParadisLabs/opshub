@@ -159,7 +159,7 @@ The studio workflow now reports its real QA payload (`report_production.py`)
 using the hub-issued `OPSHUB_JOB_ID`, and uploads the MP4/SRT/thumbnail/manifest
 to signed `/files/jobs/<job_id>/...` when `HUB_URL` and `HUB_WEBHOOK_SECRET`
 are present. Manual retention is admin-only and dry-run by default:
-`POST /retention/run?secret=...` with `{"days":90,"dry_run":true}`; approved jobs
+`POST /retention/run` with `x-ops-secret: ...` and `{"days":90,"dry_run":true}`; approved jobs
 are never deleted.
 
 ## 7. R2 object round trip

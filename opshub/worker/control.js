@@ -134,6 +134,103 @@ export async function artifactSignatureOk(secret, key, exp, sig) {
   return secureEquals(String(sig || ""), expected);
 }
 
+// ---------------- durable rate limiting (D1, not per-isolate) ----------------
+
+/**
+ * Cloudflare runs many isolates, so an in-memory window only bounds one of
+ * them. This D1-backed bucket is shared by every instance and costs a single
+ * upsert per call. It fails open on a storage error: a D1 hiccup must never
+ * lock the operator out of the emergency stop.
+ */
+export async function dbRateLimit(db, key, { limit = 20, windowS = 60, nowMs = Date.now() } = {}) {
+  if (!db) return { allowed: true, remaining: limit, retry_after_s: 0, durable: false };
+  const now = Math.floor(nowMs / 1000);
+  const windowStart = Math.floor(now / windowS) * windowS;
+  const bucketKey = String(key || "unknown").slice(0, 120);
+  try {
+    await db
+      .prepare(
+        "INSERT INTO rate_limits (key, window_start, n) VALUES (?, ?, 1) " +
+        "ON CONFLICT(key, window_start) DO UPDATE SET n = n + 1"
+      )
+      .bind(bucketKey, windowStart)
+      .run();
+    const row = await db
+      .prepare("SELECT n FROM rate_limits WHERE key = ? AND window_start = ?")
+      .bind(bucketKey, windowStart)
+      .first();
+    const n = Math.max(1, Number(row && row.n) || 1);
+    if (n === 1) {
+      // Opportunistic cleanup: expired buckets can never be read again.
+      await db
+        .prepare("DELETE FROM rate_limits WHERE window_start < ?")
+        .bind(windowStart - windowS * 5)
+        .run();
+    }
+    const allowed = n <= limit;
+    return {
+      allowed,
+      remaining: Math.max(0, limit - n),
+      retry_after_s: allowed ? 0 : Math.max(1, windowS - (now - windowStart)),
+      durable: true,
+    };
+  } catch (e) {
+    return { allowed: true, remaining: limit, retry_after_s: 0, durable: false };
+  }
+}
+
+// ---------------- signed-write freshness (replay defence) ----------------
+
+/** Payload timestamps arrive as epoch seconds, epoch ms or ISO strings. */
+export const REPLAY_WINDOW_S = 900;
+const TIMESTAMP_FIELDS = [
+  "sent_at", "reported_at", "occurred_at", "timestamp", "ts", "created_at", "updated_at",
+];
+
+export function payloadEpochSeconds(body) {
+  if (!body || typeof body !== "object") return null;
+  for (const key of TIMESTAMP_FIELDS) {
+    const raw = body[key];
+    if (raw === undefined || raw === null || raw === "") continue;
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      return raw > 1e12 ? Math.floor(raw / 1000) : Math.floor(raw);
+    }
+    const text = String(raw).trim();
+    if (/^\d{9,}$/.test(text)) {
+      const n = Number(text);
+      return n > 1e12 ? Math.floor(n / 1000) : n;
+    }
+    const parsed = Date.parse(text);
+    if (Number.isFinite(parsed)) return Math.floor(parsed / 1000);
+  }
+  return null;
+}
+
+/**
+ * A signature proves who sent a body, not when. Bodies that carry a timestamp
+ * outside the window are refused, so a captured request cannot be replayed
+ * indefinitely. Bodies without a timestamp stay accepted for older clients;
+ * the job state machine and event-id dedupe still apply to them.
+ */
+export function signedWriteFresh(body, nowMs = Date.now(), windowS = REPLAY_WINDOW_S) {
+  const at = payloadEpochSeconds(body);
+  if (at === null) return { fresh: true, at: null, reason: "no-timestamp" };
+  const skew = Math.abs(Math.floor(nowMs / 1000) - at);
+  return { fresh: skew <= windowS, at, skew_s: skew, reason: skew <= windowS ? "fresh" : "stale" };
+}
+
+/**
+ * A replayed progress report must not rewind a job. The hub compares the
+ * report's timestamp with the row it is about to overwrite.
+ */
+export function transitionIsStale(body, currentUpdatedAt, toleranceS = 120) {
+  const at = payloadEpochSeconds(body);
+  if (at === null) return false;
+  const cur = Number(currentUpdatedAt);
+  if (!Number.isFinite(cur) || cur <= 0) return false;
+  return at + toleranceS < cur;
+}
+
 // ---------------- derived views (stored data only) ----------------
 
 export function parsePayload(payload) {

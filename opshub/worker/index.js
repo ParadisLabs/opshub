@@ -41,6 +41,7 @@ import { buildUtilities, utilitiesSummary } from "./utilities.js";
 import { CONNECTIONS, buildConnections, connectionSummary } from "./connections.js";
 import {
   artifactSignatureOk,
+  signedWriteFresh,
   buildActivity,
   buildFlipState,
   buildPublishingQueue,
@@ -48,11 +49,11 @@ import {
   clientKey,
   controlAuthorized,
   createRateLimiter,
+  dbRateLimit,
   originAllowed,
   probeConnection,
   safeArtifactKey,
   safeJobId,
-  secureEquals,
   signArtifactKey,
 } from "./control.js";
 
@@ -514,6 +515,11 @@ app.post("/dashboard/test-connection", async (ctx) => {
   if (!limit.allowed) {
     return ctx.json({ error: "too many probes", retry_after_s: limit.retry_after_s }, 429);
   }
+  try { await ensureTables(ctx.env.DB); } catch (e) { /* limiter fails open */ }
+  const durable = await durableLimit(ctx, "probe", 6);
+  if (!durable.allowed) {
+    return ctx.json({ error: "too many probes", retry_after_s: durable.retry_after_s }, 429);
+  }
   let body = {};
   try { body = await ctx.req.json(); } catch (e) { body = {}; }
   const entry = CONNECTIONS.find((c) => c.id === String(body.id || ""));
@@ -552,6 +558,10 @@ app.post("/dashboard/action", async (ctx) => {
   const action = String(body.action || "");
   try {
     await ensureTables(ctx.env.DB);
+    const durable = await durableLimit(ctx, "action", 30);
+    if (!durable.allowed) {
+      return ctx.json({ error: "too many actions", retry_after_s: durable.retry_after_s }, 429);
+    }
 
     if (action === "estop") {
       const on = body.on === true;
@@ -792,7 +802,14 @@ async function kvSet(db, k, v) {
 // not exist in the Workers runtime, so they would have thrown on first use.
 
 // ---------------- D1: tables ----------------
+// Explicit provisioning is POST /init-db (admin-only) or the deploy scripts.
+// This helper stays idempotent so a first request after a fresh deploy is not a
+// 500, but it now runs once per database per isolate instead of issuing DDL on
+// every read.
+const schemaInitialised = new WeakSet();
+
 async function ensureTables(db) {
+  if (db && typeof db === "object" && schemaInitialised.has(db)) return;
   await db
     .prepare(
       "CREATE TABLE IF NOT EXISTS dispatched (id INTEGER PRIMARY KEY AUTOINCREMENT, dedup_key TEXT UNIQUE, repo TEXT, series TEXT, episode TEXT, dispatched_at TEXT)"
@@ -824,6 +841,13 @@ async function ensureTables(db) {
       "CREATE TABLE IF NOT EXISTS productions (job_id TEXT PRIMARY KEY, studio TEXT NOT NULL, topic TEXT, status TEXT NOT NULL, stage TEXT, progress INTEGER DEFAULT 0, detail TEXT, output TEXT, qa TEXT, approved_at INTEGER, created_at INTEGER, updated_at INTEGER)"
     )
     .run();
+  // Durable, cross-isolate rate limiting (see dbRateLimit in ./control.js).
+  await db
+    .prepare(
+      "CREATE TABLE IF NOT EXISTS rate_limits (key TEXT NOT NULL, window_start INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (key, window_start))"
+    )
+    .run();
+  if (db && typeof db === "object") schemaInitialised.add(db);
 }
 
 // ---------------- settings: location + timezone ----------------
@@ -3320,10 +3344,10 @@ app.post("/failure-watch", async (ctx) => {
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
     await ensureTables(ctx.env.DB);
-    // Sending an alert is privileged: without the shared secret this endpoint
+    // Sending an alert is privileged: without the operator header this endpoint
     // only diagnoses (dry run), so an unauthenticated caller cannot spam you.
-    const provided = ctx.req.query("token") || ctx.req.header("x-ops-token") || "";
-    const authorized = !!ctx.env.HUB_WEBHOOK_SECRET && provided === ctx.env.HUB_WEBHOOK_SECRET;
+    // The old ?token= form is refused because query strings are logged.
+    const authorized = controlAuthorized(ctx, ctx.env);
     const r = await failureWatch(ctx, {
       dryRun: ctx.req.query("dry_run") === "1" || !authorized,
       sinceHours: Number(ctx.req.query("since_hours") || 26),
@@ -3412,8 +3436,11 @@ app.post("/set-owner", async (ctx) => {
     if (!secret) {
       return ctx.json(HTTP_UNAVAILABLE, 503);
     }
-    const authed = !curChat || body.secret === secret || String(body.chat_id) === String(curChat);
-    if (!authed) return ctx.json({ error: "owner already set — pass secret to change" }, 403);
+    // Changing the owner needs the operator header; the first registration is
+    // still open so a fresh deployment can be claimed by its own operator.
+    const authed = !curChat || controlAuthorized(ctx, ctx.env) ||
+      String(body.chat_id) === String(curChat);
+    if (!authed) return ctx.json({ error: "owner already set — send x-ops-secret to change" }, 403);
     await kvSet(ctx.env.DB, "report_owner", { chat: String(body.chat_id), setAt: Date.now() });
     return ctx.json({ status: "ok", owner: String(body.chat_id) });
   } catch (e) {
@@ -3421,15 +3448,20 @@ app.post("/set-owner", async (ctx) => {
   }
 });
 
-// Admin routes. The header is the supported form (a query string can land in
-// logs, history and Referer headers); ?secret= stays accepted for existing
-// operator bookmarks and scripts, and both use a constant-time comparison.
+// Admin routes are header-only. A secret in the query string leaks through
+// proxy logs, browser history, bookmarks and Referer headers, so ?secret= is
+// now refused rather than merely discouraged. Non-browser callers use
+// `x-ops-secret:` or `Authorization: Bearer …`, both compared in constant time.
 function isAdmin(ctx) {
   const secret = ctx.env.HUB_WEBHOOK_SECRET;
   if (!secret) return false;
-  const header = ctx.req.header("x-ops-secret") || "";
-  if (header) return controlAuthorized(ctx, ctx.env);
-  return secureEquals(ctx.req.query("secret") || "", secret);
+  return controlAuthorized(ctx, ctx.env);
+}
+
+// Cross-isolate limit shared by every instance (D1). The in-memory limiter
+// above still gives cheap rejection inside one isolate.
+async function durableLimit(ctx, scope, limit, windowS = 60) {
+  return dbRateLimit(ctx.env.DB, `${scope}:${clientKey(ctx)}`, { limit, windowS });
 }
 
 app.get("/reminders", async (ctx) => {
@@ -3460,6 +3492,10 @@ app.post("/emergency-stop", async (ctx) => {
   const on = body.on === true || body.on === "true" || body.on === 1;
   try {
     await ensureTables(ctx.env.DB);
+    const durable = await durableLimit(ctx, "estop", 20);
+    if (!durable.allowed) {
+      return ctx.json({ error: "too many requests", retry_after_s: durable.retry_after_s }, 429);
+    }
     const state = await setEmergencyStop(ctx.env.DB, on, body.by || "operator");
     return ctx.json({ emergency_stop: state });
   } catch (e) {
@@ -3494,7 +3530,10 @@ app.post("/debug-dispatch", async (ctx) => {
   }
 });
 
-app.get("/init-db", async (ctx) => {
+// Explicit, authenticated initialisation. This used to be a GET, which meant a
+// link preview or a prefetch could create tables; it is POST-only now and a
+// GET says so plainly instead of returning 404.
+app.post("/init-db", async (ctx) => {
   if (!isAdmin(ctx)) return ctx.json({ error: "bad secret" }, 401);
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   try {
@@ -3503,6 +3542,13 @@ app.get("/init-db", async (ctx) => {
   } catch (e) {
     return ctx.json({ error: e.message }, 500);
   }
+});
+
+app.get("/init-db", async (ctx) => {
+  return new Response(
+    JSON.stringify({ error: "method not allowed", hint: "POST /init-db with x-ops-secret" }),
+    { status: 405, headers: { "content-type": "application/json", allow: "POST" } }
+  );
 });
 
 app.post("/debug-ai", async (ctx) => {
