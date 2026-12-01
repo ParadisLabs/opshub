@@ -58,6 +58,13 @@ describe("dashboard", () => {
     assert.ok(html.includes("dashboard-error"), "dashboard should surface refresh failures without clearing the last good snapshot");
     assert.ok(!html.includes("First visit: importing saved Business Flip deals"), "page load must not mutate operational state");
     assert.ok(!html.includes("flipAutoSyncAttempted"), "saved-deal sync must remain an explicit operator action");
+    for (const view of ["overview", "jobs", "trading", "flip", "publishing", "connections"]) {
+      assert.ok(html.includes('data-view-target="' + view + '"'), "missing navigation view: " + view);
+      assert.ok(html.includes('data-view="' + view + '"'), "missing view panel: " + view);
+    }
+    assert.ok(html.includes("function showView(name)"), "navigation should switch between views");
+    assert.ok(html.includes("function renderIccStatus(engines)"), "Trading & ICC view should report actual ICC workflow telemetry");
+    assert.ok(html.includes("not a live quote"), "Trading & ICC view must not imply live market data or execution");
   });
 
 
