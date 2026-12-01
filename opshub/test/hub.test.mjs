@@ -390,6 +390,39 @@ describe("telegram routes and commands", () => {
     assert.equal(wrong.status, 403);
   });
 
+  test("Telegram studio /run dispatches the registered synthetic Phase 3 workflows", async () => {
+    const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
+    const originalFetch = globalThis.fetch;
+    const requests = [];
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url: String(url), body: JSON.parse(init.body) });
+      return { ok: true, status: 204 };
+    };
+    try {
+      const trend = await (await post("/_telegram?echo=1", {
+        message: { chat: { id: 777 }, text: "/run trendscope" },
+      }, env)).json();
+      assert.match(trend.reply, /dispatched/);
+      const history = await (await post("/_telegram?echo=1", {
+        message: { chat: { id: 777 }, text: "/run history" },
+      }, env)).json();
+      assert.match(history.reply, /dispatched/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    assert.equal(requests.length, 2);
+    assert.match(requests[0].url, /faceless-studio\/dispatches$/);
+    assert.equal(requests[0].body.event_type, "opshub.synthetic_test");
+    assert.equal(requests[0].body.client_payload.synthetic, true);
+    assert.equal(requests[0].body.client_payload.production_mode, "test");
+    assert.match(requests[1].url, /deep-history-studio\/dispatches$/);
+    assert.equal(requests[1].body.event_type, "opshub.synthetic_smoke");
+    assert.equal(requests[1].body.client_payload.synthetic, true);
+    const productions = sqlite.prepare("SELECT studio, status, qa FROM productions ORDER BY created_at").all();
+    assert.deepEqual(productions.map((row) => row.studio), ["trendscope", "deep-history"]);
+    assert.ok(productions.every((row) => JSON.parse(row.qa).synthetic === true));
+  });
+
   test("dashboard emergency stop blocks new dispatches and resume starts nothing", async () => {
     const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
     const stopped = await app.request("/dashboard/stop", { method: "POST", headers: { authorization: AUTH } }, env);
