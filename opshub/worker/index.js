@@ -43,9 +43,9 @@ const app = new Hono();
 const VERSION = "3.3.0";
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
-  { name: "faceless-studio", event: "opshub.produce" },
-  { name: "faceless-turkce-studio", event: "opshub.produce" },
-  { name: "deep-history-studio", event: "opshub.produce" },
+  { name: "faceless-studio", event: "opshub.synthetic_test" },
+  { name: "faceless-turkce-studio", event: "opshub.synthetic_test" },
+  { name: "deep-history-studio", event: "opshub.synthetic_smoke" },
   { name: "business-flip-", event: "opshub.flip" },
   { name: "icc-engine", event: "icc.run" },
   // Monitored as an existing project; no automated dispatch or real-money actions.
@@ -53,9 +53,9 @@ const REPOS = [
 ];
 const REPO_NAMES = REPOS.map((r) => r.name);
 const DISPATCH_TARGETS = {
-  trendscope: { label: "TrendScope", repo: "faceless-studio", event: "opshub.produce", studio: true, language: "en" },
-  "true-crime": { label: "True Crime", repo: "faceless-turkce-studio", event: "opshub.produce", studio: true, language: "tr" },
-  "deep-history": { label: "Deep History", repo: "deep-history-studio", event: "opshub.produce", studio: true, language: "en" },
+  trendscope: { label: "TrendScope", repo: "faceless-studio", event: "opshub.synthetic_test", studio: true, language: "en" },
+  "true-crime": { label: "True Crime", repo: "faceless-turkce-studio", event: "opshub.synthetic_test", studio: true, language: "tr" },
+  "deep-history": { label: "Deep History", repo: "deep-history-studio", event: "opshub.synthetic_smoke", studio: true, language: "en" },
   icc: { label: "ICC (shadow/paper only)", repo: "icc-engine", event: "icc.run", studio: false },
   flip: { label: "Business Flip (discovery only)", repo: "business-flip-", event: "opshub.flip", studio: false },
   benji: { label: "Free Benji", repo: null, event: null, studio: false, unavailable: "no Free Benji repository or workflow is connected" },
@@ -2079,12 +2079,13 @@ async function handleCommand(text, chatId, ctx, settings) {
           await createProduction(db, {
             job_id: jobId, studio: target, status: "dispatched", stage: "research",
             detail: "telegram /run", production_mode: "test",
+            qa: { synthetic: true, publishable: false, approval_required: true },
           });
         }
         const payload = spec.studio ? {
           schema_version: "1.0", event: spec.event, job_id: jobId, studio: target,
           topic: "", language: spec.language, format: "short", requested_by: "telegram",
-          production_mode: "test", approval_required: true,
+          production_mode: "test", synthetic: true, approval_required: true,
         } : {
           schema_version: "1.0", event: spec.event, job_id: jobId, source: "opshub",
           requested_by: "telegram", production_mode: "test", approval_required: true,
