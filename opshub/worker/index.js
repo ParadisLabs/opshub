@@ -2079,6 +2079,7 @@ async function handleCommand(text, chatId, ctx, settings) {
           await createProduction(db, {
             job_id: jobId, studio: target, status: "dispatched", stage: "research",
             detail: "telegram /run", production_mode: "test",
+            qa: { synthetic: true, publishable: false, approval_required: true },
           });
         }
         const payload = spec.studio ? {
