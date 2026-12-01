@@ -3223,6 +3223,7 @@ app.get("/health", async (ctx) => {
     return ctx.json({
       ok: true,
       version: VERSION,
+      cron_auth_configured: !!String(ctx.env.HUB_CRON_SECRET || "").trim(),
       time: localParts(new Date(), settings.tz),
       services: statuses,
       failures: fails.results || [],

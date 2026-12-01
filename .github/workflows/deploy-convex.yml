@@ -26,6 +26,18 @@ jobs:
           test -n "$CONVEX_DEPLOY_KEY" || { echo "::error::CONVEX_DEPLOY_KEY is not configured."; exit 1; }
       - name: Install Convex CLI
         run: npm install --no-audit --no-fund
+      - name: Sync Worker cron connection into Convex
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          HUB_URL: ${{ secrets.HUB_URL }}
+          HUB_CRON_SECRET: ${{ secrets.HUB_CRON_SECRET }}
+        run: |
+          if [[ -n "$HUB_URL" && -n "$HUB_CRON_SECRET" ]]; then
+            npx convex env set HUB_URL "$HUB_URL"
+            npx convex env set HUB_CRON_SECRET "$HUB_CRON_SECRET"
+          else
+            echo "::warning::HUB_URL and HUB_CRON_SECRET must both be configured as GitHub Actions secrets for Convex scheduled calls to reach the Worker. Existing Convex values are left unchanged."
+          fi
       - name: Deploy Convex functions
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}

@@ -99,6 +99,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           HUB_URL: ${{ secrets.HUB_URL }}
           HUB_WEBHOOK_SECRET: ${{ secrets.HUB_WEBHOOK_SECRET }}
+          HUB_CRON_SECRET: ${{ secrets.HUB_CRON_SECRET }}
           HUB_GITHUB_TOKEN: ${{ secrets.OPSHUB_GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -115,4 +116,37 @@ jobs:
           put_secret TELEGRAM_CHAT_ID "$TELEGRAM_CHAT_ID"
           put_secret HUB_URL "$HUB_URL"
           put_secret HUB_WEBHOOK_SECRET "$HUB_WEBHOOK_SECRET"
+          if [[ -n "$HUB_CRON_SECRET" ]]; then
+            put_secret HUB_CRON_SECRET "$HUB_CRON_SECRET"
+          else
+            echo "::warning::HUB_CRON_SECRET is not configured in GitHub Actions; scheduled /sweep and /report-tick calls require this secret to be provisioned directly in the Worker."
+          fi
           put_secret HUB_GITHUB_TOKEN "$HUB_GITHUB_TOKEN"
+
+      - name: Verify authenticated OpsHub runtime readiness
+        env:
+          HUB_URL: ${{ secrets.HUB_URL }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'operator:%s' "$DASHBOARD_PASSWORD" | base64 -w0)"
+          response="$(curl --fail --silent --show-error --retry 5 --retry-delay 2 --retry-all-errors \
+            -H "Authorization: Basic $auth" "${HUB_URL%/}/health")"
+          printf '%s' "$response" | node -e '
+            let body = "";
+            process.stdin.setEncoding("utf8");
+            process.stdin.on("data", chunk => body += chunk);
+            process.stdin.on("end", () => {
+              const health = JSON.parse(body);
+              if (health.ok !== true) throw new Error("OpsHub authenticated health check failed");
+              console.log("OpsHub authenticated health check passed");
+              if (health.cron_auth_configured !== true) {
+                console.log("::warning::HUB_CRON_SECRET is not configured in the Worker; Convex sweep/report calls will return 503.");
+              }
+              const expected = process.env.HUB_URL.replace(/\/+$/, "") + "/telegram";
+              const actual = health.telegram?.url || "";
+              if (!actual) console.log("::warning::Telegram webhook is not registered; run the manual register-webhook workflow.");
+              else if (actual !== expected) console.log("::warning::Telegram webhook points to a different URL; inspect before changing it.");
+              if (health.telegram?.last_error) console.log("::warning::Telegram reports a webhook delivery error.");
+            });
+          '
