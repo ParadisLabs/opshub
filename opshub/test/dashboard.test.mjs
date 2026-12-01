@@ -53,6 +53,8 @@ describe("dashboard", () => {
     assert.ok(html.includes("15000"), "dashboard requests should have a timeout");
     assert.ok(html.includes('||"Europe/Nicosia"'), "local clock should render before telemetry is available");
     assert.ok(html.includes('clock();load();setInterval(load,30000)'), "clock should initialize independently of the dashboard API");
+    assert.ok(html.includes("function showOfflineState()"), "first-load API failures should populate honest offline states");
+    assert.ok(html.includes("if(!snapshot)showOfflineState()"), "offline placeholders should appear only before first successful telemetry");
     assert.ok(html.includes("dashboard-error"), "dashboard should surface refresh failures without clearing the last good snapshot");
     assert.ok(!html.includes("First visit: importing saved Business Flip deals"), "page load must not mutate operational state");
     assert.ok(!html.includes("flipAutoSyncAttempted"), "saved-deal sync must remain an explicit operator action");
