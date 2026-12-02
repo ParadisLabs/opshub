@@ -16,6 +16,7 @@
  */
 
 import { keyStatus, openJson, sealJson } from "./connection-crypto.js";
+import { connectionReadiness } from "./lifecycle.js";
 import {
   PROVIDERS,
   STATE_TTL_S,
@@ -99,7 +100,9 @@ function publicCard(provider, row, env, origin) {
     connect_hint:
       provider.mode === "oauth"
         ? "Authorize once in the provider consent screen; OpsHub stores an encrypted refresh token."
-        : `This provider uses a server-side secret. Add ${(provider.env || []).join(", ")} in Cloudflare → Workers → Settings → Variables and Secrets; the value is never entered in this dashboard.`,
+        : provider.mode === "public"
+          ? "Keyless provider: there is no credential to configure. Verify performs one live request."
+          : `This provider uses a server-side secret. Add ${(provider.env || []).join(", ")} in Cloudflare → Workers → Settings → Variables and Secrets; the value is never entered in this dashboard.`,
     requirements: [
       ...(provider.setup || []),
       ...(missing.length ? [`Missing Worker secrets: ${missing.join(", ")}`] : []),
@@ -208,16 +211,24 @@ export function createConnections(deps = {}) {
       }
       cards.push(publicCard(provider, row, env, opts.origin));
     }
+    // A connection only counts for a project when its live verification
+    // succeeded. `projects` is what the command centre uses to say which engine
+    // is missing what, instead of assuming a configured key is a working one.
+    const verifiedIds = cards.filter((c) => c.state === "verified").map((c) => c.id);
+    const projects = connectionReadiness(verifiedIds);
     return {
       generated_at: clock(),
       encryption: { configured: encryption.configured, reason: encryption.reason },
       providers: cards,
+      projects,
       summary: {
-        verified: cards.filter((c) => c.state === "verified").map((c) => c.id),
+        verified: verifiedIds,
         authorized: cards.filter((c) => c.state === "connected").map((c) => c.id),
         blocked: cards.filter((c) => ["blocked", "reauth_required", "error"].includes(c.state)).map((c) => c.id),
         not_configured: cards.filter((c) => c.state === "not_configured").map((c) => c.id),
         ready: cards.filter((c) => ["available", "ready"].includes(c.state)).map((c) => c.id),
+        projects_ready: projects.filter((p) => p.ready).map((p) => p.id),
+        projects_incomplete: projects.filter((p) => !p.ready).map((p) => p.id),
       },
     };
   }

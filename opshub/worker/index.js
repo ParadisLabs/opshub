@@ -57,13 +57,16 @@ import {
   lifecycleSummary,
   normalizeIntent,
   projectById,
+  projectConnectionReadiness,
   projectForRepo,
   projectForStudio,
   staleJobsFor,
 } from "./lifecycle.js";
+import { rateLimitBody, rateLimitKey, takeLimit } from "./rate-limit.js";
+import { checkSignedWrite } from "./signed-write.js";
 
 const app = new Hono();
-const VERSION = "3.5.0";
+const VERSION = "3.6.0";
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
   { name: "faceless-studio", event: "opshub.synthetic_test" },
@@ -398,6 +401,32 @@ async function dispatchBlockedByProject(db, repo) {
   return reason ? { error: reason, project: project.id, state: intent.state } : null;
 }
 
+// A connection counts only after a successful live verification, so these
+// helpers read the persisted status rather than the presence of a secret.
+async function verifiedProviderIds(db) {
+  if (!db) return [];
+  try {
+    await connections.ensure(db);
+    const rows = await db.prepare("SELECT provider FROM connections WHERE status = 'verified'").all();
+    return (rows.results || []).map((row) => String(row.provider));
+  } catch (e) {
+    return [];
+  }
+}
+
+async function projectCapabilities(db, repo) {
+  const project = projectForRepo(repo) || projectById(repo);
+  if (!project) return null;
+  return projectConnectionReadiness(project.id, await verifiedProviderIds(db));
+}
+
+function capabilityWarnings(readiness) {
+  if (!readiness || readiness.ready) return [];
+  const missing = [...(readiness.required_missing || [])];
+  for (const group of readiness.any_of_missing || []) missing.push(group.join(" or "));
+  return missing.length ? ["unverified providers: " + missing.join(", ")] : [];
+}
+
 async function loadLifecycle(db) {
   const [intents, jobs, productions] = await Promise.all([
     readProjectIntents(db),
@@ -590,12 +619,14 @@ async function verifySignature(rawBody, header, secret) {
 async function requireHubSignature(ctx, rawBody) {
   const secret = String(ctx.env.HUB_WEBHOOK_SECRET || "");
   if (!secret) return ctx.json(HTTP_UNAVAILABLE, 503);
-  const valid = await verifySignature(
-    rawBody,
-    ctx.req.header("x-hub-signature-256") || "",
-    secret
-  );
-  if (!valid) return ctx.json({ error: "invalid signature" }, 401);
+  const checked = await checkSignedWrite({
+    verifySignature,
+    raw: rawBody,
+    signature: ctx.req.header("x-hub-signature-256") || "",
+    timestamp: ctx.req.header("x-hub-timestamp") || "",
+    secret,
+  });
+  if (!checked.ok) return ctx.json({ error: checked.error || "invalid signature" }, 401);
   return null;
 }
 
@@ -2245,6 +2276,8 @@ async function handleCommand(text, chatId, ctx, settings) {
     if (!token) return "Cannot sync Flip: HUB_GITHUB_TOKEN is not configured on the hub.";
     try {
       await ensureTables(db);
+      const flipBlock = await dispatchBlockedByProject(db, "business-flip-");
+      if (flipBlock) return "🛑 " + flipBlock.error;
       const ok = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
         schema_version: 1, action: "sync_deals", requested_by: "telegram",
         approval_required: true,
@@ -2281,6 +2314,11 @@ async function handleCommand(text, chatId, ctx, settings) {
       }
       try {
         await ensureTables(db);
+        const projectBlocked = await dispatchBlockedByProject(db, spec.repo);
+        if (projectBlocked) {
+          lines.push(`${target}: blocked — ${projectBlocked.error}`);
+          continue;
+        }
         const cutoff = Math.floor(Date.now() / 1000) - 600;
         let active = null;
         if (spec.studio) {
@@ -2602,6 +2640,11 @@ const telegramHandler = async (ctx) => {
               await answerCb("🛑 Global stop is engaged; new dispatches are blocked.");
               return ctx.json({ status: "ok" });
             }
+            const flipBlock = await dispatchBlockedByProject(db, "business-flip-");
+            if (flipBlock) {
+              await answerCb("🛑 " + flipBlock.error);
+              return ctx.json({ status: "ok" });
+            }
             const token = ctx.env.HUB_GITHUB_TOKEN;
             if (!token) {
               await answerCb("Flip dispatch is not configured.");
@@ -2738,14 +2781,21 @@ app.post("/acks", async (ctx) => {
       if (ctx.env.DB) await ensureTables(ctx.env.DB);
       return ctx.json(HTTP_UNAVAILABLE, 503);
     }
-    const ok = await verifySignature(
-      raw, ctx.req.header("x-hub-signature-256") || "", secret
-    );
-    if (!ok) return ctx.json({ error: "invalid signature" }, 401);
+    const checked = await checkSignedWrite({
+      verifySignature, raw,
+      signature: ctx.req.header("x-hub-signature-256") || "",
+      timestamp: ctx.req.header("x-hub-timestamp") || "",
+      secret,
+    });
+    if (!checked.ok) return ctx.json({ error: checked.error || "invalid signature" }, 401);
     if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
     let body;
     try { body = JSON.parse(raw); } catch (_) { return ctx.json({ error: "bad json" }, 400); }
     await ensureTables(ctx.env.DB);
+    const acksLimit = await takeLimit(ctx.env.DB, { key: rateLimitKey("acks", "engine"), limit: 120, windowS: 60 });
+    if (!acksLimit.allowed) {
+      return ctx.json(rateLimitBody(acksLimit, "acks"), 429, { "retry-after": String(acksLimit.retry_after_s) });
+    }
 
     if (body.op === "consume") {
       const ids = (Array.isArray(body.ids) ? body.ids : [])
@@ -2831,7 +2881,9 @@ app.post("/sweep", async (ctx) => {
         const dispT = dispRaw ? (JSON.parse(dispRaw).t || 0) : 0;
         const dispAgeMin = Date.now() / 1000 / 60 - dispT / 60;
         const stopped = await globalStopEnabled(ctx.env.DB);
-        if (!stopped && !active && staleMin > 20 && dispAgeMin > 20) {
+        // The cron must respect operator intent exactly like a manual dispatch.
+        const iccBlock = await dispatchBlockedByProject(ctx.env.DB, "icc-engine");
+        if (!stopped && !iccBlock && !active && staleMin > 20 && dispAgeMin > 20) {
           const ok = await dispatchGitHub(token, "icc-engine", "icc.run", {
             reason: "sweep self-heal", staleMin: Math.round(staleMin),
           });
@@ -2839,7 +2891,7 @@ app.post("/sweep", async (ctx) => {
             await kvSet(ctx.env.DB, "icc_dispatch", { t: Math.floor(Date.now() / 1000) });
             icc = "dispatched";
           } else icc = "dispatch_failed";
-        } else icc = stopped ? "global_stop" : active ? "running" : "fresh";
+        } else icc = stopped ? "global_stop" : iccBlock ? "project_" + iccBlock.state : active ? "running" : "fresh";
       } else icc = "no_token";
     } catch (e) { icc = "error:" + String(e).slice(0, 40); }
 
@@ -2863,12 +2915,21 @@ app.post("/ingest", async (ctx) => {
       if (ctx.env.DB) await ensureTables(ctx.env.DB);
       return ctx.json(HTTP_UNAVAILABLE, 503);
     }
-    const sigOk = await verifySignature(
-      raw, ctx.req.header("x-hub-signature-256") || "", secret
-    );
-    if (!sigOk) return ctx.json({ error: "invalid signature" }, 401);
+    const checked = await checkSignedWrite({
+      verifySignature, raw,
+      signature: ctx.req.header("x-hub-signature-256") || "",
+      timestamp: ctx.req.header("x-hub-timestamp") || "",
+      secret,
+    });
+    if (!checked.ok) return ctx.json({ error: checked.error || "invalid signature" }, 401);
     if (!ctx.env.DB) return ctx.json({ status: "ok", event: body.type, stored: false }, 200);
     await ensureTables(ctx.env.DB);
+    const ingestLimit = await takeLimit(ctx.env.DB, {
+      key: rateLimitKey("ingest", body.repo || body.source || "hub"), limit: 600, windowS: 60,
+    });
+    if (!ingestLimit.allowed) {
+      return ctx.json(rateLimitBody(ingestLimit, "ingest"), 429, { "retry-after": String(ingestLimit.retry_after_s) });
+    }
     const r = await storeEvent(ctx.env.DB, body);
     await recordJob(ctx.env.DB, {
       job_id: body.event_id || `${body.type}:${body.repo || body.channel_name || body.source || "hub"}`,
@@ -2943,8 +3004,9 @@ app.post("/emit", async (ctx) => {
         if (ctx.env.DB) await ensureTables(ctx.env.DB);
         return ctx.json(HTTP_UNAVAILABLE, 503);
       }
-      const sigOk = await verifySignature(raw, ctx.req.header("x-hub-signature-256") || "", secret);
-      if (!sigOk) return ctx.json({ error: "invalid signature" }, 401);
+      // Already verified by requireHubSignature above, including the optional
+      // timestamp freshness window; do not verify the same body twice with a
+      // different canonical string.
       if (ctx.env.DB) {
         await ensureTables(ctx.env.DB);
         const r = await storeEvent(ctx.env.DB, body);
@@ -3427,15 +3489,19 @@ app.post("/dashboard/resume", async (ctx) => {
 
 async function lifecycleSnapshot(ctx) {
   const view = await loadLifecycle(ctx.env.DB);
+  const verified = await verifiedProviderIds(ctx.env.DB);
+  const projects = view.projects.map((row) => ({
+    ...row,
+    capabilities: projectConnectionReadiness(row.id, verified),
+    actions: ["start", "pause", "resume", "stop"],
+    recoverable: row.stale_jobs.length > 0,
+  }));
   return ctx.json({
     generated_at: view.generated_at,
     stale_after_s: view.stale_after_s,
     summary: lifecycleSummary(view),
-    projects: view.projects.map((row) => ({
-      ...row,
-      actions: ["start", "pause", "resume", "stop"],
-      recoverable: row.stale_jobs.length > 0,
-    })),
+    verified_providers: verified,
+    projects,
   });
 }
 
@@ -3544,6 +3610,13 @@ app.post("/dashboard/sync/flip", async (ctx) => {
   if (await globalStopEnabled(ctx.env.DB)) {
     return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
   }
+  const flipLimit = await takeLimit(ctx.env.DB, {
+    key: rateLimitKey("flip-sync", ctx.req.header("cf-connecting-ip") || "operator"),
+    limit: 6, windowS: 60,
+  });
+  if (!flipLimit.allowed) {
+    return ctx.json(rateLimitBody(flipLimit, "flip sync"), 429, { "retry-after": String(flipLimit.retry_after_s) });
+  }
   const flipBlocked = await dispatchBlockedByProject(ctx.env.DB, "business-flip-");
   if (flipBlocked) return ctx.json(flipBlocked, 423);
   // Read the canonical saved state through the existing OpsHub GitHub token.
@@ -3615,6 +3688,13 @@ app.post("/dashboard/produce", async (ctx) => {
   if (await globalStopEnabled(ctx.env.DB)) {
     return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
   }
+  const produceLimit = await takeLimit(ctx.env.DB, {
+    key: rateLimitKey("produce", ctx.req.header("cf-connecting-ip") || "operator"),
+    limit: 10, windowS: 60,
+  });
+  if (!produceLimit.allowed) {
+    return ctx.json(rateLimitBody(produceLimit, "studio produce"), 429, { "retry-after": String(produceLimit.retry_after_s) });
+  }
   const token = ctx.env.HUB_GITHUB_TOKEN;
   if (!token) return ctx.json({ error: "Studio dispatch is not configured" }, 503);
   let body = {};
@@ -3634,6 +3714,10 @@ app.post("/dashboard/produce", async (ctx) => {
   if (projectBlocked) {
     return ctx.json({ error: projectBlocked, project: project && project.id, state: projectIntent.state }, 423);
   }
+  // Report the studio's unverified provider requirements with the dispatch, so
+  // a queued run is never mistaken for a fully capable one.
+  const capabilities = await projectCapabilities(ctx.env.DB, repo);
+  const warnings = capabilityWarnings(capabilities);
   const cutoff = nowSec() - 600;
   const active = await ctx.env.DB.prepare(
     "SELECT job_id FROM productions WHERE studio = ? AND status IN ('dispatched','accepted','running','quality_review','awaiting_approval') AND created_at >= ? ORDER BY created_at DESC LIMIT 1"
@@ -3644,7 +3728,8 @@ app.post("/dashboard/produce", async (ctx) => {
   const jobId = studio + "-" + nowSec() + "-" + Math.random().toString(36).slice(2, 8);
   await createProduction(ctx.env.DB, {
     job_id: jobId, studio, topic, status: "dispatched", stage: "research",
-    detail: "Synthetic render test requested from OpsHub dashboard",
+    detail: "Synthetic render test requested from OpsHub dashboard" +
+      (warnings.length ? " (" + warnings.join("; ") + ")" : ""),
     qa: { synthetic: true, publishable: false, approval_required: true },
   });
   const eventType = studio === "deep-history" ? "opshub.synthetic_smoke" : "opshub.synthetic_test";
@@ -3671,7 +3756,10 @@ app.post("/dashboard/produce", async (ctx) => {
   }
   return ctx.json({
     ok: true, job_id: jobId, repo, workflow_event: eventType,
-    message: "Synthetic render queued. The finished MP4 will be attached to its GitHub Actions run; it will not be published.",
+    capabilities: capabilities || null,
+    warnings,
+    message: "Synthetic render queued. The finished MP4 will be attached to its GitHub Actions run; it will not be published." +
+      (warnings.length ? " Unverified providers: " + warnings.join("; ") + "." : ""),
   }, 202);
 });
 
@@ -3898,6 +3986,12 @@ registerProductionRoutes(app, {
   dispatchGitHub,
   projectBlock: dispatchBlockedByProject,
   HTTP_UNAVAILABLE,
+  checkSignedWrite,
+  takeLimit,
+  rateLimitKey,
+  rateLimitBody,
+  projectCapabilities,
+  capabilityWarnings,
 });
 
 // Signed R2 object storage (upload / read / list / delete).

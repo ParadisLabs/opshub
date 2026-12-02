@@ -14,15 +14,78 @@
 
 export const PROJECT_STATES = ["running", "paused", "stopped"];
 
+// Role of each project in the fleet (operator-facing, shown in the dashboard).
 export const PROJECTS = [
-  { id: "opshub", label: "OpsHub control plane", repo: "opshub", kind: "platform" },
-  { id: "faceless-studio", label: "TrendScope · English studio", repo: "faceless-studio", kind: "studio" },
-  { id: "faceless-turkce-studio", label: "True Crime · Turkish studio", repo: "faceless-turkce-studio", kind: "studio" },
-  { id: "deep-history-studio", label: "Deep History studio", repo: "deep-history-studio", kind: "studio" },
-  { id: "icc-engine", label: "ICC engine · paper/shadow", repo: "icc-engine", kind: "engine" },
-  { id: "business-flip-", label: "Business Flip broker", repo: "business-flip-", kind: "engine" },
-  { id: "rwanda-crypto-access-platform", label: "Rwanda access platform · simulation", repo: "rwanda-crypto-access-platform", kind: "platform" },
+  { id: "opshub", label: "OpsHub control plane", role: "Operator command centre and provider connections", repo: "opshub", kind: "platform" },
+  { id: "faceless-studio", label: "English Faceless · trends & general interest", role: "Trends and general-interest shorts", repo: "faceless-studio", kind: "studio" },
+  { id: "faceless-turkce-studio", label: "Turkish Studio · true crime", role: "Turkish true-crime / documentary storytelling", repo: "faceless-turkce-studio", kind: "studio" },
+  { id: "deep-history-studio", label: "Deep History · historical storytelling", role: "Historical documentary storytelling", repo: "deep-history-studio", kind: "studio" },
+  { id: "icc-engine", label: "ICC engine · research/shadow/paper only", role: "Research, shadow and paper trading only — no live orders", repo: "icc-engine", kind: "engine" },
+  { id: "business-flip-", label: "Business Flip · electronics & vehicles", role: "Deal discovery; approval required before any purchase or seller contact", repo: "business-flip-", kind: "engine" },
+  { id: "rwanda-crypto-access-platform", label: "Rwanda Crypto Access · simulation", role: "Simulation only — no custody, deposits or withdrawals", repo: "rwanda-crypto-access-platform", kind: "platform" },
 ];
+
+// Which provider connections each project actually consumes. `required` must
+// all be verified, `any_of` needs at least one verified member per group, and
+// `publish` only matters once publishing is enabled (it is not). This is the
+// bridge between the Connections Centre and the engines: dispatch responses
+// report a project's missing capabilities instead of assuming a connection.
+export const PROJECT_CONNECTIONS = {
+  opshub: { required: ["github-actions"], any_of: [["cloudflare"], ["open-meteo"]] },
+  "faceless-studio": {
+    required: ["github-actions"],
+    any_of: [["groq", "gemini"]],
+    publish: ["google-youtube", "tiktok", "meta", "postiz"],
+  },
+  "faceless-turkce-studio": {
+    required: ["github-actions"],
+    any_of: [["groq", "gemini"]],
+    publish: ["google-youtube", "tiktok", "meta", "postiz"],
+  },
+  "deep-history-studio": {
+    required: ["github-actions"],
+    any_of: [["groq", "gemini"]],
+    publish: ["google-youtube", "tiktok", "meta", "postiz"],
+  },
+  "icc-engine": { required: ["github-actions"], any_of: [["oanda"]] },
+  "business-flip-": { required: ["github-actions"], any_of: [["business-flip"]] },
+  "rwanda-crypto-access-platform": { required: [], any_of: [["render"], ["rwanda-hosting"]] },
+};
+
+/**
+ * Readiness of one project against a set of verified provider ids.
+ * Nothing here asks a provider for anything; it is a pure status projection.
+ */
+export function projectConnectionReadiness(projectId, verifiedIds = []) {
+  const rules = PROJECT_CONNECTIONS[projectId] || { required: [], any_of: [] };
+  const verified = new Set((verifiedIds || []).map((id) => String(id)));
+  const required = rules.required || [];
+  const groups = rules.any_of || [];
+  const required_missing = required.filter((id) => !verified.has(id));
+  // A group is only unmet when *none* of its members is verified.
+  const any_of_missing = groups.filter((group) => group.every((id) => !verified.has(id)));
+  const publish = rules.publish || [];
+  return {
+    project: projectId,
+    ready: required_missing.length === 0 && any_of_missing.length === 0,
+    required,
+    required_missing,
+    any_of: groups,
+    any_of_missing,
+    publish,
+    publishing_ready: publish.length > 0 && publish.every((id) => verified.has(id)),
+    verified: required.concat(...groups).concat(publish).filter((id) => verified.has(id)),
+  };
+}
+
+/** Readiness for every registered project. */
+export function connectionReadiness(verifiedIds = []) {
+  return PROJECTS.map((project) => ({
+    id: project.id,
+    label: project.label,
+    ...projectConnectionReadiness(project.id, verifiedIds),
+  }));
+}
 
 // Studio identifiers used by the production contract map onto their projects.
 export const STUDIO_PROJECT = {
@@ -96,6 +159,7 @@ function emptyProjectRow(project, intent) {
   return {
     id: project.id,
     label: project.label,
+    role: project.role || "",
     repo: project.repo,
     kind: project.kind,
     state: intent.state,

@@ -102,6 +102,29 @@ function normalizeTokens(raw, provider) {
 // ---------------------------------------------------------------------------
 const PUBLIC = "Read public metadata only";
 
+/**
+ * Which projects consume each connection. A card whose connection nothing
+ * consumes would just be a documentation link, so every provider names the
+ * engine(s) that use it. The Connections Centre shows this mapping and the
+ * dispatch paths report when a project's required providers are not verified.
+ */
+export const PROVIDER_CONSUMERS = {
+  "google-youtube": ["faceless-studio", "faceless-turkce-studio", "deep-history-studio"],
+  tiktok: ["faceless-studio", "faceless-turkce-studio"],
+  meta: ["faceless-studio", "faceless-turkce-studio", "deep-history-studio"],
+  postiz: ["faceless-studio", "faceless-turkce-studio", "deep-history-studio"],
+  render: ["rwanda-crypto-access-platform", "opshub"],
+  "github-actions": ["opshub", "faceless-studio", "faceless-turkce-studio", "deep-history-studio", "icc-engine", "business-flip-", "rwanda-crypto-access-platform"],
+  groq: ["opshub", "faceless-studio", "faceless-turkce-studio", "deep-history-studio"],
+  gemini: ["faceless-studio", "faceless-turkce-studio", "deep-history-studio"],
+  telegram: ["opshub"],
+  oanda: ["icc-engine"],
+  "business-flip": ["business-flip-"],
+  "rwanda-hosting": ["rwanda-crypto-access-platform"],
+  cloudflare: ["opshub"],
+  "open-meteo": ["opshub"],
+};
+
 export const PROVIDERS = [
   {
     id: "google-youtube",
@@ -622,6 +645,81 @@ export const PROVIDERS = [
       return { ok: true, account: hit, detail: "Render service found for the Rwanda demo" };
     },
   },
+  {
+    id: "cloudflare",
+    name: "Cloudflare · Workers, D1, R2",
+    category: "infrastructure",
+    mode: "secret",
+    summary: "The hub's own runtime: Workers scripts, D1 databases and R2 buckets.",
+    docs: "https://dash.cloudflare.com/profile/api-tokens",
+    setup: [
+      "Create an API token with Workers Scripts:Read, D1:Read and Workers R2 Storage:Read.",
+      "Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as Worker secrets.",
+      "Read-only on purpose: OpsHub never creates, deploys or deletes infrastructure.",
+    ],
+    env: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"],
+    scopes: [],
+    permissions: [
+      "List Workers scripts, D1 databases and R2 buckets in the account",
+      "No write, deploy or delete calls are made",
+    ],
+    capabilities: ["workers inventory", "d1 inventory", "r2 inventory"],
+    verify: async ({ env, fetch }) => {
+      const base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID)}`;
+      const headers = { authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}`, accept: "application/json" };
+      const [workers, d1, r2] = await Promise.all([
+        httpJson(fetch, `${base}/workers/scripts`, { headers }),
+        httpJson(fetch, `${base}/d1/database`, { headers }),
+        httpJson(fetch, `${base}/r2/buckets`, { headers }),
+      ]);
+      const reachable = (res) => res.ok && (!res.data || res.data.success !== false);
+      const found = [];
+      if (reachable(workers)) found.push("workers");
+      if (reachable(d1)) found.push("d1");
+      if (reachable(r2)) found.push("r2");
+      if (!found.length) {
+        return {
+          ok: false,
+          error: `Cloudflare rejected the token (${workers.error || d1.error || r2.error || workers.status})`,
+        };
+      }
+      return {
+        ok: true,
+        account: String(env.CLOUDFLARE_ACCOUNT_ID),
+        detail: `token valid; reachable: ${found.join(", ")}`,
+        extra: { reachable: found },
+      };
+    },
+  },
+  {
+    id: "open-meteo",
+    name: "Open-Meteo · weather",
+    category: "data",
+    mode: "public",
+    summary: "Keyless forecast behind the command centre clock and weather card.",
+    docs: "https://open-meteo.com/en/docs",
+    setup: [
+      "No account or API key is required: Open-Meteo is free for non-commercial use.",
+      "Verify performs one live forecast request for Nicosia (35.1856, 33.3823, Europe/Nicosia).",
+    ],
+    env: [],
+    scopes: [],
+    permissions: ["Read the public forecast endpoint", "No account data and no credential is stored"],
+    capabilities: ["current weather", "daily forecast", "timezone"],
+    verify: async ({ fetch }) => {
+      const url = "https://api.open-meteo.com/v1/forecast?latitude=35.1856&longitude=33.3823&current=temperature_2m,weather_code&timezone=Europe%2FNicosia";
+      const res = await httpJson(fetch, url, { headers: { accept: "application/json" } });
+      if (!res.ok) return { ok: false, error: `Open-Meteo rejected the request (${res.error || res.status})` };
+      const current = res.data && res.data.current;
+      const temp = current && typeof current.temperature_2m === "number" ? `${current.temperature_2m}°C` : "no current reading";
+      return {
+        ok: true,
+        account: "Open-Meteo (keyless)",
+        detail: `Nicosia forecast reachable — ${temp}`,
+        extra: { timezone: (res.data && res.data.timezone) || "", observed_at: (current && current.time) || "" },
+      };
+    },
+  },
 ];
 
 export function providerById(id) {
@@ -650,5 +748,7 @@ export function describeProvider(provider) {
     blocked: provider.blocked || "",
     pkce: provider.pkce === true,
     nonce: provider.nonce === true,
+    keyless: provider.mode === "public",
+    consumers: PROVIDER_CONSUMERS[provider.id] || [],
   };
 }

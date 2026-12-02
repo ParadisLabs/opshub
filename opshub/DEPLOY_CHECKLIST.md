@@ -56,6 +56,7 @@ Set each with `wrangler secret put <NAME>` from `opshub/` (or Sites → Secrets)
 | `RENDER_API_KEY` | Render API key (services + Rwanda demo) | Worker |
 | `OANDA_API_TOKEN`, `OANDA_ACCOUNT_ID` | OANDA practice host, read-only | Worker |
 | `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET` | eBay Browse API asking-price context | Worker |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | read-only Workers/D1/R2 inventory for the Cloudflare card (the same names can also exist in your shell for deploys) | Worker + your shell |
 | `HUB_PUBLIC_URL` | optional; pins the OAuth redirect origin behind a custom domain | Worker var |
 
 Repository variables already in `wrangler.jsonc`: `GITHUB_OWNER`, `FILES_BUCKET`.
@@ -81,7 +82,8 @@ npx wrangler@4 d1 execute DB --remote \
 ```
 
 Expected: `dispatched, events, jobs, kv, productions, reminders, tgacks,
-`connections, connection_states, connection_events` plus `sqlite_sequence`.
+connections, connection_states, connection_events, rate_limits` plus
+`sqlite_sequence`.
 
 ### Connections Centre registration
 

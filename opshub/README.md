@@ -177,7 +177,13 @@ every ParadisLabs project reuse the same connection.
 | `TELEGRAM_BOT_TOKEN` (+ `TELEGRAM_CHAT_ID`, `TELEGRAM_WEBHOOK_SECRET`) | Operator alerts. |
 | `OANDA_API_TOKEN`, `OANDA_ACCOUNT_ID` | Practice host, read-only account and candles. No order endpoints are ever called. |
 | `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET` | eBay Browse API asking-price context. |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Read-only inventory of the hub's own Workers, D1 and R2 (Workers Scripts:Read, D1:Read, R2:Read). |
 | `HUB_PUBLIC_URL` | Optional, pins the OAuth redirect origin when the Worker is behind a custom domain. |
+
+`open-meteo` is keyless: there is nothing to configure, and Verify performs one
+live Nicosia forecast. `rwanda-hosting` and `render` share `RENDER_API_KEY` but
+have separate cards, because a Render key that works is not proof that the
+Rwanda demo service exists.
 
 Register the exact redirect URI shown on each card:
 `https://<worker-host>/dashboard/connections/<provider>/callback`.
@@ -193,6 +199,44 @@ Register the exact redirect URI shown on each card:
 
 Connecting a provider grants a capability only. It never dispatches a workflow,
 publishes, trades or purchases, and page load never starts anything.
+
+### Consumed by projects
+
+Every provider declares the projects that consume it (`PROVIDER_CONSUMERS` in
+`worker/providers.js`) and every project declares what it needs
+(`PROJECT_CONNECTIONS` in `worker/lifecycle.js`):
+
+| Project | Required | Any of | Publishing (only when enabled) |
+|---|---|---|---|
+| OpsHub | `github-actions` | `cloudflare`, `open-meteo` | — |
+| English Faceless | `github-actions` | `groq` or `gemini` | `google-youtube`, `tiktok`, `meta`, `postiz` |
+| Turkish Studio | `github-actions` | `groq` or `gemini` | same |
+| Deep History | `github-actions` | `groq` or `gemini` | same |
+| ICC engine | `github-actions` | `oanda` | — |
+| Business Flip | `github-actions` | `business-flip` | — |
+| Rwanda Crypto Access | — | `render`, `rwanda-hosting` | — |
+
+A connection only counts once its **live verification** succeeded; a present
+secret is never treated as a working provider. `/dashboard/connections` returns
+this per-project `projects` view, `/dashboard/lifecycle` attaches it to each
+project, and `/dashboard/produce` plus the signed `/dispatch` return
+`capabilities` and `warnings` with the queued job, so a dispatch is never
+mistaken for a fully capable run. Publishing stays disabled regardless.
+
+### Dispatch enforcement, rate limits and signed freshness
+
+- Operator intent (pause/stop) is enforced on **every** dispatch path: dashboard
+  produce, Flip sync, Telegram `/run`, `/sync flip`, the Flip status buttons, the
+  signed `/dispatch` contract and the cron self-heal in `/sweep`.
+- Write paths are rate limited in **D1** (`rate_limits` table, fixed window), not
+  in isolate memory: `/dispatch` 30/min per studio, `/jobs` 120/min, `/ingest`
+  600/min per source, `/acks` 120/min, dashboard produce 10/min, Flip sync
+  6/min. A refusal is `429` with `retry_after_s`.
+- Signed writes accept an optional `x-hub-timestamp` (unix seconds). When it is
+  present the signature must cover `<timestamp>.<raw body>` and the request must
+  be within 300 s, so a captured request cannot be replayed later. Legacy
+  body-only signatures still verify and are marked `fresh:false` internally.
+  Example: `sha256=HMAC_SHA256(secret, "<timestamp>.<body>")`.
 
 ## Stability posture
 

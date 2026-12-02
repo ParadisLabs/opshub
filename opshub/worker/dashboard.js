@@ -103,8 +103,9 @@ table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;colo
   function renderLifecycle(life){var host=byId("lifecycle");host.textContent="";var rows=(life&&life.projects)||[];var summary=(life&&life.summary)||{};var pill=byId("lifecycle-summary");
     if(!rows.length){pill.className="pill unknown";pill.textContent="Unavailable";host.appendChild(node("div","empty","Project lifecycle state is unavailable."));return;}
     var states=summary.states||{};pill.className="pill "+((summary.stale||0)>0?"bad":(states.paused||states.stopped)?"warn":"good");pill.textContent=(summary.stale||0)>0?summary.stale+" stale job(s)":((states.paused||0)+(states.stopped||0))+" held · "+(states.running||0)+" running";
-    rows.forEach(function(p){var row=node("div","row");var left=node("div","");left.appendChild(node("div","row-title",p.label||p.id));var meta=node("div","deal-meta");meta.appendChild(node("span","tag",p.id));meta.appendChild(node("span","tag",(p.active_jobs||0)+" active"));if(p.failed_jobs)meta.appendChild(node("span","tag",p.failed_jobs+" failed"));if((p.stale_jobs||[]).length)meta.appendChild(node("span","tag",p.stale_jobs.length+" stale"));left.appendChild(meta);
+    rows.forEach(function(p){var row=node("div","row");var left=node("div","");left.appendChild(node("div","row-title",p.label||p.id));if(p.role)left.appendChild(node("div","small",p.role));var meta=node("div","deal-meta");meta.appendChild(node("span","tag",p.id));meta.appendChild(node("span","tag",(p.active_jobs||0)+" active"));if(p.failed_jobs)meta.appendChild(node("span","tag",p.failed_jobs+" failed"));if((p.stale_jobs||[]).length)meta.appendChild(node("span","tag",p.stale_jobs.length+" stale"));left.appendChild(meta);
       var changed=p.intent&&p.intent.changed_at?new Date(Number(p.intent.changed_at)*1000).toLocaleString():"never";left.appendChild(node("div","small","Intent since "+changed+(p.intent&&p.intent.reason?" · "+p.intent.reason:"")));
+      if(p.capabilities){var gaps=(p.capabilities.required_missing||[]).concat((p.capabilities.any_of_missing||[]).map(function(g){return g.join(" or ");}));left.appendChild(node("div","small",p.capabilities.ready?"All required provider connections are verified":("Unverified providers: "+gaps.join(", "))));}
       var controls=node("div","deal-meta");
       if(p.state==="running"){controls.appendChild(lifecycleButton(p.id,"pause","Pause","mini-button"));controls.appendChild(lifecycleButton(p.id,"stop","Stop","mini-button"));}
       else if(p.state==="paused"){controls.appendChild(lifecycleButton(p.id,"resume","Resume","mini-button"));controls.appendChild(lifecycleButton(p.id,"stop","Stop","mini-button"));}
@@ -169,6 +170,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;colo
     (p.capabilities||[]).forEach(function(c){meta.appendChild(node("span","tag",c));});
     if(p.account)meta.appendChild(node("span","tag","account: "+p.account));
     card.appendChild(meta);
+    if((p.consumers||[]).length)card.appendChild(node("div","small","Consumed by: "+p.consumers.join(", ")));
     card.appendChild(node("div","small",p.last_verified_at?"Last verified "+new Date(Number(p.last_verified_at)*1000).toLocaleString():"No successful provider verification yet"));
     if((p.missing_env||[]).length)card.appendChild(node("div","small","Missing requirements: "+p.missing_env.join(", ")));
     if(p.reason)card.appendChild(node("div","small",p.reason));
@@ -184,7 +186,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;colo
     if(p.docs){var link=node("a","small","Provider setup ↗");link.href=p.docs;link.target="_blank";link.rel="noopener noreferrer";details.appendChild(link);}
     card.appendChild(details);
     var actions=node("div","deal-meta");actions.style.marginTop="9px";
-    actions.appendChild(connButton(p.mode==="oauth"?"Connect":"Setup",function(){
+    actions.appendChild(connButton(p.mode==="oauth"?"Connect":p.keyless?"Keyless":"Setup",function(){
       var note=byId("connections-note");
       if(p.mode==="oauth"&&p.can_connect){note.textContent="Redirecting to "+p.name+" to authorize…";location.assign("/dashboard/connections/"+encodeURIComponent(p.id)+"/start");return;}
       note.textContent=p.connect_hint||("Add "+((p.env||[]).join(", "))+" in Cloudflare → Workers → Settings → Variables and Secrets.");
@@ -206,6 +208,12 @@ table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;colo
     var list=(data&&data.providers)||[];
     if(!list.length){host.appendChild(node("div","empty","No providers are registered."));}
     list.forEach(function(p){host.appendChild(connectionCard(p));});
+    var projects=(data&&data.projects)||[];
+    var incomplete=projects.filter(function(p){return !p.ready;});
+    if(incomplete.length){
+      var gaps=incomplete.map(function(p){var missing=(p.required_missing||[]).concat((p.any_of_missing||[]).map(function(g){return g.join(" or ");}));return p.label+" ("+missing.join(", ")+")";});
+      host.appendChild(node("div","small","Projects with unverified requirements: "+gaps.join("; ")));
+    }
     var s=(data&&data.summary)||{};
     var pill=byId("connections-summary");
     var blocked=(s.blocked||[]).length, verified=(s.verified||[]).length;

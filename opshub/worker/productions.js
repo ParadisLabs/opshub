@@ -128,7 +128,11 @@ export function dashboardAuthResponse(ctx) {
 }
 
 export function registerProductionRoutes(app, deps) {
-  const { ensureTables, recordJob, verifySignature, dispatchGitHub, projectBlock, HTTP_UNAVAILABLE } = deps;
+  const {
+    ensureTables, recordJob, verifySignature, dispatchGitHub, projectBlock, HTTP_UNAVAILABLE,
+    checkSignedWrite, takeLimit, rateLimitKey, rateLimitBody,
+    projectCapabilities, capabilityWarnings,
+  } = deps;
 
   async function readSignedGet(ctx, key) {
     const secret = ctx.env.HUB_WEBHOOK_SECRET;
@@ -142,8 +146,17 @@ export function registerProductionRoutes(app, deps) {
     const raw = await ctx.req.text();
     const secret = ctx.env.HUB_WEBHOOK_SECRET;
     if (!secret) return { error: ctx.json(HTTP_UNAVAILABLE, 503) };
-    const ok = await verifySignature(raw, ctx.req.header("x-hub-signature-256") || "", secret);
-    if (!ok) return { error: ctx.json({ error: "invalid signature" }, 401) };
+    const signature = ctx.req.header("x-hub-signature-256") || "";
+    // Timestamped signatures get a replay window; legacy body-only signatures
+    // keep working so existing studios do not break during rollout.
+    const checked = checkSignedWrite
+      ? await checkSignedWrite({
+        verifySignature, raw, signature,
+        timestamp: ctx.req.header("x-hub-timestamp") || "",
+        secret,
+      })
+      : { ok: await verifySignature(raw, signature, secret) };
+    if (!checked.ok) return { error: ctx.json({ error: checked.error || "invalid signature" }, 401) };
     try {
       return { body: JSON.parse(raw) };
     } catch (e) {
@@ -195,6 +208,12 @@ export function registerProductionRoutes(app, deps) {
       return ctx.json({ error: "unsupported schema_version" }, 400);
     try {
       await ensureTables(ctx.env.DB);
+      const limit = takeLimit
+        ? await takeLimit(ctx.env.DB, { key: rateLimitKey("signed-job-create", studio), limit: 120, windowS: 60 })
+        : { allowed: true };
+      if (!limit.allowed) {
+        return ctx.json(rateLimitBody(limit, "job create"), 429, { "retry-after": String(limit.retry_after_s) });
+      }
       const r = await createProduction(ctx.env.DB, {
         job_id: jobId, studio, topic: body.topic, status: body.status || "dispatched",
         stage: body.stage, progress: body.progress, detail: body.detail,
@@ -321,9 +340,18 @@ export function registerProductionRoutes(app, deps) {
       // request arrives signed from another service rather than the dashboard.
       const blocked = projectBlock ? await projectBlock(ctx.env.DB, STUDIO_REPO[studio]) : null;
       if (blocked) return ctx.json(blocked, 423);
+      const limit = takeLimit
+        ? await takeLimit(ctx.env.DB, { key: rateLimitKey("signed-dispatch", studio), limit: 30, windowS: 60 })
+        : { allowed: true };
+      if (!limit.allowed) {
+        return ctx.json(rateLimitBody(limit, "signed dispatch"), 429, { "retry-after": String(limit.retry_after_s) });
+      }
+      const capabilities = projectCapabilities ? await projectCapabilities(ctx.env.DB, STUDIO_REPO[studio]) : null;
+      const warnings = capabilityWarnings ? capabilityWarnings(capabilities) : [];
       const created = await createProduction(ctx.env.DB, {
         job_id: jobId, studio, topic: body.topic, status: "dispatched", stage: "research",
-        detail: `dispatch requested by ${body.requested_by || "api"}`,
+        detail: `dispatch requested by ${body.requested_by || "api"}` +
+          (warnings.length ? ` (${warnings.join("; ")})` : ""),
       });
       let ok = false;
       try {
@@ -342,6 +370,8 @@ export function registerProductionRoutes(app, deps) {
       return ctx.json({
         status: ok ? "dispatched" : "dispatch_failed", created: created.created,
         job_id: jobId, accepted: false,
+        capabilities: capabilities || null,
+        warnings,
         note: "dispatch is not a production; wait for studio status updates",
       });
     } catch (e) {
