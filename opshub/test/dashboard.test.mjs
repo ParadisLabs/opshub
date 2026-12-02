@@ -501,4 +501,32 @@ describe("dashboard", () => {
     assert.equal(res.status, 200);
     await res.text();
   });
+  test("dashboard can cancel an active workflow only after verifying repository ownership", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = { DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password", HUB_GITHUB_TOKEN: "test-github-token" };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const previousFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, options = {}) => {
+      const target = String(url);
+      calls.push({ target, method: options.method || "GET" });
+      if (target.endsWith("/actions/runs/123")) {
+        return new Response(JSON.stringify({ status: "in_progress", repository: { full_name: "ParadisLabs/faceless-studio" } }), {
+          status: 200, headers: { "content-type": "application/json" },
+        });
+      }
+      if (target.endsWith("/actions/runs/123/cancel")) return new Response("", { status: 202 });
+      throw new Error("unexpected GitHub request: " + target);
+    };
+    try {
+      const response = await app.request("/dashboard/workflows/faceless-studio/123/cancel", { method: "POST", headers }, env);
+      assert.equal(response.status, 202);
+      const data = await response.json();
+      assert.equal(data.ok, true);
+      assert.ok(calls.some((call) => call.method === "POST" && call.target.endsWith("/actions/runs/123/cancel")));
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
 });
