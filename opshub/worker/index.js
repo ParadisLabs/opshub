@@ -182,6 +182,7 @@ async function dispatchGitHubDetailed(token, repo, eventType, payload) {
             "User-Agent": "OpsHub",
           },
           body: JSON.stringify({ event_type: eventType, client_payload: payload || {} }),
+          signal: AbortSignal.timeout(10000),
         }
       );
       if (resp.ok) return { ok: true, status: resp.status, attempts: attempt };
@@ -1245,11 +1246,12 @@ async function repoStatuses(ctx) {
         const run = j.workflow_runs && j.workflow_runs[0];
         return run
           ? {
-              repo: name, wf: run.name || "?", state: run.status,
+              repo: name, controls_enabled: REPO_NAMES.includes(name), wf: run.name || "?", state: run.status,
               result: run.conclusion || (run.status === "in_progress" ? "running" : "-"),
+              run_id: run.id, event: run.event || "", branch: run.head_branch || "",
               at: run.updated_at, url: run.html_url,
             }
-          : { repo: name, wf: "-", state: "none", result: "no runs", at: "", url: "" };
+          : { repo: name, controls_enabled: REPO_NAMES.includes(name), wf: "-", state: "none", result: "no runs", at: "", url: "" };
       } catch (e) {
         return { repo: name, wf: "-", state: "error", result: String(e).slice(0, 60), at: "", url: "" };
       }
@@ -2888,6 +2890,10 @@ app.get("/dashboard/data", async (ctx) => {
       workflow: run.wf || "—",
       state: run.state || "unknown",
       result: run.result || "unknown",
+      run_id: run.run_id || null,
+      controls_enabled: run.controls_enabled === true,
+      event: run.event || "",
+      branch: run.branch || "",
       updated_at: run.at || null,
       url: run.url || null,
       last_activity: lastActivity.get(run.repo) || lastActivity.get(activityAliases[run.repo] || "") || null,
@@ -3046,6 +3052,113 @@ app.post("/dashboard/publish-request", async (ctx) => {
       ? "Publish request recorded. No upload or external dispatch was attempted; platform authorization and publisher setup are still required."
       : "This publish request already exists. No duplicate was created and no upload was attempted.",
   }, created ? 202 : 200);
+});
+
+app.post("/dashboard/workflows/:repo/:runId/cancel", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const repo = String(ctx.req.param("repo") || "");
+  const runId = String(ctx.req.param("runId") || "");
+  if (!/^[A-Za-z0-9_.-]{1,100}$/.test(repo) || !/^\d{1,20}$/.test(runId)) {
+    return ctx.json({ error: "Unknown repository or workflow run" }, 400);
+  }
+  if (!REPO_NAMES.includes(repo)) {
+    return ctx.json({ error: "Workflow controls are restricted to configured ParadisLabs projects" }, 404);
+  }
+  const token = String(ctx.env.HUB_GITHUB_TOKEN || "");
+  if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN is not configured" }, 503);
+  try {
+    const run = await ghGet("/repos/ParadisLabs/" + repo + "/actions/runs/" + runId, token);
+    if (run.repository?.full_name !== "ParadisLabs/" + repo) {
+      return ctx.json({ error: "Workflow run does not belong to this repository" }, 403);
+    }
+    if (!["queued", "in_progress", "waiting", "requested", "pending"].includes(String(run.status))) {
+      return ctx.json({ error: "Workflow is not active; current state is " + String(run.status || "unknown") }, 409);
+    }
+    const response = await fetch("https://api.github.com/repos/ParadisLabs/" + repo + "/actions/runs/" + runId + "/cancel", {
+      method: "POST",
+      headers: { Authorization: "token " + token, Accept: "application/vnd.github+json", "User-Agent": "OpsHub" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return ctx.json({ error: "GitHub rejected workflow cancellation (HTTP " + response.status + "). Check Actions write permission." }, response.status === 403 ? 403 : 502);
+    await recordJob(ctx.env.DB, {
+      job_id: "workflow-cancel:" + repo + ":" + runId, service: repo,
+      kind: "workflow_control", status: "cancel_requested",
+      detail: "Operator requested cancellation of GitHub Actions run " + runId,
+    });
+    return ctx.json({ ok: true, run_id: Number(runId), message: "Workflow cancellation requested. Refresh to confirm its final state." }, 202);
+  } catch (error) {
+    return ctx.json({ error: "Workflow cancellation failed: " + String(error).slice(0, 160) }, 502);
+  }
+});
+
+app.post("/dashboard/workflows/:repo/:runId/retry", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; new workflow retries are blocked." }, 423);
+  }
+  const repo = String(ctx.req.param("repo") || "");
+  const runId = String(ctx.req.param("runId") || "");
+  if (!/^[A-Za-z0-9_.-]{1,100}$/.test(repo) || !/^\d{1,20}$/.test(runId)) {
+    return ctx.json({ error: "Unknown repository or workflow run" }, 400);
+  }
+  if (!REPO_NAMES.includes(repo)) {
+    return ctx.json({ error: "Workflow controls are restricted to configured ParadisLabs projects" }, 404);
+  }
+  const token = String(ctx.env.HUB_GITHUB_TOKEN || "");
+  if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN is not configured" }, 503);
+  try {
+    const run = await ghGet("/repos/ParadisLabs/" + repo + "/actions/runs/" + runId, token);
+    if (run.repository?.full_name !== "ParadisLabs/" + repo) {
+      return ctx.json({ error: "Workflow run does not belong to this repository" }, 403);
+    }
+    if (run.status !== "completed" || !["failure", "timed_out"].includes(String(run.conclusion || ""))) {
+      return ctx.json({ error: "Only failed or timed-out completed workflows can be retried" }, 409);
+    }
+    const response = await fetch("https://api.github.com/repos/ParadisLabs/" + repo + "/actions/runs/" + runId + "/rerun-failed-jobs", {
+      method: "POST",
+      headers: { Authorization: "token " + token, Accept: "application/vnd.github+json", "User-Agent": "OpsHub" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return ctx.json({ error: "GitHub rejected retry (HTTP " + response.status + "). Check Actions write permission." }, response.status === 403 ? 403 : 502);
+    await recordJob(ctx.env.DB, {
+      job_id: "workflow-retry:" + repo + ":" + runId, service: repo,
+      kind: "workflow_control", status: "retry_requested",
+      detail: "Operator requested retry of failed jobs for GitHub Actions run " + runId,
+    });
+    return ctx.json({ ok: true, run_id: Number(runId), message: "Retry of failed jobs requested. Refresh to follow the new attempt." }, 202);
+  } catch (error) {
+    return ctx.json({ error: "Workflow retry failed: " + String(error).slice(0, 160) }, 502);
+  }
+});
+
+app.post("/dashboard/icc/run", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; new engine dispatches are blocked." }, 423);
+  }
+  const token = String(ctx.env.HUB_GITHUB_TOKEN || "");
+  if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN is not configured" }, 503);
+  const result = await dispatchGitHubDetailed(token, "icc-engine", "icc.run", {
+    requested_by: "dashboard", mode: "shadow", reason: "operator-triggered dashboard shadow run",
+    approval_required: true, live_trading_enabled: false,
+  });
+  await recordJob(ctx.env.DB, {
+    job_id: "icc-dashboard-run:" + nowSec(), service: "icc-engine",
+    kind: "operator_dispatch", status: result.ok ? "dispatched" : "dispatch_failed",
+    detail: result.ok ? "Operator triggered ICC shadow/paper workflow; live orders remain disabled"
+      : "ICC dispatch failed: " + String(result.error || result.status).slice(0, 120),
+  });
+  if (!result.ok) return ctx.json({ error: "ICC shadow dispatch failed", detail: result.error || result.status }, 502);
+  return ctx.json({ ok: true, message: "ICC shadow/paper workflow dispatched. No live order can be placed." }, 202);
 });
 
 app.post("/dashboard/stop", async (ctx) => {

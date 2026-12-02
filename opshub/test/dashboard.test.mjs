@@ -62,7 +62,9 @@ describe("dashboard", () => {
       assert.ok(html.includes('data-view-target="' + view + '"'), "missing navigation view: " + view);
       assert.ok(html.includes('data-view="' + view + '"'), "missing view panel: " + view);
     }
-    assert.ok(html.includes("function showView(name)"), "navigation should switch between views");
+    for (const marker of ["function showView(name)", "Cancel workflow", "Retry failed jobs", "Run ICC shadow scan", "dashboard/icc/run", "dashboard/workflows/", "e.controls_enabled&&e.run_id"]) {
+      assert.ok(html.includes(marker), "missing navigation or operator control marker: " + marker);
+    }
     assert.ok(html.includes("function renderIccStatus(engines)"), "Trading & ICC view should report actual ICC workflow telemetry");
     assert.ok(html.includes("not a live quote"), "Trading & ICC view must not imply live market data or execution");
   });
@@ -501,4 +503,103 @@ describe("dashboard", () => {
     assert.equal(res.status, 200);
     await res.text();
   });
+  test("dashboard can cancel an active workflow only after verifying repository ownership", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = { DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password", HUB_GITHUB_TOKEN: "test-github-token" };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const previousFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, options = {}) => {
+      const target = String(url);
+      calls.push({ target, method: options.method || "GET" });
+      if (target.endsWith("/actions/runs/123")) {
+        return new Response(JSON.stringify({ status: "in_progress", repository: { full_name: "ParadisLabs/faceless-studio" } }), {
+          status: 200, headers: { "content-type": "application/json" },
+        });
+      }
+      if (target.endsWith("/actions/runs/123/cancel")) return new Response("", { status: 202 });
+      throw new Error("unexpected GitHub request: " + target);
+    };
+    try {
+      const response = await app.request("/dashboard/workflows/faceless-studio/123/cancel", { method: "POST", headers }, env);
+      assert.equal(response.status, 202);
+      const data = await response.json();
+      assert.equal(data.ok, true);
+      assert.ok(calls.some((call) => call.method === "POST" && call.target.endsWith("/actions/runs/123/cancel")));
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
+
+  test("workflow controls reject repositories outside the configured project set", async () => {
+    const env = {
+      DB: d1(new DatabaseSync(":memory:")),
+      DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token",
+    };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const response = await app.request("/dashboard/workflows/unrelated-repository/123/cancel", { method: "POST", headers }, env);
+    assert.equal(response.status, 404);
+    assert.match((await response.json()).error, /configured ParadisLabs projects/);
+  });
+
+  test("global stop blocks workflow retries before contacting GitHub", async () => {
+    const env = {
+      DB: d1(new DatabaseSync(":memory:")),
+      DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token",
+    };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const stopped = await app.request("/dashboard/stop", { method: "POST", headers }, env);
+    assert.equal(stopped.status, 200);
+    const previousFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; throw new Error("GitHub must not be called while global stop is active"); };
+    try {
+      const response = await app.request("/dashboard/workflows/faceless-studio/123/retry", { method: "POST", headers }, env);
+      assert.equal(response.status, 423);
+      assert.equal(calls, 0);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
+  test("workflow retry re-runs failed jobs only after verifying ownership and failure state", async () => {
+    const env = {
+      DB: d1(new DatabaseSync(":memory:")),
+      DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token",
+    };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const previousFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, options = {}) => {
+      const target = String(url);
+      calls.push({ target, method: options.method || "GET" });
+      if (target.endsWith("/actions/runs/321")) {
+        return new Response(JSON.stringify({
+          status: "completed",
+          conclusion: "failure",
+          repository: { full_name: "ParadisLabs/faceless-studio" },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (target.endsWith("/actions/runs/321/rerun-failed-jobs") && options.method === "POST") {
+        return new Response("", { status: 201 });
+      }
+      throw new Error("unexpected GitHub request: " + target);
+    };
+    try {
+      const response = await app.request("/dashboard/workflows/faceless-studio/321/retry", { method: "POST", headers }, env);
+      assert.equal(response.status, 202);
+      assert.equal((await response.json()).ok, true);
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0].method, "GET");
+      assert.equal(calls[1].method, "POST");
+      assert.ok(calls[1].target.endsWith("/rerun-failed-jobs"));
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
 });
