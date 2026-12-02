@@ -151,7 +151,7 @@ jobs:
             });
           '
 
-- name: Verify dashboard access and live snapshot
+      - name: Verify dashboard access and live snapshot
         env:
           OPSHUB_BASE_URL: https://opshub.landryparadis012.workers.dev
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
