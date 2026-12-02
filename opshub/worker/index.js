@@ -38,6 +38,20 @@ import {
 } from "./productions.js";
 import { dashboardHtml } from "./dashboard.js";
 import { registerFileRoutes } from "./files.js";
+import {
+  PROJECTS,
+  STALE_AFTER_S,
+  actionToState,
+  buildLifecycle,
+  intentBlock,
+  intentKey,
+  lifecycleSummary,
+  normalizeIntent,
+  projectById,
+  projectForRepo,
+  projectForStudio,
+  staleJobsFor,
+} from "./lifecycle.js";
 
 const app = new Hono();
 const VERSION = "3.4.0";
@@ -240,6 +254,45 @@ async function globalStopEnabled(db) {
 async function setGlobalStop(db, enabled) {
   await kvSet(db, "global_stop", enabled ? "true" : "false");
   return enabled;
+}
+
+// --- per-project operator intent ------------------------------------------
+// Persisted in D1 so a redeploy, isolate restart or scheduler sweep cannot
+// quietly reactivate a project the operator paused or stopped.
+async function readProjectIntent(db, projectId) {
+  if (!db || !projectId) return normalizeIntent(null);
+  try {
+    return normalizeIntent(await kvGet(db, intentKey(projectId)));
+  } catch (e) {
+    return normalizeIntent(null);
+  }
+}
+
+async function readProjectIntents(db) {
+  const intents = {};
+  for (const project of PROJECTS) intents[project.id] = await readProjectIntent(db, project.id);
+  return intents;
+}
+
+async function dispatchBlockedByProject(db, repo) {
+  const project = projectForRepo(repo);
+  if (!project || !db) return null;
+  const intent = await readProjectIntent(db, project.id);
+  const reason = intentBlock(intent);
+  return reason ? { error: reason, project: project.id, state: intent.state } : null;
+}
+
+async function loadLifecycle(db) {
+  const [intents, jobs, productions] = await Promise.all([
+    readProjectIntents(db),
+    db.prepare("SELECT job_id, service, status, detail, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 200").all(),
+    db.prepare("SELECT job_id, studio, topic, status, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 100").all(),
+  ]);
+  return buildLifecycle({
+    intents,
+    jobs: jobs.results || [],
+    productions: productions.results || [],
+  });
 }
 
 // R2 access lives in ./files.js: the old helpers here used Buffer, which does
@@ -2874,6 +2927,7 @@ app.get("/dashboard/data", async (ctx) => {
       });
     }
     const deals = [...dealMap.values()].sort((a, b) => b.updated_at - a.updated_at).slice(0, 20);
+    const lifecycleView = await loadLifecycle(ctx.env.DB);
     const weather = await getWeather(ctx, settings);
     const lastActivity = new Map();
     for (const job of jobs.results || []) {
@@ -2939,7 +2993,20 @@ app.get("/dashboard/data", async (ctx) => {
           updated_at: row.updated_at, published_at: row.published_at,
         })),
       },
-      safety: { global_stop: await globalStopEnabled(ctx.env.DB), publishing_enabled: false, live_trading_enabled: false, unattended_purchases_enabled: false },
+      lifecycle: (() => {
+        const view = lifecycleView;
+        return {
+          generated_at: view.generated_at,
+          stale_after_s: view.stale_after_s,
+          summary: lifecycleSummary(view),
+          projects: view.projects,
+        };
+      })(),
+      safety: {
+        global_stop: await globalStopEnabled(ctx.env.DB),
+        publishing_enabled: false, live_trading_enabled: false, unattended_purchases_enabled: false,
+        project_states: Object.fromEntries(lifecycleView.projects.map((p) => [p.id, p.state])),
+      },
     });
   } catch (e) {
     console.error("Dashboard snapshot failed:", e);
@@ -3021,6 +3088,12 @@ app.post("/dashboard/publish-request", async (ctx) => {
   if (qa.verdict !== "pass" || qa.synthetic === true || qa.publishable !== true ||
       (Array.isArray(qa.blocking_failures) && qa.blocking_failures.length)) {
     return ctx.json({ error: "QA must explicitly pass and mark the episode publishable; synthetic or blocked content is rejected." }, 409);
+  }
+  const productionProject = projectForStudio(production.studio);
+  const productionIntent = await readProjectIntent(ctx.env.DB, productionProject && productionProject.id);
+  const productionBlocked = intentBlock(productionIntent);
+  if (productionBlocked) {
+    return ctx.json({ error: productionBlocked, project: productionProject && productionProject.id, state: productionIntent.state }, 423);
   }
   const expectedRepo = STUDIO_REPO[production.studio];
   const runMatch = String(production.output || "").match(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/actions\/runs\/\d+$/);
@@ -3189,6 +3262,117 @@ app.post("/dashboard/resume", async (ctx) => {
   return ctx.json({ ok: true, global_stop: false, message: "Manual dispatch unlocked. Nothing has been started automatically." });
 });
 
+async function lifecycleSnapshot(ctx) {
+  const view = await loadLifecycle(ctx.env.DB);
+  return ctx.json({
+    generated_at: view.generated_at,
+    stale_after_s: view.stale_after_s,
+    summary: lifecycleSummary(view),
+    projects: view.projects.map((row) => ({
+      ...row,
+      actions: ["start", "pause", "resume", "stop"],
+      recoverable: row.stale_jobs.length > 0,
+    })),
+  });
+}
+
+// Read per-project lifecycle state. No action is ever taken by a GET.
+app.get("/dashboard/lifecycle", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  return lifecycleSnapshot(ctx);
+});
+
+// Set persisted operator intent for one project. This never starts, pauses or
+// cancels a running workflow: it only records what the operator wants and
+// blocks later dispatches while the project is paused or stopped.
+app.post("/dashboard/lifecycle/:id", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const project = projectById(ctx.req.param("id"));
+  if (!project) return ctx.json({ error: "Unknown project" }, 404);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  const nextState = actionToState(body.action);
+  if (!nextState) {
+    return ctx.json({ error: "action must be one of start, pause, resume or stop" }, 400);
+  }
+  await ensureTables(ctx.env.DB);
+  const previous = await readProjectIntent(ctx.env.DB, project.id);
+  const intent = {
+    state: nextState,
+    changed_at: nowSec(),
+    changed_by: "dashboard",
+    reason: String(body.reason || "").slice(0, 300),
+  };
+  await kvSet(ctx.env.DB, intentKey(project.id), JSON.stringify(intent));
+  await recordJob(ctx.env.DB, {
+    job_id: "lifecycle:" + project.id + ":" + intent.changed_at,
+    service: project.repo,
+    kind: "lifecycle",
+    status: nextState,
+    detail: "Operator set " + project.id + " from " + previous.state + " to " + nextState +
+      " (persisted; no workflow was started or cancelled)",
+  });
+  return ctx.json({
+    ok: true,
+    project: project.id,
+    previous: previous.state,
+    state: nextState,
+    intent,
+    message: "Operator intent saved. " + (nextState === "running"
+      ? "New dispatches are allowed again; nothing was started automatically."
+      : "New dispatches for this project are blocked until you resume or start it."),
+  });
+});
+
+// Close stale rows for a project. This is the only path that may finish work a
+// studio abandoned without a status update.
+app.post("/dashboard/lifecycle/:id/recover", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const project = projectById(ctx.req.param("id"));
+  if (!project) return ctx.json({ error: "Unknown project" }, 404);
+  await ensureTables(ctx.env.DB);
+  const view = await loadLifecycle(ctx.env.DB);
+  const stale = staleJobsFor(view, project.id);
+  if (!stale.length) {
+    return ctx.json({ ok: true, project: project.id, recovered: 0, message: "No stale jobs to recover." });
+  }
+  const active = "('dispatched','accepted','running','queued','in_progress','quality_review','awaiting_approval')";
+  const detail = "Marked stale by operator: no status update for over " +
+    Math.floor(STALE_AFTER_S / 3600) + " hours";
+  let recovered = 0;
+  for (const job of stale) {
+    const jobsUpdate = await ctx.env.DB.prepare(
+      "UPDATE jobs SET status='failed', detail=?, updated_at=? WHERE job_id=? AND status IN " + active
+    ).bind(detail, nowSec(), job.job_id).run();
+    const changes = Number((jobsUpdate.meta && jobsUpdate.meta.changes) || 0);
+    recovered += changes;
+    if (!changes) {
+      const prodUpdate = await ctx.env.DB.prepare(
+        "UPDATE productions SET status='failed', detail=?, updated_at=? WHERE job_id=? AND status IN " + active
+      ).bind(detail, nowSec(), job.job_id).run();
+      recovered += Number((prodUpdate.meta && prodUpdate.meta.changes) || 0);
+    }
+  }
+  await recordJob(ctx.env.DB, {
+    job_id: "lifecycle-recover:" + project.id + ":" + nowSec(),
+    service: project.repo,
+    kind: "lifecycle_recover",
+    status: "success",
+    detail: "Operator closed " + recovered + " stale job(s) for " + project.id,
+  });
+  return ctx.json({
+    ok: true, project: project.id, recovered,
+    message: "Recovered " + recovered + " stale job(s). Recovery marks them failed; it does not re-run them.",
+  });
+});
+
 app.post("/dashboard/sync/flip", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
@@ -3197,6 +3381,8 @@ app.post("/dashboard/sync/flip", async (ctx) => {
   if (await globalStopEnabled(ctx.env.DB)) {
     return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
   }
+  const flipBlocked = await dispatchBlockedByProject(ctx.env.DB, "business-flip-");
+  if (flipBlocked) return ctx.json(flipBlocked, 423);
   // Read the canonical saved state through the existing OpsHub GitHub token.
   // This avoids depending on a possibly stale repo-level webhook secret and
   // never starts Apify discovery, seller contact, purchases or Telegram polling.
@@ -3279,6 +3465,12 @@ app.post("/dashboard/produce", async (ctx) => {
   const repo = STUDIO_REPO[studio];
   const target = Object.values(DISPATCH_TARGETS).find((item) => item.repo === repo);
   if (!target) return ctx.json({ error: "Studio dispatch target is unavailable" }, 503);
+  const project = projectForRepo(repo);
+  const projectIntent = await readProjectIntent(ctx.env.DB, project && project.id);
+  const projectBlocked = intentBlock(projectIntent);
+  if (projectBlocked) {
+    return ctx.json({ error: projectBlocked, project: project && project.id, state: projectIntent.state }, 423);
+  }
   const cutoff = nowSec() - 600;
   const active = await ctx.env.DB.prepare(
     "SELECT job_id FROM productions WHERE studio = ? AND status IN ('dispatched','accepted','running','quality_review','awaiting_approval') AND created_at >= ? ORDER BY created_at DESC LIMIT 1"
@@ -3541,6 +3733,7 @@ registerProductionRoutes(app, {
   recordJob,
   verifySignature,
   dispatchGitHub,
+  projectBlock: dispatchBlockedByProject,
   HTTP_UNAVAILABLE,
 });
 

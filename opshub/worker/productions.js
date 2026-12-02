@@ -128,7 +128,7 @@ export function dashboardAuthResponse(ctx) {
 }
 
 export function registerProductionRoutes(app, deps) {
-  const { ensureTables, recordJob, verifySignature, dispatchGitHub, HTTP_UNAVAILABLE } = deps;
+  const { ensureTables, recordJob, verifySignature, dispatchGitHub, projectBlock, HTTP_UNAVAILABLE } = deps;
 
   async function readSignedGet(ctx, key) {
     const secret = ctx.env.HUB_WEBHOOK_SECRET;
@@ -317,6 +317,10 @@ export function registerProductionRoutes(app, deps) {
     if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN not configured" }, 400);
     try {
       await ensureTables(ctx.env.DB);
+      // A paused or stopped project must refuse new dispatches even when the
+      // request arrives signed from another service rather than the dashboard.
+      const blocked = projectBlock ? await projectBlock(ctx.env.DB, STUDIO_REPO[studio]) : null;
+      if (blocked) return ctx.json(blocked, 423);
       const created = await createProduction(ctx.env.DB, {
         job_id: jobId, studio, topic: body.topic, status: "dispatched", stage: "research",
         detail: `dispatch requested by ${body.requested_by || "api"}`,

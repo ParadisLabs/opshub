@@ -91,6 +91,28 @@ The hub is authority over all 5 repos. Adding a new repo is one config entry in 
 | `/delete <id>` | Cancel a reminder (final — [⏹ Stop] button) |
 | `/forget flip:XYZ` | Forget a flip broker reminder chain |
 
+## Per-project lifecycle control
+
+Each registered project has persisted operator intent in D1 (`kv` key
+`lifecycle:<project>`). Intent survives deploys, isolate restarts and scheduler
+sweeps, so a paused or stopped project cannot be reactivated by a refresh or a
+sweep.
+
+| Route | Method | Purpose |
+|---|---|---|
+| `/dashboard/lifecycle` | GET | Project list with intent, active/stale counts and last activity. Read-only. |
+| `/dashboard/lifecycle/:id` | POST | `{"action":"start"\|"resume"\|"pause"\|"stop"}`. Records intent and an audit row; never starts or cancels a workflow. |
+| `/dashboard/lifecycle/:id/recover` | POST | Marks stale rows failed. The only path that closes work a studio abandoned without a status update. |
+
+Dispatches for a paused (`423`) or stopped (`423`) project are refused by
+`/dashboard/produce`, `/dashboard/sync/flip`, `/dashboard/publish-request` and
+the signed `/dispatch` production contract. A project's state never affects
+another project's dispatches; the global emergency stop remains separate.
+
+A status that claims work is in flight but has not been updated for four hours
+is reported as **stale**, not running, and is excluded from the active count.
+Recovery marks the row failed — it does not silently re-run it.
+
 ## Stability posture
 
 > "a broken hub cannot kill a render" — the studios say. The hub is designed so that:

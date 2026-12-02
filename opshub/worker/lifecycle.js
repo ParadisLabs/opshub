@@ -1,0 +1,202 @@
+/**
+ * Per-project lifecycle control.
+ *
+ * Operator intent is persisted in D1 `kv` under `lifecycle:<project>` so a
+ * deploy, isolate restart or scheduler sweep can never silently reactivate a
+ * project the operator paused or stopped. Intent is advisory to dispatch
+ * routes only: it never starts a job, never cancels a running workflow and
+ * never touches the global emergency stop.
+ *
+ * Stale detection is deliberate: an active status whose row has not been
+ * updated for longer than STALE_AFTER_S is reported as stale, not running.
+ * A stale row is only closed by an explicit operator recovery call.
+ */
+
+export const PROJECT_STATES = ["running", "paused", "stopped"];
+
+export const PROJECTS = [
+  { id: "opshub", label: "OpsHub control plane", repo: "opshub", kind: "platform" },
+  { id: "faceless-studio", label: "TrendScope · English studio", repo: "faceless-studio", kind: "studio" },
+  { id: "faceless-turkce-studio", label: "True Crime · Turkish studio", repo: "faceless-turkce-studio", kind: "studio" },
+  { id: "deep-history-studio", label: "Deep History studio", repo: "deep-history-studio", kind: "studio" },
+  { id: "icc-engine", label: "ICC engine · paper/shadow", repo: "icc-engine", kind: "engine" },
+  { id: "business-flip-", label: "Business Flip broker", repo: "business-flip-", kind: "engine" },
+  { id: "rwanda-crypto-access-platform", label: "Rwanda access platform · simulation", repo: "rwanda-crypto-access-platform", kind: "platform" },
+];
+
+// Studio identifiers used by the production contract map onto their projects.
+export const STUDIO_PROJECT = {
+  trendscope: "faceless-studio",
+  "true-crime": "faceless-turkce-studio",
+  "deep-history": "deep-history-studio",
+};
+
+// Statuses that claim work is still in flight. `awaiting_approval` is included
+// because an approval request that never returns is exactly the silent stall
+// this module exists to surface.
+export const ACTIVE_JOB_STATUSES = new Set([
+  "dispatched", "accepted", "running", "queued", "in_progress",
+  "quality_review", "awaiting_approval",
+]);
+
+// Four hours without a status update is not a healthy render.
+export const STALE_AFTER_S = 4 * 60 * 60;
+
+export function projectById(id) {
+  return PROJECTS.find((p) => p.id === id) || null;
+}
+
+export function projectForRepo(repo) {
+  return PROJECTS.find((p) => p.repo === repo) || null;
+}
+
+export function projectForStudio(studio) {
+  const id = STUDIO_PROJECT[String(studio || "").trim().toLowerCase()];
+  return id ? projectById(id) : null;
+}
+
+export function intentKey(projectId) {
+  return "lifecycle:" + String(projectId);
+}
+
+export function normalizeIntent(raw) {
+  let value = raw;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch (_) { value = null; }
+  }
+  const state = value && PROJECT_STATES.includes(value.state) ? value.state : "running";
+  return {
+    state,
+    changed_at: Number(value && value.changed_at) || null,
+    changed_by: String((value && value.changed_by) || "unknown").slice(0, 80),
+    reason: String((value && value.reason) || "").slice(0, 300),
+  };
+}
+
+/** Returns a human-readable reason when dispatch must be refused. */
+export function intentBlock(intent) {
+  const state = normalizeIntent(intent).state;
+  if (state === "paused") return "This project is paused by the operator; new dispatches are blocked until it is resumed.";
+  if (state === "stopped") return "This project is stopped by the operator; new dispatches are blocked until it is started.";
+  return null;
+}
+
+export function isActiveStatus(status) {
+  return ACTIVE_JOB_STATUSES.has(String(status || "").toLowerCase());
+}
+
+export function jobIsStale(job, nowS = Math.floor(Date.now() / 1000), staleAfterS = STALE_AFTER_S) {
+  if (!job || !isActiveStatus(job.status)) return false;
+  const updated = Number(job.updated_at) || 0;
+  if (!updated) return false;
+  return nowS - updated > staleAfterS;
+}
+
+function emptyProjectRow(project, intent) {
+  return {
+    id: project.id,
+    label: project.label,
+    repo: project.repo,
+    kind: project.kind,
+    state: intent.state,
+    intent,
+    active_jobs: 0,
+    failed_jobs: 0,
+    stale_jobs: [],
+    last_activity: null,
+    blocked: intentBlock(intent) !== null,
+  };
+}
+
+/**
+ * Build the lifecycle view from already-read rows.
+ * @param {{intents?: Record<string, any>, jobs?: any[], productions?: any[], nowS?: number, staleAfterS?: number}} input
+ */
+export function buildLifecycle({ intents = {}, jobs = [], productions = [], nowS = Math.floor(Date.now() / 1000), staleAfterS = STALE_AFTER_S } = {}) {
+  const byProject = new Map();
+  for (const project of PROJECTS) {
+    byProject.set(project.id, emptyProjectRow(project, normalizeIntent(intents[project.id])));
+  }
+
+  const touch = (row, at) => {
+    if (!row) return;
+    const ts = Number(at) || 0;
+    if (ts && (!row.last_activity || ts > row.last_activity)) row.last_activity = ts;
+  };
+
+  for (const job of jobs) {
+    const project = projectForRepo(job.service) || projectById(job.service);
+    if (!project) continue;
+    const row = byProject.get(project.id);
+    touch(row, job.updated_at || job.created_at);
+    if (isActiveStatus(job.status)) row.active_jobs += 1;
+    if (String(job.status || "").toLowerCase() === "failed") row.failed_jobs += 1;
+    if (jobIsStale(job, nowS, staleAfterS)) {
+      row.stale_jobs.push({
+        job_id: String(job.job_id || ""),
+        status: String(job.status || ""),
+        updated_at: Number(job.updated_at) || null,
+        detail: String(job.detail || "").slice(0, 200),
+      });
+      // A stale row is not running work; it must not also count as active.
+      row.active_jobs = Math.max(0, row.active_jobs - 1);
+    }
+  }
+
+  for (const production of productions) {
+    const project = projectForStudio(production.studio);
+    if (!project) continue;
+    const row = byProject.get(project.id);
+    touch(row, production.updated_at || production.created_at);
+    if (isActiveStatus(production.status)) row.active_jobs += 1;
+    if (String(production.status || "").toLowerCase() === "failed") row.failed_jobs += 1;
+    if (jobIsStale(production, nowS, staleAfterS)) {
+      row.stale_jobs.push({
+        job_id: String(production.job_id || ""),
+        status: String(production.status || ""),
+        updated_at: Number(production.updated_at) || null,
+        detail: String(production.topic || "").slice(0, 200),
+      });
+      row.active_jobs = Math.max(0, row.active_jobs - 1);
+    }
+  }
+
+  const list = PROJECTS.map((project) => byProject.get(project.id));
+  return { generated_at: nowS, stale_after_s: staleAfterS, projects: list };
+}
+
+export function lifecycleSummary(view) {
+  const list = (view && view.projects) || [];
+  const states = { running: 0, paused: 0, stopped: 0 };
+  let stale = 0;
+  let active = 0;
+  let failed = 0;
+  for (const row of list) {
+    if (Object.prototype.hasOwnProperty.call(states, row.state)) states[row.state] += 1;
+    stale += row.stale_jobs.length;
+    active += row.active_jobs;
+    failed += row.failed_jobs;
+  }
+  return { total: list.length, states, stale, active, failed, blocked: list.filter((row) => row.blocked).length };
+}
+
+/** True when the action would change persisted intent. */
+export function actionToState(action) {
+  switch (String(action || "").trim().toLowerCase()) {
+    case "start":
+    case "resume":
+      return "running";
+    case "pause":
+      return "paused";
+    case "stop":
+      return "stopped";
+    default:
+      return null;
+  }
+}
+
+/** Stale rows belonging to one project, ready to be closed by an operator. */
+export function staleJobsFor(view, projectId) {
+  const row = ((view && view.projects) || []).find((item) => item.id === projectId);
+  return row ? row.stale_jobs : [];
+}
