@@ -38,6 +38,15 @@ import {
 } from "./productions.js";
 import { dashboardHtml } from "./dashboard.js";
 import { registerFileRoutes } from "./files.js";
+import { connections } from "./connections.js";
+import {
+  WEATHER_RETRIES,
+  WEATHER_TIMEOUT_MS,
+  WEATHER_TTL_S,
+  fetchWeather,
+  weatherSettings,
+  weatherView,
+} from "./weather.js";
 import {
   PROJECTS,
   STALE_AFTER_S,
@@ -54,7 +63,7 @@ import {
 } from "./lifecycle.js";
 
 const app = new Hono();
-const VERSION = "3.4.0";
+const VERSION = "3.5.0";
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
   { name: "faceless-studio", event: "opshub.synthetic_test" },
@@ -86,7 +95,6 @@ function canonTarget(value) {
   return Object.prototype.hasOwnProperty.call(DISPATCH_TARGETS, key) ? key : null;
 }
 const REPORT_TTL_S = 900;
-const WEATHER_TTL_S = 21600;
 const FF_TTL_S = 21600;
 const HEADLINES_TTL_S = 1800;
 const DEFAULT_SETTINGS = {
@@ -139,6 +147,114 @@ app.get("/dashboard", async (ctx) => {
       "permissions-policy": "camera=(), microphone=(), geolocation=()",
     },
   });
+});
+
+// ---------------- weather · independent of telemetry ----------------
+// The weather card must survive a broken GitHub/D1 telemetry path, so it has
+// its own endpoint, its own bounded Open-Meteo call and an explicit offline
+// state. It never returns a fabricated observation.
+app.get("/dashboard/weather", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  let settings = { ...DEFAULT_SETTINGS };
+  if (ctx.env.DB) {
+    try {
+      await ensureTables(ctx.env.DB);
+      settings = await getSettings(ctx.env.DB);
+    } catch (e) { /* settings are optional; the Nicosia default stands */ }
+  }
+  const s = weatherSettings(settings);
+  const view = await loadWeather(ctx.env, settings);
+  return ctx.json(
+    {
+      generated_at: nowSec(),
+      location: { place: s.place, timezone: s.tz, lat: s.lat, lon: s.lon },
+      clock: { timezone: s.tz, place: s.place, independent: true },
+      weather: view,
+    },
+    200,
+    { "cache-control": "no-store" },
+  );
+});
+
+// ---------------- connections centre ----------------
+// Every route requires the operator dashboard credential. OAuth start and
+// callback additionally validate a single-use state row; token material never
+// leaves the Worker.
+function sameOriginRequest(ctx) {
+  const origin = ctx.req.header("origin");
+  if (!origin) return true;
+  try {
+    return new URL(origin).origin === new URL(ctx.req.url).origin;
+  } catch (e) {
+    return false;
+  }
+}
+
+function connectionReturn(ctx, providerId, result, message) {
+  const q = new URLSearchParams({
+    connection: providerId,
+    result,
+    message: String(message || "").slice(0, 300),
+  });
+  return ctx.redirect(`/dashboard?${q.toString()}`, 303);
+}
+
+app.get("/dashboard/connections", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  try {
+    let origin = "";
+    try { origin = new URL(ctx.req.url).origin; } catch (e) { origin = ""; }
+    const data = await connections.list(ctx.env, { origin });
+    return ctx.json(data, 200, { "cache-control": "no-store" });
+  } catch (e) {
+    console.error("Connections listing failed:", e);
+    return ctx.json({ error: "connection store unavailable" }, 500);
+  }
+});
+
+app.get("/dashboard/connections/:id/start", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const out = await connections.start({
+    env: ctx.env,
+    providerId: ctx.req.param("id"),
+    requestUrl: ctx.req.url,
+  });
+  if (out.redirect) return ctx.redirect(out.redirect, 302);
+  return ctx.json({ error: out.error, missing_env: out.missing_env || [], setup: out.setup || [] }, out.status || 400);
+});
+
+app.get("/dashboard/connections/:id/callback", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const providerId = ctx.req.param("id");
+  let query = {};
+  try {
+    query = Object.fromEntries(new URL(ctx.req.url).searchParams.entries());
+  } catch (e) { query = {}; }
+  const out = await connections.finish({ env: ctx.env, providerId, query, requestUrl: ctx.req.url });
+  if (out.error) return connectionReturn(ctx, providerId, "error", out.error);
+  // The redirect carries a result label and a message only — never a code,
+  // state or token.
+  return connectionReturn(ctx, providerId, out.result || "connected", out.message || "Connection updated.");
+});
+
+app.post("/dashboard/connections/:id/verify", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!sameOriginRequest(ctx)) return ctx.json({ error: "cross-origin request refused" }, 403);
+  const out = await connections.verify({ env: ctx.env, providerId: ctx.req.param("id") });
+  return ctx.json(out, out.status || 200, { "cache-control": "no-store" });
+});
+
+app.post("/dashboard/connections/:id/disconnect", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!sameOriginRequest(ctx)) return ctx.json({ error: "cross-origin request refused" }, 403);
+  const out = await connections.disconnect({ env: ctx.env, providerId: ctx.req.param("id") });
+  return ctx.json(out, out.status || 200, { "cache-control": "no-store" });
 });
 
 // ---------------- helpers ----------------
@@ -299,7 +415,22 @@ async function loadLifecycle(db) {
 // not exist in the Workers runtime, so they would have thrown on first use.
 
 // ---------------- D1: tables ----------------
+// DDL used to run on every dashboard request. Memoised per database binding so
+// a warm isolate pays for schema checks once, and a failure is retried rather
+// than cached forever.
+const TABLES_READY = new WeakMap();
 async function ensureTables(db) {
+  const ready = TABLES_READY.get(db);
+  if (ready) return ready;
+  const run = _ensureTables(db).catch((e) => {
+    TABLES_READY.delete(db);
+    throw e;
+  });
+  TABLES_READY.set(db, run);
+  return run;
+}
+
+async function _ensureTables(db) {
   await db
     .prepare(
       "CREATE TABLE IF NOT EXISTS dispatched (id INTEGER PRIMARY KEY AUTOINCREMENT, dedup_key TEXT UNIQUE, repo TEXT, series TEXT, episode TEXT, dispatched_at TEXT)"
@@ -615,46 +746,45 @@ function feelFor(maxC) {
   return "freezing — keep plans indoors";
 }
 
-async function getWeather(ctx, settings) {
-  const db = ctx.env.DB;
-  let stale = null;
-  try {
-    const raw = await kvGet(db, "weather");
-    if (raw) {
-      const w = JSON.parse(raw);
-      if (w.lat === settings.lat && w.tz === settings.tz) {
-        stale = w;
-        if (Date.now() / 1000 - w.t < WEATHER_TTL_S) return w;
+/**
+ * One weather read, independent of every telemetry source.
+ *
+ * A D1 observation younger than the TTL is reused; otherwise Open-Meteo is
+ * asked with a bounded timeout and one retry. A failure falls back to a
+ * labelled cached observation or reports an explicit unavailable state. The
+ * function never throws and never fabricates a reading.
+ */
+async function loadWeather(env, settings) {
+  const now = Math.floor(Date.now() / 1000);
+  const s = weatherSettings(settings);
+  let cached = null;
+  if (env.DB) {
+    try {
+      const raw = await kvGet(env.DB, "weather");
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && parsed.today && parsed.lat === s.lat && parsed.tz === s.tz) {
+        cached = { observation: parsed, cached_at: Number(parsed.t) || 0 };
       }
-    }
-  } catch (e) { /* refetch below */ }
-  try {
-    const url =
-      `https://api.open-meteo.com/v1/forecast?latitude=${settings.lat}&longitude=${settings.lon}` +
-      `&current=temperature_2m,weather_code,wind_speed_10m` +
-      `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
-      `&timezone=${encodeURIComponent(settings.tz)}&forecast_days=3`;
-    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    const j = await r.json();
-    const w = {
-      t: Date.now() / 1000, lat: settings.lat, tz: settings.tz,
-      cur: j.current || null,
-      today: {
-        max: j.daily.temperature_2m_max[0], min: j.daily.temperature_2m_min[0],
-        rain: j.daily.precipitation_probability_max?.[0] ?? 0, code: j.daily.weather_code[0],
-      },
-      tom: {
-        max: j.daily.temperature_2m_max[1], min: j.daily.temperature_2m_min[1],
-        rain: j.daily.precipitation_probability_max?.[1] ?? 0, code: j.daily.weather_code[1],
-      },
-    };
-    try { await kvSet(db, "weather", w); } catch (e) { /* cache best-effort */ }
-    return w;
-  } catch (e) {
-    // A stale but location-matched observation is more useful than blank
-    // telemetry when the free weather endpoint is temporarily unavailable.
-    return stale;
+    } catch (e) { /* a cache read is best-effort */ }
   }
+  if (cached && now - cached.cached_at < WEATHER_TTL_S) {
+    const fresh = weatherView({ result: { ok: true, observation: cached.observation }, cached: null, now });
+    return { ...fresh, source: "d1-cache", age_s: Math.max(0, now - cached.cached_at) };
+  }
+  const result = await fetchWeather(s, { timeoutMs: WEATHER_TIMEOUT_MS, retries: WEATHER_RETRIES });
+  if (result.ok) {
+    if (env.DB) {
+      try { await kvSet(env.DB, "weather", result.observation); } catch (e) { /* cache best-effort */ }
+    }
+    return weatherView({ result, cached: null, now });
+  }
+  return weatherView({ result, cached, now });
+}
+
+// Telegram and the daily report still want the observation itself.
+async function getWeather(ctx, settings) {
+  const view = await loadWeather(ctx.env, settings);
+  return view.observation || null;
 }
 
 function weatherLine(w, settings) {
@@ -1265,18 +1395,33 @@ async function areaText(q) {
 }
 
 // ---------------- report data (REAL, cached) ----------------
-async function repoStatuses(ctx) {
+/**
+ * GitHub workflow signals with a hard time budget.
+ *
+ * This used to be awaited with no deadline while the browser aborted at 15s,
+ * which is exactly how the dashboard could sit on "Connecting / Waiting for
+ * telemetry". The work now races a budget: a slow or rate-limited GitHub
+ * returns the last cached rows (or nothing) with `degraded: true` instead of
+ * failing the whole snapshot.
+ */
+async function loadEngineSignal(ctx, opts = {}) {
   const db = ctx.env.DB;
   const token = ctx.env.HUB_GITHUB_TOKEN;
   const owner = ctx.env.GITHUB_OWNER || "ParadisLabs";
-  if (!token) return null;
+  const budgetMs = Math.max(1000, Number(opts.budgetMs) || 9000);
+  const startedAt = Date.now();
+  if (!token) return { rows: null, source: "unconfigured", age_s: null, degraded: false };
+  let cached = null;
   try {
     const hit = await kvGet(db, "repostatus");
     if (hit) {
       const parsed = JSON.parse(hit);
-      if (Date.now() / 1000 - parsed.t < REPORT_TTL_S) return parsed.data;
+      const age = Math.max(0, Math.floor(Date.now() / 1000 - parsed.t));
+      cached = { rows: parsed.data, age_s: age };
+      if (age < REPORT_TTL_S) return { rows: parsed.data, source: "cache", age_s: age, degraded: false };
     }
   } catch (e) { /* cache miss is fine */ }
+  const work = (async () => {
   // Discover every repository in the organization so the command centre
   // grows with the user's projects instead of enforcing a fixed business count.
   let names = REPO_NAMES.slice();
@@ -1314,7 +1459,29 @@ async function repoStatuses(ctx) {
   try {
     await kvSet(db, "repostatus", { t: Date.now() / 1000, data: out });
   } catch (e) { /* cache write is best-effort */ }
-  return out;
+    return out;
+  })().catch(() => null);
+
+  const fresh = await Promise.race([
+    work,
+    new Promise((resolve) => setTimeout(() => resolve(null), budgetMs)),
+  ]);
+  if (fresh && fresh.length) {
+    // Every repository erroring means GitHub is unreachable or rate-limited;
+    // that is degraded telemetry, not six healthy "error" engines.
+    const allFailed = fresh.every((row) => row.state === "error");
+    if (!allFailed) return { rows: fresh, source: "live", age_s: 0, degraded: false };
+    if (cached) return { rows: cached.rows, source: "cache", age_s: cached.age_s, degraded: true };
+    return { rows: fresh, source: "unavailable", age_s: null, degraded: true };
+  }
+  if (cached) return { rows: cached.rows, source: "cache", age_s: cached.age_s, degraded: true };
+  return { rows: null, source: "unknown", age_s: null, degraded: true };
+}
+
+// Telegram/report paths only need the rows; the dashboard uses the signal.
+async function repoStatuses(ctx) {
+  const signal = await loadEngineSignal(ctx, { budgetMs: Number(ctx.env.ENGINE_BUDGET_MS) || 9000 });
+  return signal.rows || [];
 }
 
 function ago(iso) {
@@ -2852,8 +3019,9 @@ app.get("/dashboard/data", async (ctx) => {
   try {
     await ensureTables(ctx.env.DB);
     const settings = await getSettings(ctx.env.DB);
-    const [engineRuns, jobCounts, productionCounts, jobs, productions, flipEvents, reminders, platformPosts] = await Promise.all([
-      repoStatuses(ctx),
+    const [engineSignal, jobCounts, productionCounts, jobs, productions, flipEvents, reminders, platformPosts] = await Promise.all([
+      loadEngineSignal(ctx, { budgetMs: Number(ctx.env.ENGINE_BUDGET_MS) || 6000 })
+        .catch(() => ({ rows: null, source: "unknown", age_s: null, degraded: true })),
       ctx.env.DB.prepare("SELECT kind, status, COUNT(*) AS count FROM jobs GROUP BY kind, status").all(),
       ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM productions GROUP BY status").all(),
       ctx.env.DB.prepare("SELECT job_id, service, kind, status, detail, url, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 40").all(),
@@ -2928,7 +3096,6 @@ app.get("/dashboard/data", async (ctx) => {
     }
     const deals = [...dealMap.values()].sort((a, b) => b.updated_at - a.updated_at).slice(0, 20);
     const lifecycleView = await loadLifecycle(ctx.env.DB);
-    const weather = await getWeather(ctx, settings);
     const lastActivity = new Map();
     for (const job of jobs.results || []) {
       const key = String(job.service || "unknown");
@@ -2936,8 +3103,8 @@ app.get("/dashboard/data", async (ctx) => {
     }
 
     const activityAliases = { "business-flip-": "flip", "icc-engine": "icc" };
-    const statusRows = engineRuns && engineRuns.length
-      ? engineRuns
+    const statusRows = engineSignal && Array.isArray(engineSignal.rows) && engineSignal.rows.length
+      ? engineSignal.rows
       : REPO_NAMES.map((repo) => ({ repo, wf: "—", state: "unknown", result: "unknown", at: null, url: null }));
     const engines = statusRows.map((run) => ({
       repo: run.repo,
@@ -2955,15 +3122,11 @@ app.get("/dashboard/data", async (ctx) => {
     return ctx.json({
       generated_at: nowSec(),
       location: { place: settings.place, timezone: settings.tz, lat: settings.lat, lon: settings.lon },
-      weather: weather ? {
-        temperature_c: weather.cur?.temperature_2m ?? null,
-        wind_kmh: weather.cur?.wind_speed_10m ?? null,
-        code: weather.cur?.weather_code ?? weather.today?.code ?? null,
-        today_max_c: weather.today?.max ?? null,
-        today_min_c: weather.today?.min ?? null,
-        rain_probability: weather.today?.rain ?? null,
-        updated_at: weather.t || null,
-      } : null,
+      // Weather is deliberately absent: the card reads /dashboard/weather so a
+      // slow Open-Meteo response can never hold the telemetry snapshot.
+      engines_source: engineSignal.source,
+      engines_age_s: engineSignal.age_s,
+      engines_degraded: engineSignal.degraded === true,
       engines,
       tasks: {
         ...counts,

@@ -48,6 +48,15 @@ Set each with `wrangler secret put <NAME>` from `opshub/` (or Sites → Secrets)
 | `D1_DATABASE_ID` | deploy-time injection; never committed | deploy environment |
 | `R2_BUCKET_NAME` | R2 bucket for renders/manifests (default `files`) | deploy environment |
 | `RETENTION_DAYS` | manual retention window (default 90); approved jobs preserved | Worker var/secret |
+| `CONNECTIONS_ENCRYPTION_KEY` | base64 of 32 random bytes; AES-GCM key for provider tokens. Without it the Connections Centre refuses OAuth instead of storing plaintext | Worker |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud OAuth 2.0 Web client with YouTube Data API v3 | Worker |
+| `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | TikTok developer app with Login Kit | Worker |
+| `META_APP_ID`, `META_APP_SECRET` | Meta app with Facebook Login and Instagram Graph API | Worker |
+| `POSTIZ_API_URL`, `POSTIZ_API_KEY` | self-hosted Postiz instance | Worker |
+| `RENDER_API_KEY` | Render API key (services + Rwanda demo) | Worker |
+| `OANDA_API_TOKEN`, `OANDA_ACCOUNT_ID` | OANDA practice host, read-only | Worker |
+| `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET` | eBay Browse API asking-price context | Worker |
+| `HUB_PUBLIC_URL` | optional; pins the OAuth redirect origin behind a custom domain | Worker var |
 
 Repository variables already in `wrangler.jsonc`: `GITHUB_OWNER`, `FILES_BUCKET`.
 
@@ -71,8 +80,26 @@ npx wrangler@4 d1 execute DB --remote \
   --command "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
 ```
 
-Expected: `dispatched, events, jobs, kv, productions, reminders, tgacks` plus
-`sqlite_sequence`.
+Expected: `dispatched, events, jobs, kv, productions, reminders, tgacks,
+`connections, connection_states, connection_events` plus `sqlite_sequence`.
+
+### Connections Centre registration
+
+Before advertising a provider as connectable, register its exact redirect URI in
+the provider's app settings:
+
+```
+https://<worker-host>/dashboard/connections/<provider-id>/callback
+```
+
+`<provider-id>` is `google-youtube`, `tiktok` or `meta`. The card shows the exact
+URL for the running origin. Generate the encryption key once and keep it stable —
+rotating it invalidates stored grants (they must be reauthorized, never silently
+decrypted with a new key):
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
 
 ## 4. Deploy the hub
 

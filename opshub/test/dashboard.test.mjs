@@ -44,7 +44,7 @@ describe("dashboard", () => {
     assert.equal(res.headers.get("cache-control"), "no-store");
     const html = await res.text();
     for (const marker of ["Live Command Centre", "Weather", "System pulse", "Engine health",
-                          "Business Flip", "Studio launchpad", "Run synthetic video test", "API &amp; service connections", "Repository-level credentials &amp; login setup", "renderApiReadiness", "api-readiness", "Approve next stage", "Publishing desk", "Queue publish request", "Actual upload disabled", "No platform upload", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
+                          "Business Flip", "Studio launchpad", "Run synthetic video test", "Connections Centre", "renderConnections", "connectionCard", "connectionAction", "Approve next stage", "Publishing desk", "Queue publish request", "Actual upload disabled", "No platform upload", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
       assert.ok(html.includes(marker), "missing marker: " + marker);
     }
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
@@ -104,7 +104,7 @@ describe("dashboard", () => {
     const res = await app.request("/dashboard/data", { headers }, env);
     assert.equal(res.status, 200);
     const data = await res.json();
-    for (const key of ["location", "weather", "engines", "tasks", "productions", "deals", "reminders", "publishing", "safety"]) {
+    for (const key of ["location", "engines", "engines_degraded", "engines_source", "tasks", "productions", "deals", "reminders", "publishing", "safety"]) {
       assert.ok(Object.prototype.hasOwnProperty.call(data, key), "missing snapshot section: " + key);
     }
     assert.equal(data.safety.live_trading_enabled, false);
@@ -602,4 +602,26 @@ describe("dashboard", () => {
     }
   });
 
+});
+
+describe("responsive layout", () => {
+  test("keeps desktop, tablet and mobile breakpoints with wrapping connection controls", async () => {
+    const res = await app.request("/dashboard", {
+      headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" },
+    }, { DB: d1(new DatabaseSync(":memory:")), DASHBOARD_PASSWORD: "dashboard-test-password" });
+    const html = await res.text();
+    for (const marker of [
+      "@media(max-width:950px)",
+      "@media(max-width:560px)",
+      ".engine-grid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}",
+      ".deal-meta{display:flex;gap:8px;flex-wrap:wrap",
+      ".view-nav{display:flex;gap:8px;overflow-x:auto",
+      ".control-row{align-items:stretch}",
+    ]) {
+      assert.ok(html.includes(marker), "missing responsive rule: " + marker);
+    }
+    assert.ok(html.includes('class="grid engine-grid" id="connections"'), "connection cards share the responsive engine grid");
+    assert.ok(html.includes("min-width:0"), "grid children must be allowed to shrink");
+    assert.ok(!html.includes("width:1200px"), "no fixed pixel layout that would overflow a phone");
+  });
 });

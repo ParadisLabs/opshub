@@ -113,6 +113,78 @@ A status that claims work is in flight but has not been updated for four hours
 is reported as **stale**, not running, and is excluded from the active count.
 Recovery marks the row failed — it does not silently re-run it.
 
+## Weather and clock (independent of telemetry)
+
+The command centre's weather card and clock do **not** depend on the telemetry
+snapshot. A slow or failing GitHub call can no longer leave them stuck on
+"Waiting for telemetry":
+
+| Route | Method | Behaviour |
+|---|---|---|
+| `/dashboard/weather` | GET | Open-Meteo forecast for Nicosia (`35.1856, 33.3823`, `Europe/Nicosia`), 4 s timeout, one retry for network/5xx/429 only, D1 cache used only as a labelled fallback. |
+| `/dashboard/data` | GET | Telemetry only. Engine signals race a 6 s budget (`ENGINE_BUDGET_MS`); a slow GitHub returns cached rows with `engines_degraded: true` instead of failing the snapshot. |
+
+The response is always explicit about what it knows:
+
+- `weather.state = "live"` — a fresh observation from Open-Meteo.
+- `weather.state = "cached"` — an older observation, with `age_s` and the live failure reason.
+- `weather.state = "unavailable"` — no observation; the card shows the reason and retries after 60 s.
+
+The clock renders from the device clock in `Europe/Nicosia` **before** any
+request, keeps ticking if every API fails, and never reads the snapshot.
+
+**Diagnosis of the old "CONNECTING / Waiting for telemetry" stall:** the browser
+aborts `/dashboard/data` after 15 s, while the server awaited `repoStatuses()`
+(one GitHub workflow call per repository, 7 s timeout each) and then Open-Meteo
+inside the same response. On a cold cache a slow GitHub minute exceeded the
+client budget, so the page never reached its first successful render. The
+engine signal now has its own deadline and weather has its own endpoint.
+
+## Connections Centre
+
+One place to authorize a provider once, verify it with a real API call, and let
+every ParadisLabs project reuse the same connection.
+
+| Route | Method | Purpose |
+|---|---|---|
+| `/dashboard/connections` | GET | Per-provider card state: authorized/verified/blocked, account, granted scopes, capabilities, last verification, missing requirements. No token material. |
+| `/dashboard/connections/:id/start` | GET | Creates a single-use OAuth state (10 min), PKCE S256 and nonce, then redirects to the provider. Refuses with `409` when app credentials or the encryption key are missing. |
+| `/dashboard/connections/:id/callback` | GET | Validates state (unknown/replayed/expired/provider-mismatch refused), verifies the nonce, exchanges the code, encrypts the tokens and redirects back to `/dashboard` with a result label. |
+| `/dashboard/connections/:id/verify` | POST | Refreshes an expiring token, then performs a real provider call. Updates `last_verified_at` only on success. |
+| `/dashboard/connections/:id/disconnect` | POST | Revokes at the provider where the API supports it, then always deletes the local row. |
+
+### Required Worker secrets
+
+| Secret | Purpose |
+|---|---|
+| `CONNECTIONS_ENCRYPTION_KEY` | Base64 of 32 random bytes. Without it, OAuth storage is **blocked** — there is no plaintext fallback. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud OAuth 2.0 Web client + YouTube Data API v3. |
+| `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | TikTok developer app with Login Kit. |
+| `META_APP_ID`, `META_APP_SECRET` | Meta app with Facebook Login + Instagram Graph API. |
+| `POSTIZ_API_URL`, `POSTIZ_API_KEY` | Self-hosted Postiz instance and API key. |
+| `RENDER_API_KEY` | Render API key (services and the Rwanda demo service). |
+| `HUB_GITHUB_TOKEN` | Fine-grained token: Actions read/write, Contents read. |
+| `GROQ_API_KEY`, `GEMINI_API_KEY` | Studio AI providers. |
+| `TELEGRAM_BOT_TOKEN` (+ `TELEGRAM_CHAT_ID`, `TELEGRAM_WEBHOOK_SECRET`) | Operator alerts. |
+| `OANDA_API_TOKEN`, `OANDA_ACCOUNT_ID` | Practice host, read-only account and candles. No order endpoints are ever called. |
+| `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET` | eBay Browse API asking-price context. |
+| `HUB_PUBLIC_URL` | Optional, pins the OAuth redirect origin when the Worker is behind a custom domain. |
+
+Register the exact redirect URI shown on each card:
+`https://<worker-host>/dashboard/connections/<provider>/callback`.
+
+### Security model
+
+- OAuth state is 256-bit, provider-bound, single-use and expires after 10 minutes; consumption is a conditional `UPDATE`, so concurrent callbacks cannot both win.
+- PKCE S256 for Google and TikTok; the nonce is checked against the returned `id_token`.
+- Access and refresh tokens are sealed with AES-GCM and bound to their provider via additional authenticated data. A ciphertext moved to another row fails to decrypt.
+- The dashboard, logs and redirects never receive a token, code or state value; tests assert this against the API JSON and the D1 rows.
+- Secret-mode providers keep the credential in the Worker secret store. "Connect" explains exactly what to add and where; "Verify" is a real provider call, so a present key is never presented as a working connection.
+- Every mutation is `POST`, requires the operator credential and refuses a cross-origin `Origin`.
+
+Connecting a provider grants a capability only. It never dispatches a workflow,
+publishes, trades or purchases, and page load never starts anything.
+
 ## Stability posture
 
 > "a broken hub cannot kill a render" — the studios say. The hub is designed so that:
