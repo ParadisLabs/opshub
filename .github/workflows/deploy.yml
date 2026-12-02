@@ -101,6 +101,17 @@ jobs:
           HUB_WEBHOOK_SECRET: ${{ secrets.HUB_WEBHOOK_SECRET }}
           HUB_CRON_SECRET: ${{ secrets.HUB_CRON_SECRET }}
           HUB_GITHUB_TOKEN: ${{ secrets.OPSHUB_GITHUB_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          TIKTOK_CLIENT_KEY: ${{ secrets.TIKTOK_CLIENT_KEY }}
+          TIKTOK_CLIENT_SECRET: ${{ secrets.TIKTOK_CLIENT_SECRET }}
+          TIKTOK_REFRESH_TOKEN: ${{ secrets.TIKTOK_REFRESH_TOKEN }}
+          META_APP_ID: ${{ secrets.META_APP_ID }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          POSTIZ_API_URL: ${{ secrets.POSTIZ_API_URL }}
+          POSTIZ_API_KEY: ${{ secrets.POSTIZ_API_KEY }}
         run: |
           set -euo pipefail
           put_secret() {
@@ -122,6 +133,26 @@ jobs:
             echo "::warning::HUB_CRON_SECRET is not configured in GitHub Actions; scheduled /sweep and /report-tick calls require this secret to be provisioned directly in the Worker."
           fi
           put_secret HUB_GITHUB_TOKEN "$HUB_GITHUB_TOKEN"
+          put_optional_secret() {
+            local name="$1"
+            local value="$2"
+            if [[ -n "$value" ]]; then
+              put_secret "$name" "$value"
+            else
+              echo "::notice::$name is not configured; its integration will remain disconnected."
+            fi
+          }
+          put_optional_secret YOUTUBE_CLIENT_ID "$YOUTUBE_CLIENT_ID"
+          put_optional_secret YOUTUBE_CLIENT_SECRET "$YOUTUBE_CLIENT_SECRET"
+          put_optional_secret YOUTUBE_REFRESH_TOKEN "$YOUTUBE_REFRESH_TOKEN"
+          put_optional_secret TIKTOK_CLIENT_KEY "$TIKTOK_CLIENT_KEY"
+          put_optional_secret TIKTOK_CLIENT_SECRET "$TIKTOK_CLIENT_SECRET"
+          put_optional_secret TIKTOK_REFRESH_TOKEN "$TIKTOK_REFRESH_TOKEN"
+          put_optional_secret META_APP_ID "$META_APP_ID"
+          put_optional_secret META_APP_SECRET "$META_APP_SECRET"
+          put_optional_secret META_ACCESS_TOKEN "$META_ACCESS_TOKEN"
+          put_optional_secret POSTIZ_API_URL "$POSTIZ_API_URL"
+          put_optional_secret POSTIZ_API_KEY "$POSTIZ_API_KEY"
 
       - name: Verify authenticated OpsHub runtime readiness
         env:
