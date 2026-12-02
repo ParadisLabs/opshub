@@ -44,7 +44,7 @@ describe("dashboard", () => {
     assert.equal(res.headers.get("cache-control"), "no-store");
     const html = await res.text();
     for (const marker of ["Live Command Centre", "Weather", "System pulse", "Engine health",
-                          "Business Flip", "Studio launchpad", "Run synthetic video test", "Approve next stage", "Publishing desk", "Queue publish request", "Actual upload disabled", "No platform upload", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
+                          "Business Flip", "Studio launchpad", "Run synthetic video test", "API &amp; service connections", "Repository-level credentials &amp; login setup", "renderApiReadiness", "api-readiness", "Approve next stage", "Publishing desk", "Queue publish request", "Actual upload disabled", "No platform upload", "Sync saved deals", "Emergency stop", "Resume manual controls", "Recent operations", "Operational safeguards"]) {
       assert.ok(html.includes(marker), "missing marker: " + marker);
     }
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
@@ -465,6 +465,28 @@ describe("dashboard", () => {
     assert.equal(missing.status, 200);
     const missingBody = await missing.json();
     assert.equal(missingBody.cron_auth_configured, false);
+  });
+
+  test("API readiness reports credential presence without exposing secret values", async () => {
+    const env = {
+      DASHBOARD_PASSWORD: "dashboard-test-password",
+      GROQ_API_KEY: "groq-secret-never-return-this",
+      HUB_WEBHOOK_SECRET: "hub-secret-never-return-this",
+      YOUTUBE_CLIENT_ID: "youtube-client-id",
+    };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const res = await app.request("/api-readiness", { headers }, env);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.verified, false);
+    assert.deepEqual(data.operational, []);
+    const byName = Object.fromEntries(data.providers.map((p) => [p.name, p]));
+    assert.equal(byName.groq.state, "configured");
+    assert.equal(byName.youtube.state, "not_configured");
+    assert.ok(byName.youtube.missing_env.includes("YOUTUBE_CLIENT_SECRET"));
+    assert.equal(byName.postiz.state, "not_configured");
+    assert.ok(!JSON.stringify(data).includes("groq-secret-never-return-this"));
+    assert.ok(!JSON.stringify(data).includes("hub-secret-never-return-this"));
   });
 
   test("dashboard performs no server-side fetches", async () => {
