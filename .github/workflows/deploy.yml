@@ -208,6 +208,8 @@ jobs:
           grep -q 'data-view-target="overview"' /tmp/opshub-dashboard.html
           grep -q 'data-view-target="publishing"' /tmp/opshub-dashboard.html
 
+          grep -q 'API &amp; service connections' /tmp/opshub-dashboard.html
+          grep -q 'id="api-integrations"' /tmp/opshub-dashboard.html
           data_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 60 \
             --output /tmp/opshub-dashboard.json --write-out '%{http_code}' \
             -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/data")"
@@ -235,4 +237,25 @@ jobs:
             throw new Error("Publishing must remain disabled and not ready");
           }
           console.log("OpsHub dashboard authentication, HTML, D1-backed snapshot and safety flags passed.");
+          NODE
+
+          readiness_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 30 \
+            --output /tmp/opshub-api-readiness.json --write-out '%{http_code}' \
+            -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/api-readiness")"
+          if [[ "$readiness_status" != "200" ]]; then
+            echo "::error::Authenticated /api-readiness returned HTTP $readiness_status."
+            exit 1
+          fi
+
+          node - /tmp/opshub-api-readiness.json <<'NODE'
+          const fs = require("node:fs");
+          const data = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const names = new Set((data.providers || []).map(p => p.name));
+          for (const name of ["groq", "gemini", "cloudflare-ai", "youtube", "tiktok", "meta", "postiz", "telegram", "github-actions", "convex-cron", "opshub"]) {
+            if (!names.has(name)) throw new Error("API readiness is missing provider: " + name);
+          }
+          if (data.verified !== false || !Array.isArray(data.operational) || data.operational.length !== 0) {
+            throw new Error("Credential presence must not be reported as operational verification");
+          }
+          console.log("OpsHub API readiness route and provider inventory passed (credential presence only).");
           NODE
