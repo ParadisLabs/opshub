@@ -152,6 +152,39 @@ jobs:
           put_optional_secret POSTIZ_API_URL "$POSTIZ_API_URL"
           put_optional_secret POSTIZ_API_KEY "$POSTIZ_API_KEY"
 
+      - name: Verify signed ICC acknowledgement bridge
+        env:
+          OPSHUB_BASE_URL: https://opshub.landryparadis012.workers.dev
+          HUB_WEBHOOK_SECRET: ${{ secrets.HUB_WEBHOOK_SECRET }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import hmac
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          base = os.environ["OPSHUB_BASE_URL"].rstrip("/")
+          secret = os.environ["HUB_WEBHOOK_SECRET"]
+          body = json.dumps({"op": "list"}).encode("utf-8")
+          signature = "sha256=" + hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+          request = urllib.request.Request(
+              base + "/acks", data=body, method="POST",
+              headers={"Content-Type": "application/json", "x-hub-signature-256": signature},
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  payload = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as error:
+              raise SystemExit(
+                  "Signed ICC acknowledgement bridge returned HTTP %s; verify D1 and HUB_WEBHOOK_SECRET." % error.code
+              )
+          if not isinstance(payload, dict) or not isinstance(payload.get("acks"), list):
+              raise SystemExit("Signed ICC acknowledgement bridge returned an invalid response.")
+          print("Signed ICC acknowledgement bridge healthy; queued actions: %d" % len(payload["acks"]))
+          PY
+
       - name: Verify authenticated OpsHub runtime readiness
         env:
           OPSHUB_BASE_URL: https://opshub.landryparadis012.workers.dev
@@ -208,6 +241,9 @@ jobs:
 
           grep -q 'API &amp; service connections' /tmp/opshub-dashboard.html
           grep -q 'id="api-integrations"' /tmp/opshub-dashboard.html
+          grep -q 'id="icc-run"' /tmp/opshub-dashboard.html
+          grep -q 'Cancel workflow' /tmp/opshub-dashboard.html
+          grep -q 'Retry failed jobs' /tmp/opshub-dashboard.html
           data_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 60 \
             --output /tmp/opshub-dashboard.json --write-out '%{http_code}' \
             -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/data")"
@@ -224,6 +260,9 @@ jobs:
           }
           if (!Array.isArray(data.engines) || !data.tasks || typeof data.tasks !== "object") {
             throw new Error("Dashboard snapshot is missing engine or task telemetry");
+          }
+          if (!data.engines.some(row => row.controls_enabled === true)) {
+            throw new Error("Dashboard has no controllable project workflow telemetry");
           }
           if (typeof data.safety?.global_stop !== "boolean" ||
               data.safety.publishing_enabled !== false ||
