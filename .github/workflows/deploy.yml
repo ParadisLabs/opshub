@@ -249,7 +249,7 @@ jobs:
           const fs = require("node:fs");
           const data = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
           const names = new Set((data.providers || []).map(p => p.name));
-          for (const name of ["groq", "gemini", "cloudflare-ai", "youtube", "tiktok", "meta", "postiz", "telegram", "github-actions", "convex-cron", "opshub"]) {
+          for (const name of ["groq", "wikimedia", "internet-archive", "wikipedia", "youtube", "tiktok", "meta", "postiz", "telegram", "github-actions", "convex-cron", "opshub"]) {
             if (!names.has(name)) throw new Error("API readiness is missing provider: " + name);
           }
           if (data.verified !== false || !Array.isArray(data.operational) || data.operational.length !== 0) {
