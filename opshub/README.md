@@ -133,12 +133,21 @@ The response is always explicit about what it knows:
 The clock renders from the device clock in `Europe/Nicosia` **before** any
 request, keeps ticking if every API fails, and never reads the snapshot.
 
-**Diagnosis of the old "CONNECTING / Waiting for telemetry" stall:** the browser
-aborts `/dashboard/data` after 15 s, while the server awaited `repoStatuses()`
-(one GitHub workflow call per repository, 7 s timeout each) and then Open-Meteo
-inside the same response. On a cold cache a slow GitHub minute exceeded the
-client budget, so the page never reached its first successful render. The
-engine signal now has its own deadline and weather has its own endpoint.
+**Diagnosis of the old "CONNECTING / Waiting for telemetry" stall:** there were
+two independent causes.
+
+1. The inline dashboard script contained regex literals whose backslashes were
+   consumed by the HTML template literal (`/^https://github.com/...`), a
+   JavaScript **syntax error**. No line of the dashboard script ran, so the pill
+   could never leave "Connecting" and the clock never started. The URL patterns
+   are now built outside the template and JSON-encoded into the page.
+2. `/dashboard/data` awaited `repoStatuses()` (one GitHub workflow call per
+   repository, 7 s timeout each) and Open-Meteo inside the same response, while
+   the browser aborts after 15 s. On a cold cache a slow GitHub minute exceeded
+   the client budget, so the page never reached its first successful render.
+
+`dashboard.test.mjs` now parses the emitted script and checks the URL pattern, so
+a regression of either kind fails the suite instead of freezing production.
 
 ## Connections Centre
 

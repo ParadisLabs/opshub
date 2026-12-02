@@ -625,3 +625,21 @@ describe("responsive layout", () => {
     assert.ok(!html.includes("width:1200px"), "no fixed pixel layout that would overflow a phone");
   });
 });
+
+describe("emitted dashboard script", () => {
+  test("parses in the browser and keeps its URL patterns intact", async () => {
+    const res = await app.request("/dashboard", {
+      headers: { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" },
+    }, { DB: d1(new DatabaseSync(":memory:")), DASHBOARD_PASSWORD: "dashboard-test-password" });
+    const html = await res.text();
+    const script = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
+    // A parse error here stops the whole dashboard before its first fetch,
+    // which is exactly the "Connecting / Waiting for telemetry" freeze.
+    assert.doesNotThrow(() => new Function(script), "the inline dashboard script must parse");
+    const match = script.match(/new RegExp\("(\^https:[^"]*github[^"]*)"\)/);
+    assert.ok(match, "the artifact URL pattern should be emitted as a string");
+    const pattern = new RegExp(JSON.parse('"' + match[1] + '"'));
+    assert.ok(pattern.test("https://github.com/ParadisLabs/opshub/actions/runs/123"));
+    assert.ok(!pattern.test("https://github.com/ParadisLabs/opshub/pull/1"));
+  });
+});
