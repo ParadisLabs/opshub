@@ -482,11 +482,17 @@ describe("dashboard", () => {
     assert.deepEqual(data.operational, []);
     const byName = Object.fromEntries(data.providers.map((p) => [p.name, p]));
     assert.equal(byName.groq.state, "configured");
+    for (const studioOnly of ["gemini", "cloudflare-ai", "pixabay"]) {
+      assert.equal(byName[studioOnly], undefined, studioOnly + " must not be reported as an OpsHub Worker integration");
+    }
     assert.equal(byName.youtube.state, "not_configured");
     assert.ok(byName.youtube.missing_env.includes("YOUTUBE_CLIENT_SECRET"));
     assert.equal(byName.postiz.state, "not_configured");
     assert.ok(!JSON.stringify(data).includes("groq-secret-never-return-this"));
     assert.ok(!JSON.stringify(data).includes("hub-secret-never-return-this"));
+    assert.ok(!JSON.stringify(data).includes("GEMINI_API_KEY"));
+    assert.ok(!JSON.stringify(data).includes("CLOUDFLARE_API_TOKEN"));
+    assert.ok(!JSON.stringify(data).includes("PIXABAY_API_KEY"));
   });
 
   test("dashboard performs no server-side fetches", async () => {
