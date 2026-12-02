@@ -62,7 +62,7 @@ describe("dashboard", () => {
       assert.ok(html.includes('data-view-target="' + view + '"'), "missing navigation view: " + view);
       assert.ok(html.includes('data-view="' + view + '"'), "missing view panel: " + view);
     }
-    assert.ok(html.includes("function showView(name)"), "navigation should switch between views");
+    assert.ok(html.includes("function showView(name)", "Cancel workflow", "Retry failed jobs", "Run ICC shadow scan", "dashboard/icc/run", "dashboard/workflows/"), "navigation should switch between views");
     assert.ok(html.includes("function renderIccStatus(engines)"), "Trading & ICC view should report actual ICC workflow telemetry");
     assert.ok(html.includes("not a live quote"), "Trading & ICC view must not imply live market data or execution");
   });
