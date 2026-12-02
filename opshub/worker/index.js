@@ -2889,6 +2889,9 @@ app.get("/dashboard/data", async (ctx) => {
       workflow: run.wf || "—",
       state: run.state || "unknown",
       result: run.result || "unknown",
+      run_id: run.run_id || null,
+      event: run.event || "",
+      branch: run.branch || "",
       updated_at: run.at || null,
       url: run.url || null,
       last_activity: lastActivity.get(run.repo) || lastActivity.get(activityAliases[run.repo] || "") || null,
@@ -3052,6 +3055,10 @@ app.post("/dashboard/publish-request", async (ctx) => {
 app.post("/dashboard/workflows/:repo/:runId/cancel", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
   const repo = String(ctx.req.param("repo") || "");
   const runId = String(ctx.req.param("runId") || "");
   if (!REPO_NAMES.includes(repo) || !/^\d{1,20}$/.test(runId)) {
