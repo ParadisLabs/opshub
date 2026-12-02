@@ -150,3 +150,58 @@ jobs:
               if (health.telegram?.last_error) console.log("::warning::Telegram reports a webhook delivery error.");
             });
           '
+
+      - name: Verify dashboard access and live snapshot
+        env:
+          OPSHUB_BASE_URL: https://opshub.landryparadis012.workers.dev
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          base="${OPSHUB_BASE_URL%/}"
+          auth="$(printf 'operator:%s' "$DASHBOARD_PASSWORD" | base64 -w0)"
+
+          unauth_status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 20 "$base/dashboard")"
+          if [[ "$unauth_status" != "401" ]]; then
+            echo "::error::Expected unauthenticated /dashboard to return 401; received $unauth_status."
+            exit 1
+          fi
+
+          dashboard_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 45 \
+            --output /tmp/opshub-dashboard.html --write-out '%{http_code}' \
+            -H "Authorization: Basic $auth" -H "Accept: text/html" "$base/dashboard")"
+          if [[ "$dashboard_status" != "200" ]]; then
+            echo "::error::Authenticated /dashboard returned HTTP $dashboard_status."
+            exit 1
+          fi
+          grep -q '<title>OpsHub' /tmp/opshub-dashboard.html
+          grep -q 'data-view-target="overview"' /tmp/opshub-dashboard.html
+          grep -q 'data-view-target="publishing"' /tmp/opshub-dashboard.html
+
+          data_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 60 \
+            --output /tmp/opshub-dashboard.json --write-out '%{http_code}' \
+            -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/data")"
+          if [[ "$data_status" != "200" ]]; then
+            echo "::error::Authenticated /dashboard/data returned HTTP $data_status."
+            exit 1
+          fi
+
+          node - /tmp/opshub-dashboard.json <<'NODE'
+          const fs = require("node:fs");
+          const data = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          if (!Number.isFinite(data.generated_at) || data.generated_at <= 0) {
+            throw new Error("Dashboard snapshot has no valid generated_at timestamp");
+          }
+          if (!Array.isArray(data.engines) || !data.tasks || typeof data.tasks !== "object") {
+            throw new Error("Dashboard snapshot is missing engine or task telemetry");
+          }
+          if (typeof data.safety?.global_stop !== "boolean" ||
+              data.safety.publishing_enabled !== false ||
+              data.safety.live_trading_enabled !== false ||
+              data.safety.unattended_purchases_enabled !== false) {
+            throw new Error("Dashboard safety state is missing or unsafe");
+          }
+          if (data.publishing?.enabled !== false || data.publishing?.ready !== false) {
+            throw new Error("Publishing must remain disabled and not ready");
+          }
+          console.log("OpsHub dashboard authentication, HTML, D1-backed snapshot and safety flags passed.");
+          NODE
