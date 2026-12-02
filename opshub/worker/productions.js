@@ -89,11 +89,11 @@ export { getProduction };
 
 const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+// Only credentials consumed by the OpsHub Worker belong here. Studio-only
+// Gemini/Pixabay keys and Cloudflare deployment credentials stay in their
+// respective GitHub Actions secret stores and are not copied into Worker runtime.
 const READINESS_PROVIDERS = [
   ["groq", ["GROQ_API_KEY"]],
-  ["gemini", ["GEMINI_API_KEY"]],
-  ["cloudflare-ai", ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"]],
-  ["pixabay", ["PIXABAY_API_KEY"]],
   ["wikimedia", []],
   ["internet-archive", []],
   ["wikipedia", []],
