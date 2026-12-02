@@ -3061,14 +3061,14 @@ app.post("/dashboard/workflows/:repo/:runId/cancel", async (ctx) => {
   await ensureTables(ctx.env.DB);
   const repo = String(ctx.req.param("repo") || "");
   const runId = String(ctx.req.param("runId") || "");
-  if (!REPO_NAMES.includes(repo) || !/^\d{1,20}$/.test(runId)) {
+  if (!/^[A-Za-z0-9_.-]{1,100}$/.test(repo) || !/^\d{1,20}$/.test(runId)) {
     return ctx.json({ error: "Unknown repository or workflow run" }, 400);
   }
   const token = String(ctx.env.HUB_GITHUB_TOKEN || "");
   if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN is not configured" }, 503);
   try {
     const run = await ghGet("/repos/ParadisLabs/" + repo + "/actions/runs/" + runId, token);
-    if (run.repository && run.repository.full_name !== "ParadisLabs/" + repo) {
+    if (run.repository?.full_name !== "ParadisLabs/" + repo) {
       return ctx.json({ error: "Workflow run does not belong to this repository" }, 403);
     }
     if (!["queued", "in_progress", "waiting", "requested", "pending"].includes(String(run.status))) {
@@ -3096,14 +3096,14 @@ app.post("/dashboard/workflows/:repo/:runId/retry", async (ctx) => {
   if (denied) return denied;
   const repo = String(ctx.req.param("repo") || "");
   const runId = String(ctx.req.param("runId") || "");
-  if (!REPO_NAMES.includes(repo) || !/^\d{1,20}$/.test(runId)) {
+  if (!/^[A-Za-z0-9_.-]{1,100}$/.test(repo) || !/^\d{1,20}$/.test(runId)) {
     return ctx.json({ error: "Unknown repository or workflow run" }, 400);
   }
   const token = String(ctx.env.HUB_GITHUB_TOKEN || "");
   if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN is not configured" }, 503);
   try {
     const run = await ghGet("/repos/ParadisLabs/" + repo + "/actions/runs/" + runId, token);
-    if (run.repository && run.repository.full_name !== "ParadisLabs/" + repo) {
+    if (run.repository?.full_name !== "ParadisLabs/" + repo) {
       return ctx.json({ error: "Workflow run does not belong to this repository" }, 403);
     }
     if (run.status !== "completed" || !["failure", "timed_out"].includes(String(run.conclusion || ""))) {
