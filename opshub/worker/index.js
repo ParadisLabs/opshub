@@ -182,6 +182,7 @@ async function dispatchGitHubDetailed(token, repo, eventType, payload) {
             "User-Agent": "OpsHub",
           },
           body: JSON.stringify({ event_type: eventType, client_payload: payload || {} }),
+          signal: AbortSignal.timeout(10000),
         }
       );
       if (resp.ok) return { ok: true, status: resp.status, attempts: attempt };
@@ -1245,12 +1246,12 @@ async function repoStatuses(ctx) {
         const run = j.workflow_runs && j.workflow_runs[0];
         return run
           ? {
-              repo: name, wf: run.name || "?", state: run.status,
+              repo: name, controls_enabled: REPO_NAMES.includes(name), wf: run.name || "?", state: run.status,
               result: run.conclusion || (run.status === "in_progress" ? "running" : "-"),
               run_id: run.id, event: run.event || "", branch: run.head_branch || "",
               at: run.updated_at, url: run.html_url,
             }
-          : { repo: name, wf: "-", state: "none", result: "no runs", at: "", url: "" };
+          : { repo: name, controls_enabled: REPO_NAMES.includes(name), wf: "-", state: "none", result: "no runs", at: "", url: "" };
       } catch (e) {
         return { repo: name, wf: "-", state: "error", result: String(e).slice(0, 60), at: "", url: "" };
       }
@@ -2890,6 +2891,7 @@ app.get("/dashboard/data", async (ctx) => {
       state: run.state || "unknown",
       result: run.result || "unknown",
       run_id: run.run_id || null,
+      controls_enabled: run.controls_enabled === true,
       event: run.event || "",
       branch: run.branch || "",
       updated_at: run.at || null,
@@ -3057,12 +3059,13 @@ app.post("/dashboard/workflows/:repo/:runId/cancel", async (ctx) => {
   if (denied) return denied;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   await ensureTables(ctx.env.DB);
-  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
-  await ensureTables(ctx.env.DB);
   const repo = String(ctx.req.param("repo") || "");
   const runId = String(ctx.req.param("runId") || "");
   if (!/^[A-Za-z0-9_.-]{1,100}$/.test(repo) || !/^\d{1,20}$/.test(runId)) {
     return ctx.json({ error: "Unknown repository or workflow run" }, 400);
+  }
+  if (!REPO_NAMES.includes(repo)) {
+    return ctx.json({ error: "Workflow controls are restricted to configured ParadisLabs projects" }, 404);
   }
   const token = String(ctx.env.HUB_GITHUB_TOKEN || "");
   if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN is not configured" }, 503);
@@ -3094,10 +3097,18 @@ app.post("/dashboard/workflows/:repo/:runId/cancel", async (ctx) => {
 app.post("/dashboard/workflows/:repo/:runId/retry", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; new workflow retries are blocked." }, 423);
+  }
   const repo = String(ctx.req.param("repo") || "");
   const runId = String(ctx.req.param("runId") || "");
   if (!/^[A-Za-z0-9_.-]{1,100}$/.test(repo) || !/^\d{1,20}$/.test(runId)) {
     return ctx.json({ error: "Unknown repository or workflow run" }, 400);
+  }
+  if (!REPO_NAMES.includes(repo)) {
+    return ctx.json({ error: "Workflow controls are restricted to configured ParadisLabs projects" }, 404);
   }
   const token = String(ctx.env.HUB_GITHUB_TOKEN || "");
   if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN is not configured" }, 503);
