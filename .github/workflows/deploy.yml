@@ -28,9 +28,54 @@ jobs:
       - name: Check Cloudflare provisioning script syntax
         run: node --check opshub/scripts/provision-cloudflare.mjs
 
-  deploy:
+  deploy-preflight:
+    # Fail before anything touches production when a required credential is
+    # missing. Only secret *presence* is checked here; validity is reported by
+    # the worker's own provider probes after the deployment.
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: test-worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify every required deployment and runtime secret is present
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          CONNECTIONS_ENCRYPTION_KEY: ${{ secrets.CONNECTIONS_ENCRYPTION_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          HUB_WEBHOOK_SECRET: ${{ secrets.HUB_WEBHOOK_SECRET }}
+          OPSHUB_GITHUB_TOKEN: ${{ secrets.OPSHUB_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is unavailable to this repository. Check organization-secret repository access."; exit 1; }
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]] || { echo "::error::CLOUDFLARE_ACCOUNT_ID is unavailable or invalid."; exit 1; }
+          test -n "$DASHBOARD_PASSWORD" || { echo "::error::Create the DASHBOARD_PASSWORD repository secret in ParadisLabs/opshub."; exit 1; }
+          [[ "${#DASHBOARD_PASSWORD}" -ge 32 ]] || { echo "::error::DASHBOARD_PASSWORD must be at least 32 characters."; exit 1; }
+          missing=""
+          for name in CONNECTIONS_ENCRYPTION_KEY GROQ_API_KEY GEMINI_API_KEY TELEGRAM_BOT_TOKEN TELEGRAM_WEBHOOK_SECRET TELEGRAM_CHAT_ID HUB_WEBHOOK_SECRET OPSHUB_GITHUB_TOKEN; do
+            eval "value=\${$name}"
+            [ -n "$value" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Required secrets are missing:$missing"
+            exit 1
+          fi
+          # A wrong-length encryption key silently disables connection storage.
+          node -e '
+            const raw = String(process.env.CONNECTIONS_ENCRYPTION_KEY || "").trim();
+            const bytes = Buffer.from(raw.replace(/-/g, "+").replace(/_/g, "/"), "base64");
+            if (bytes.length !== 32) { console.error("::error::CONNECTIONS_ENCRYPTION_KEY must decode to 32 bytes (base64 of 32 random bytes)."); process.exit(1); }
+          '
+          echo "All required deployment and runtime secrets are present."
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [test-worker, deploy-preflight]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,16 +85,6 @@ jobs:
       - name: Install locked OpsHub dependencies
         working-directory: opshub
         run: npm ci
-      - name: Verify Cloudflare credentials and dashboard password are present
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
-        run: |
-          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is unavailable to this repository. Check organization-secret repository access."; exit 1; }
-          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]] || { echo "::error::CLOUDFLARE_ACCOUNT_ID is unavailable or invalid."; exit 1; }
-          test -n "$DASHBOARD_PASSWORD" || { echo "::error::Create the DASHBOARD_PASSWORD repository secret in ParadisLabs/opshub."; exit 1; }
-          [[ "${#DASHBOARD_PASSWORD}" -ge 32 ]] || { echo "::error::DASHBOARD_PASSWORD must be at least 32 characters."; exit 1; }
       - name: Provision or verify OpsHub D1 and R2 resources
         working-directory: opshub
         env:
@@ -80,19 +115,20 @@ jobs:
               console.log("OpsHub Worker healthy; version " + health.version);
             });
           '
-      - name: Set the operator dashboard password as a Worker secret
+      - name: Install every OpsHub runtime secret in one atomic version
+        # Wrangler cannot set secrets before the script exists, so the first
+        # deployment carries the code and this step immediately replaces it with
+        # a single version that has the complete secret set. Required names were
+        # already verified by deploy-preflight, so no partially configured
+        # deployment is left serving traffic.
         working-directory: opshub
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
-        run: printf '%s' "$DASHBOARD_PASSWORD" | npx wrangler@4 secret put DASHBOARD_PASSWORD --config wrangler.jsonc
-      - name: Install OpsHub runtime integration secrets
-        working-directory: opshub
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CONNECTIONS_ENCRYPTION_KEY: ${{ secrets.CONNECTIONS_ENCRYPTION_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -103,6 +139,8 @@ jobs:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           TIKTOK_CLIENT_KEY: ${{ secrets.TIKTOK_CLIENT_KEY }}
           TIKTOK_CLIENT_SECRET: ${{ secrets.TIKTOK_CLIENT_SECRET }}
           TIKTOK_REFRESH_TOKEN: ${{ secrets.TIKTOK_REFRESH_TOKEN }}
@@ -111,46 +149,41 @@ jobs:
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           POSTIZ_API_URL: ${{ secrets.POSTIZ_API_URL }}
           POSTIZ_API_KEY: ${{ secrets.POSTIZ_API_KEY }}
+          OANDA_API_TOKEN: ${{ secrets.OANDA_API_TOKEN }}
+          OANDA_ACCOUNT_ID: ${{ secrets.OANDA_ACCOUNT_ID }}
+          OANDA_ENV: ${{ secrets.OANDA_ENV }}
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
         run: |
           set -euo pipefail
-          put_secret() {
-            local name="$1"
-            local value="$2"
-            test -n "$value" || { echo "::error::Required runtime secret $name is unavailable. Check organization/repository secret access."; exit 1; }
-            printf '%s' "$value" | npx wrangler@4 secret put "$name" --config wrangler.jsonc
+          node <<'NODE'
+          const fs = require("node:fs");
+          const names = [
+            "DASHBOARD_PASSWORD", "CONNECTIONS_ENCRYPTION_KEY", "GROQ_API_KEY",
+            "GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET",
+            "TELEGRAM_CHAT_ID", "HUB_URL", "HUB_WEBHOOK_SECRET", "HUB_CRON_SECRET",
+            "HUB_GITHUB_TOKEN", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET",
+            "YOUTUBE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
+            "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REFRESH_TOKEN",
+            "META_APP_ID", "META_APP_SECRET", "META_ACCESS_TOKEN",
+            "POSTIZ_API_URL", "POSTIZ_API_KEY", "OANDA_API_TOKEN",
+            "OANDA_ACCOUNT_ID", "OANDA_ENV", "EBAY_CLIENT_ID",
+            "EBAY_CLIENT_SECRET", "RENDER_API_KEY",
+          ];
+          const secrets = {};
+          const skipped = [];
+          for (const name of names) {
+            const value = String(process.env[name] || "");
+            if (value.trim()) secrets[name] = value;
+            else skipped.push(name);
           }
-          put_secret GROQ_API_KEY "$GROQ_API_KEY"
-          put_secret TELEGRAM_BOT_TOKEN "$TELEGRAM_BOT_TOKEN"
-          put_secret TELEGRAM_WEBHOOK_SECRET "$TELEGRAM_WEBHOOK_SECRET"
-          put_secret TELEGRAM_CHAT_ID "$TELEGRAM_CHAT_ID"
-          put_secret HUB_URL "$HUB_URL"
-          put_secret HUB_WEBHOOK_SECRET "$HUB_WEBHOOK_SECRET"
-          if [[ -n "$HUB_CRON_SECRET" ]]; then
-            put_secret HUB_CRON_SECRET "$HUB_CRON_SECRET"
-          else
-            echo "::warning::HUB_CRON_SECRET is not configured in GitHub Actions; scheduled /sweep and /report-tick calls require this secret to be provisioned directly in the Worker."
-          fi
-          put_secret HUB_GITHUB_TOKEN "$HUB_GITHUB_TOKEN"
-          put_optional_secret() {
-            local name="$1"
-            local value="$2"
-            if [[ -n "$value" ]]; then
-              put_secret "$name" "$value"
-            else
-              echo "::notice::$name is not configured; its integration will remain disconnected."
-            fi
-          }
-          put_optional_secret YOUTUBE_CLIENT_ID "$YOUTUBE_CLIENT_ID"
-          put_optional_secret YOUTUBE_CLIENT_SECRET "$YOUTUBE_CLIENT_SECRET"
-          put_optional_secret YOUTUBE_REFRESH_TOKEN "$YOUTUBE_REFRESH_TOKEN"
-          put_optional_secret TIKTOK_CLIENT_KEY "$TIKTOK_CLIENT_KEY"
-          put_optional_secret TIKTOK_CLIENT_SECRET "$TIKTOK_CLIENT_SECRET"
-          put_optional_secret TIKTOK_REFRESH_TOKEN "$TIKTOK_REFRESH_TOKEN"
-          put_optional_secret META_APP_ID "$META_APP_ID"
-          put_optional_secret META_APP_SECRET "$META_APP_SECRET"
-          put_optional_secret META_ACCESS_TOKEN "$META_ACCESS_TOKEN"
-          put_optional_secret POSTIZ_API_URL "$POSTIZ_API_URL"
-          put_optional_secret POSTIZ_API_KEY "$POSTIZ_API_KEY"
+          fs.writeFileSync("/tmp/opshub-runtime-secrets.json", JSON.stringify(secrets), { mode: 0o600 });
+          console.log(`Uploading ${Object.keys(secrets).length} runtime secrets atomically.`);
+          if (skipped.length) console.log("Not configured (their integrations stay disconnected): " + skipped.join(", "));
+          NODE
+          npx wrangler@4 secret bulk /tmp/opshub-runtime-secrets.json --config wrangler.jsonc
+          rm -f /tmp/opshub-runtime-secrets.json
 
       - name: Verify authenticated OpsHub runtime readiness
         env:
