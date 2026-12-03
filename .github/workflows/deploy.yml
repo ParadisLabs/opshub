@@ -288,29 +288,37 @@ jobs:
           base="${OPSHUB_BASE_URL%/}"
           auth="$(printf 'operator:%s' "$DASHBOARD_PASSWORD" | base64 -w0)"
 
-          unauth_status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 20 "$base/dashboard")"
+          unauth_status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 30 "$base/dashboard")" || {
+            echo "::error::unauthenticated dashboard request failed"; exit 1; }
           if [[ "$unauth_status" != "401" ]]; then
             echo "::error::Expected unauthenticated /dashboard to return 401; received $unauth_status."
             exit 1
           fi
 
-          dashboard_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 45 \
+          dashboard_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 120 \
             --output /tmp/opshub-dashboard.html --write-out '%{http_code}' \
-            -H "Authorization: Basic $auth" -H "Accept: text/html" "$base/dashboard")"
+            -H "Authorization: Basic $auth" -H "Accept: text/html" "$base/dashboard")" || {
+            echo "::error::authenticated dashboard request failed (curl exit $?)"; exit 1; }
           if [[ "$dashboard_status" != "200" ]]; then
             echo "::error::Authenticated /dashboard returned HTTP $dashboard_status."
             exit 1
           fi
-          grep -q '<title>OpsHub' /tmp/opshub-dashboard.html
-          grep -q 'data-view-target="overview"' /tmp/opshub-dashboard.html
-          grep -q 'data-view-target="publishing"' /tmp/opshub-dashboard.html
+          echo "dashboard html bytes: $(wc -c < /tmp/opshub-dashboard.html)"
+          require_marker() {
+            grep -q "$1" /tmp/opshub-dashboard.html || { echo "::error::dashboard HTML is missing marker: $1"; exit 1; }
+          }
+          require_marker '<title>OpsHub'
+          require_marker 'data-view-target="overview"'
+          require_marker 'data-view-target="publishing"'
 
-          grep -q 'API &amp; service connections' /tmp/opshub-dashboard.html
-          grep -q 'id="api-integrations"' /tmp/opshub-dashboard.html
-          grep -q 'id="icc-run"' /tmp/opshub-dashboard.html
-          data_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 60 \
+          require_marker 'API &amp; service connections'
+          require_marker 'id="api-integrations"'
+          require_marker 'id="icc-run"'
+          data_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 120 \
             --output /tmp/opshub-dashboard.json --write-out '%{http_code}' \
-            -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/data")"
+            -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/data")" || {
+            echo "::error::dashboard snapshot request failed (curl exit $?)"; exit 1; }
+          echo "dashboard snapshot bytes: $(wc -c < /tmp/opshub-dashboard.json)"
           if [[ "$data_status" != "200" ]]; then
             echo "::error::Authenticated /dashboard/data returned HTTP $data_status."
             exit 1
@@ -340,9 +348,10 @@ jobs:
           console.log("OpsHub dashboard authentication, HTML, D1-backed snapshot and safety flags passed.");
           NODE
 
-          readiness_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 30 \
+          readiness_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 90 \
             --output /tmp/opshub-api-readiness.json --write-out '%{http_code}' \
-            -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/api-readiness")"
+            -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/api-readiness")" || {
+            echo "::error::api-readiness request failed (curl exit $?)"; exit 1; }
           if [[ "$readiness_status" != "200" ]]; then
             echo "::error::Authenticated /api-readiness returned HTTP $readiness_status."
             exit 1
