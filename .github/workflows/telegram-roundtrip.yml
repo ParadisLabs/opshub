@@ -1,0 +1,87 @@
+name: Telegram round-trip verification
+
+# Proves the deployed webhook both accepts a Telegram-shaped update and can
+# reply in the operator chat. Uses the Worker's documented ?echo=1 test hook for
+# the parsing assertion, then one real acknowledgement message.
+# The bot token and webhook secret are never printed.
+
+on:
+  push:
+    branches: [ops/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-roundtrip
+  cancel-in-progress: false
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Report current webhook registration
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            out="$(curl -s --max-time 25 "https://api.telegram.org/bot${BOT_TOKEN}/getWebhookInfo")" && break
+            echo "attempt $attempt failed, retrying"; sleep 5
+          done
+          printf '%s' "$out" | jq -c '{ok, url: .result.url, pending_update_count: .result.pending_update_count, last_error_date: .result.last_error_date, last_error_message: .result.last_error_message, allowed_updates: .result.allowed_updates}'
+
+      - name: Accept a command update through the webhook (echo, no delivery)
+        env:
+          WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BASE: https://opshub.landryparadis012.workers.dev
+        run: |
+          set -euo pipefail
+          body="$(jq -nc --argjson chat "$CHAT_ID" --argjson now "$(date +%s)" \
+            '{update_id: 900001, message: {message_id: 900001, date: $now, chat: {id: $chat, type: "private"}, from: {id: $chat, is_bot: false, first_name: "Operator"}, text: "/status"}}')"
+          code="$(curl -s --max-time 40 -o /tmp/echo.json -w '%{http_code}' \
+            -X POST -H 'content-type: application/json' \
+            -H "x-telegram-bot-api-secret-token: $WEBHOOK_SECRET" \
+            --data "$body" "$BASE/telegram?echo=1")"
+          echo "http=$code"
+          jq -c '{status, ok: .ok, error, reply_length: (.reply | tostring | length), first_line: (.reply | tostring | split("\n")[0])}' /tmp/echo.json
+          [ "$code" = "200" ]
+          jq -e '.status == "ok" and (.reply | type) == "string" and (.reply | length) > 0 and (.error == null)' /tmp/echo.json >/dev/null
+
+      - name: Reject an update with the wrong webhook secret
+        env:
+          WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BASE: https://opshub.landryparadis012.workers.dev
+        run: |
+          set -euo pipefail
+          body="$(jq -nc --argjson chat "$CHAT_ID" --argjson now "$(date +%s)" \
+            '{update_id: 900002, message: {message_id: 900002, date: $now, chat: {id: $chat, type: "private"}, from: {id: $chat, is_bot: false, first_name: "Operator"}, text: "/status"}}')"
+          code="$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' \
+            -X POST -H 'content-type: application/json' \
+            -H 'x-telegram-bot-api-secret-token: wrong-secret' \
+            --data "$body" "$BASE/telegram?echo=1")"
+          echo "unauthenticated http=$code"
+          [ "$code" = "403" ]
+
+      - name: Deliver a real /status reply to the operator chat
+        env:
+          WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BASE: https://opshub.landryparadis012.workers.dev
+        run: |
+          set -euo pipefail
+          body="$(jq -nc --argjson chat "$CHAT_ID" --argjson now "$(date +%s)" \
+            '{update_id: 900003, message: {message_id: 900003, date: $now, chat: {id: $chat, type: "private"}, from: {id: $chat, is_bot: false, first_name: "Operator"}, text: "/status"}}')"
+          code="$(curl -s --max-time 40 -o /tmp/deliver.json -w '%{http_code}' \
+            -X POST -H 'content-type: application/json' \
+            -H "x-telegram-bot-api-secret-token: $WEBHOOK_SECRET" \
+            --data "$body" "$BASE/telegram")"
+          echo "http=$code"
+          jq -c '{status, error}' /tmp/deliver.json
+          [ "$code" = "200" ]
+          jq -e '.status == "ok" and (.error == null)' /tmp/deliver.json >/dev/null
+          echo "A /status reply was sent to the operator chat by the deployed Worker."
