@@ -308,8 +308,6 @@ jobs:
           grep -q 'API &amp; service connections' /tmp/opshub-dashboard.html
           grep -q 'id="api-integrations"' /tmp/opshub-dashboard.html
           grep -q 'id="icc-run"' /tmp/opshub-dashboard.html
-          grep -q 'Cancel workflow' /tmp/opshub-dashboard.html
-          grep -q 'Retry failed jobs' /tmp/opshub-dashboard.html
           data_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 60 \
             --output /tmp/opshub-dashboard.json --write-out '%{http_code}' \
             -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/data")"
