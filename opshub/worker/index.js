@@ -2552,7 +2552,9 @@ function abort2(ms) {
 const telegramHandler = async (ctx) => {
   try {
     const missing = telegramProductionError(ctx.env);
-    if (missing) {
+    // An empty array is truthy: refusing on `missing` alone rejected every
+    // update in production even when the bot was fully configured.
+    if (missing && missing.length) {
       console.error("Telegram webhook refused: production auth missing", missing.join(","));
       return ctx.json({ error: "telegram not configured", missing }, 503);
     }
