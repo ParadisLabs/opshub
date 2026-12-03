@@ -602,6 +602,56 @@ describe("dashboard", () => {
     }
   });
 
+
+  test("ICC dashboard action dispatches a shadow-only repository event", async () => {
+    const env = {
+      DB: d1(new DatabaseSync(":memory:")),
+      DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token",
+    };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const previousFetch = globalThis.fetch;
+    let request = null;
+    globalThis.fetch = async (url, options = {}) => {
+      request = { url: String(url), method: options.method, body: JSON.parse(options.body) };
+      return new Response(null, { status: 204 });
+    };
+    try {
+      const response = await app.request("/dashboard/icc/run", { method: "POST", headers }, env);
+      assert.equal(response.status, 202);
+      assert.equal((await response.json()).ok, true);
+      assert.match(request.url, /repos\/ParadisLabs\/icc-engine\/dispatches$/);
+      assert.equal(request.method, "POST");
+      assert.equal(request.body.event_type, "icc.run");
+      assert.equal(request.body.client_payload.mode, "shadow");
+      assert.equal(request.body.client_payload.live_trading_enabled, false);
+      assert.equal(request.body.client_payload.approval_required, true);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
+  test("ICC dashboard dispatch is blocked by global stop", async () => {
+    const env = {
+      DB: d1(new DatabaseSync(":memory:")),
+      DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token",
+    };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const stopped = await app.request("/dashboard/stop", { method: "POST", headers }, env);
+    assert.equal(stopped.status, 200);
+    const previousFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; throw new Error("ICC dispatch must not run while stopped"); };
+    try {
+      const response = await app.request("/dashboard/icc/run", { method: "POST", headers }, env);
+      assert.equal(response.status, 423);
+      assert.equal(calls, 0);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
 });
 
 describe("responsive layout", () => {
