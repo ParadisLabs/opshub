@@ -38,9 +38,35 @@ import {
 } from "./productions.js";
 import { dashboardHtml } from "./dashboard.js";
 import { registerFileRoutes } from "./files.js";
+import { connections } from "./connections.js";
+import {
+  WEATHER_RETRIES,
+  WEATHER_TIMEOUT_MS,
+  WEATHER_TTL_S,
+  fetchWeather,
+  weatherSettings,
+  weatherView,
+} from "./weather.js";
+import {
+  PROJECTS,
+  STALE_AFTER_S,
+  actionToState,
+  buildLifecycle,
+  intentBlock,
+  intentKey,
+  lifecycleSummary,
+  normalizeIntent,
+  projectById,
+  projectConnectionReadiness,
+  projectForRepo,
+  projectForStudio,
+  staleJobsFor,
+} from "./lifecycle.js";
+import { rateLimitBody, rateLimitKey, takeLimit } from "./rate-limit.js";
+import { checkSignedWrite } from "./signed-write.js";
 
 const app = new Hono();
-const VERSION = "3.4.0";
+const VERSION = "3.6.0";
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
   { name: "faceless-studio", event: "opshub.synthetic_test" },
@@ -72,7 +98,6 @@ function canonTarget(value) {
   return Object.prototype.hasOwnProperty.call(DISPATCH_TARGETS, key) ? key : null;
 }
 const REPORT_TTL_S = 900;
-const WEATHER_TTL_S = 21600;
 const FF_TTL_S = 21600;
 const HEADLINES_TTL_S = 1800;
 const DEFAULT_SETTINGS = {
@@ -125,6 +150,114 @@ app.get("/dashboard", async (ctx) => {
       "permissions-policy": "camera=(), microphone=(), geolocation=()",
     },
   });
+});
+
+// ---------------- weather · independent of telemetry ----------------
+// The weather card must survive a broken GitHub/D1 telemetry path, so it has
+// its own endpoint, its own bounded Open-Meteo call and an explicit offline
+// state. It never returns a fabricated observation.
+app.get("/dashboard/weather", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  let settings = { ...DEFAULT_SETTINGS };
+  if (ctx.env.DB) {
+    try {
+      await ensureTables(ctx.env.DB);
+      settings = await getSettings(ctx.env.DB);
+    } catch (e) { /* settings are optional; the Nicosia default stands */ }
+  }
+  const s = weatherSettings(settings);
+  const view = await loadWeather(ctx.env, settings);
+  return ctx.json(
+    {
+      generated_at: nowSec(),
+      location: { place: s.place, timezone: s.tz, lat: s.lat, lon: s.lon },
+      clock: { timezone: s.tz, place: s.place, independent: true },
+      weather: view,
+    },
+    200,
+    { "cache-control": "no-store" },
+  );
+});
+
+// ---------------- connections centre ----------------
+// Every route requires the operator dashboard credential. OAuth start and
+// callback additionally validate a single-use state row; token material never
+// leaves the Worker.
+function sameOriginRequest(ctx) {
+  const origin = ctx.req.header("origin");
+  if (!origin) return true;
+  try {
+    return new URL(origin).origin === new URL(ctx.req.url).origin;
+  } catch (e) {
+    return false;
+  }
+}
+
+function connectionReturn(ctx, providerId, result, message) {
+  const q = new URLSearchParams({
+    connection: providerId,
+    result,
+    message: String(message || "").slice(0, 300),
+  });
+  return ctx.redirect(`/dashboard?${q.toString()}`, 303);
+}
+
+app.get("/dashboard/connections", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  try {
+    let origin = "";
+    try { origin = new URL(ctx.req.url).origin; } catch (e) { origin = ""; }
+    const data = await connections.list(ctx.env, { origin });
+    return ctx.json(data, 200, { "cache-control": "no-store" });
+  } catch (e) {
+    console.error("Connections listing failed:", e);
+    return ctx.json({ error: "connection store unavailable" }, 500);
+  }
+});
+
+app.get("/dashboard/connections/:id/start", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const out = await connections.start({
+    env: ctx.env,
+    providerId: ctx.req.param("id"),
+    requestUrl: ctx.req.url,
+  });
+  if (out.redirect) return ctx.redirect(out.redirect, 302);
+  return ctx.json({ error: out.error, missing_env: out.missing_env || [], setup: out.setup || [] }, out.status || 400);
+});
+
+app.get("/dashboard/connections/:id/callback", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const providerId = ctx.req.param("id");
+  let query = {};
+  try {
+    query = Object.fromEntries(new URL(ctx.req.url).searchParams.entries());
+  } catch (e) { query = {}; }
+  const out = await connections.finish({ env: ctx.env, providerId, query, requestUrl: ctx.req.url });
+  if (out.error) return connectionReturn(ctx, providerId, "error", out.error);
+  // The redirect carries a result label and a message only — never a code,
+  // state or token.
+  return connectionReturn(ctx, providerId, out.result || "connected", out.message || "Connection updated.");
+});
+
+app.post("/dashboard/connections/:id/verify", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!sameOriginRequest(ctx)) return ctx.json({ error: "cross-origin request refused" }, 403);
+  const out = await connections.verify({ env: ctx.env, providerId: ctx.req.param("id") });
+  return ctx.json(out, out.status || 200, { "cache-control": "no-store" });
+});
+
+app.post("/dashboard/connections/:id/disconnect", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!sameOriginRequest(ctx)) return ctx.json({ error: "cross-origin request refused" }, 403);
+  const out = await connections.disconnect({ env: ctx.env, providerId: ctx.req.param("id") });
+  return ctx.json(out, out.status || 200, { "cache-control": "no-store" });
 });
 
 // ---------------- helpers ----------------
@@ -242,11 +375,91 @@ async function setGlobalStop(db, enabled) {
   return enabled;
 }
 
+// --- per-project operator intent ------------------------------------------
+// Persisted in D1 so a redeploy, isolate restart or scheduler sweep cannot
+// quietly reactivate a project the operator paused or stopped.
+async function readProjectIntent(db, projectId) {
+  if (!db || !projectId) return normalizeIntent(null);
+  try {
+    return normalizeIntent(await kvGet(db, intentKey(projectId)));
+  } catch (e) {
+    return normalizeIntent(null);
+  }
+}
+
+async function readProjectIntents(db) {
+  const intents = {};
+  for (const project of PROJECTS) intents[project.id] = await readProjectIntent(db, project.id);
+  return intents;
+}
+
+async function dispatchBlockedByProject(db, repo) {
+  const project = projectForRepo(repo);
+  if (!project || !db) return null;
+  const intent = await readProjectIntent(db, project.id);
+  const reason = intentBlock(intent);
+  return reason ? { error: reason, project: project.id, state: intent.state } : null;
+}
+
+// A connection counts only after a successful live verification, so these
+// helpers read the persisted status rather than the presence of a secret.
+async function verifiedProviderIds(db) {
+  if (!db) return [];
+  try {
+    await connections.ensure(db);
+    const rows = await db.prepare("SELECT provider FROM connections WHERE status = 'verified'").all();
+    return (rows.results || []).map((row) => String(row.provider));
+  } catch (e) {
+    return [];
+  }
+}
+
+async function projectCapabilities(db, repo) {
+  const project = projectForRepo(repo) || projectById(repo);
+  if (!project) return null;
+  return projectConnectionReadiness(project.id, await verifiedProviderIds(db));
+}
+
+function capabilityWarnings(readiness) {
+  if (!readiness || readiness.ready) return [];
+  const missing = [...(readiness.required_missing || [])];
+  for (const group of readiness.any_of_missing || []) missing.push(group.join(" or "));
+  return missing.length ? ["unverified providers: " + missing.join(", ")] : [];
+}
+
+async function loadLifecycle(db) {
+  const [intents, jobs, productions] = await Promise.all([
+    readProjectIntents(db),
+    db.prepare("SELECT job_id, service, status, detail, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 200").all(),
+    db.prepare("SELECT job_id, studio, topic, status, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 100").all(),
+  ]);
+  return buildLifecycle({
+    intents,
+    jobs: jobs.results || [],
+    productions: productions.results || [],
+  });
+}
+
 // R2 access lives in ./files.js: the old helpers here used Buffer, which does
 // not exist in the Workers runtime, so they would have thrown on first use.
 
 // ---------------- D1: tables ----------------
+// DDL used to run on every dashboard request. Memoised per database binding so
+// a warm isolate pays for schema checks once, and a failure is retried rather
+// than cached forever.
+const TABLES_READY = new WeakMap();
 async function ensureTables(db) {
+  const ready = TABLES_READY.get(db);
+  if (ready) return ready;
+  const run = _ensureTables(db).catch((e) => {
+    TABLES_READY.delete(db);
+    throw e;
+  });
+  TABLES_READY.set(db, run);
+  return run;
+}
+
+async function _ensureTables(db) {
   await db
     .prepare(
       "CREATE TABLE IF NOT EXISTS dispatched (id INTEGER PRIMARY KEY AUTOINCREMENT, dedup_key TEXT UNIQUE, repo TEXT, series TEXT, episode TEXT, dispatched_at TEXT)"
@@ -406,12 +619,14 @@ async function verifySignature(rawBody, header, secret) {
 async function requireHubSignature(ctx, rawBody) {
   const secret = String(ctx.env.HUB_WEBHOOK_SECRET || "");
   if (!secret) return ctx.json(HTTP_UNAVAILABLE, 503);
-  const valid = await verifySignature(
-    rawBody,
-    ctx.req.header("x-hub-signature-256") || "",
-    secret
-  );
-  if (!valid) return ctx.json({ error: "invalid signature" }, 401);
+  const checked = await checkSignedWrite({
+    verifySignature,
+    raw: rawBody,
+    signature: ctx.req.header("x-hub-signature-256") || "",
+    timestamp: ctx.req.header("x-hub-timestamp") || "",
+    secret,
+  });
+  if (!checked.ok) return ctx.json({ error: checked.error || "invalid signature" }, 401);
   return null;
 }
 
@@ -562,46 +777,45 @@ function feelFor(maxC) {
   return "freezing — keep plans indoors";
 }
 
-async function getWeather(ctx, settings) {
-  const db = ctx.env.DB;
-  let stale = null;
-  try {
-    const raw = await kvGet(db, "weather");
-    if (raw) {
-      const w = JSON.parse(raw);
-      if (w.lat === settings.lat && w.tz === settings.tz) {
-        stale = w;
-        if (Date.now() / 1000 - w.t < WEATHER_TTL_S) return w;
+/**
+ * One weather read, independent of every telemetry source.
+ *
+ * A D1 observation younger than the TTL is reused; otherwise Open-Meteo is
+ * asked with a bounded timeout and one retry. A failure falls back to a
+ * labelled cached observation or reports an explicit unavailable state. The
+ * function never throws and never fabricates a reading.
+ */
+async function loadWeather(env, settings) {
+  const now = Math.floor(Date.now() / 1000);
+  const s = weatherSettings(settings);
+  let cached = null;
+  if (env.DB) {
+    try {
+      const raw = await kvGet(env.DB, "weather");
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && parsed.today && parsed.lat === s.lat && parsed.tz === s.tz) {
+        cached = { observation: parsed, cached_at: Number(parsed.t) || 0 };
       }
-    }
-  } catch (e) { /* refetch below */ }
-  try {
-    const url =
-      `https://api.open-meteo.com/v1/forecast?latitude=${settings.lat}&longitude=${settings.lon}` +
-      `&current=temperature_2m,weather_code,wind_speed_10m` +
-      `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
-      `&timezone=${encodeURIComponent(settings.tz)}&forecast_days=3`;
-    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    const j = await r.json();
-    const w = {
-      t: Date.now() / 1000, lat: settings.lat, tz: settings.tz,
-      cur: j.current || null,
-      today: {
-        max: j.daily.temperature_2m_max[0], min: j.daily.temperature_2m_min[0],
-        rain: j.daily.precipitation_probability_max?.[0] ?? 0, code: j.daily.weather_code[0],
-      },
-      tom: {
-        max: j.daily.temperature_2m_max[1], min: j.daily.temperature_2m_min[1],
-        rain: j.daily.precipitation_probability_max?.[1] ?? 0, code: j.daily.weather_code[1],
-      },
-    };
-    try { await kvSet(db, "weather", w); } catch (e) { /* cache best-effort */ }
-    return w;
-  } catch (e) {
-    // A stale but location-matched observation is more useful than blank
-    // telemetry when the free weather endpoint is temporarily unavailable.
-    return stale;
+    } catch (e) { /* a cache read is best-effort */ }
   }
+  if (cached && now - cached.cached_at < WEATHER_TTL_S) {
+    const fresh = weatherView({ result: { ok: true, observation: cached.observation }, cached: null, now });
+    return { ...fresh, source: "d1-cache", age_s: Math.max(0, now - cached.cached_at) };
+  }
+  const result = await fetchWeather(s, { timeoutMs: WEATHER_TIMEOUT_MS, retries: WEATHER_RETRIES });
+  if (result.ok) {
+    if (env.DB) {
+      try { await kvSet(env.DB, "weather", result.observation); } catch (e) { /* cache best-effort */ }
+    }
+    return weatherView({ result, cached: null, now });
+  }
+  return weatherView({ result, cached, now });
+}
+
+// Telegram and the daily report still want the observation itself.
+async function getWeather(ctx, settings) {
+  const view = await loadWeather(ctx.env, settings);
+  return view.observation || null;
 }
 
 function weatherLine(w, settings) {
@@ -1212,18 +1426,33 @@ async function areaText(q) {
 }
 
 // ---------------- report data (REAL, cached) ----------------
-async function repoStatuses(ctx) {
+/**
+ * GitHub workflow signals with a hard time budget.
+ *
+ * This used to be awaited with no deadline while the browser aborted at 15s,
+ * which is exactly how the dashboard could sit on "Connecting / Waiting for
+ * telemetry". The work now races a budget: a slow or rate-limited GitHub
+ * returns the last cached rows (or nothing) with `degraded: true` instead of
+ * failing the whole snapshot.
+ */
+async function loadEngineSignal(ctx, opts = {}) {
   const db = ctx.env.DB;
   const token = ctx.env.HUB_GITHUB_TOKEN;
   const owner = ctx.env.GITHUB_OWNER || "ParadisLabs";
-  if (!token) return null;
+  const budgetMs = Math.max(1000, Number(opts.budgetMs) || 9000);
+  const startedAt = Date.now();
+  if (!token) return { rows: null, source: "unconfigured", age_s: null, degraded: false };
+  let cached = null;
   try {
     const hit = await kvGet(db, "repostatus");
     if (hit) {
       const parsed = JSON.parse(hit);
-      if (Date.now() / 1000 - parsed.t < REPORT_TTL_S) return parsed.data;
+      const age = Math.max(0, Math.floor(Date.now() / 1000 - parsed.t));
+      cached = { rows: parsed.data, age_s: age };
+      if (age < REPORT_TTL_S) return { rows: parsed.data, source: "cache", age_s: age, degraded: false };
     }
   } catch (e) { /* cache miss is fine */ }
+  const work = (async () => {
   // Discover every repository in the organization so the command centre
   // grows with the user's projects instead of enforcing a fixed business count.
   let names = REPO_NAMES.slice();
@@ -1261,7 +1490,29 @@ async function repoStatuses(ctx) {
   try {
     await kvSet(db, "repostatus", { t: Date.now() / 1000, data: out });
   } catch (e) { /* cache write is best-effort */ }
-  return out;
+    return out;
+  })().catch(() => null);
+
+  const fresh = await Promise.race([
+    work,
+    new Promise((resolve) => setTimeout(() => resolve(null), budgetMs)),
+  ]);
+  if (fresh && fresh.length) {
+    // Every repository erroring means GitHub is unreachable or rate-limited;
+    // that is degraded telemetry, not six healthy "error" engines.
+    const allFailed = fresh.every((row) => row.state === "error");
+    if (!allFailed) return { rows: fresh, source: "live", age_s: 0, degraded: false };
+    if (cached) return { rows: cached.rows, source: "cache", age_s: cached.age_s, degraded: true };
+    return { rows: fresh, source: "unavailable", age_s: null, degraded: true };
+  }
+  if (cached) return { rows: cached.rows, source: "cache", age_s: cached.age_s, degraded: true };
+  return { rows: null, source: "unknown", age_s: null, degraded: true };
+}
+
+// Telegram/report paths only need the rows; the dashboard uses the signal.
+async function repoStatuses(ctx) {
+  const signal = await loadEngineSignal(ctx, { budgetMs: Number(ctx.env.ENGINE_BUDGET_MS) || 9000 });
+  return signal.rows || [];
 }
 
 function ago(iso) {
@@ -2025,6 +2276,8 @@ async function handleCommand(text, chatId, ctx, settings) {
     if (!token) return "Cannot sync Flip: HUB_GITHUB_TOKEN is not configured on the hub.";
     try {
       await ensureTables(db);
+      const flipBlock = await dispatchBlockedByProject(db, "business-flip-");
+      if (flipBlock) return "🛑 " + flipBlock.error;
       const ok = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
         schema_version: 1, action: "sync_deals", requested_by: "telegram",
         approval_required: true,
@@ -2061,6 +2314,11 @@ async function handleCommand(text, chatId, ctx, settings) {
       }
       try {
         await ensureTables(db);
+        const projectBlocked = await dispatchBlockedByProject(db, spec.repo);
+        if (projectBlocked) {
+          lines.push(`${target}: blocked — ${projectBlocked.error}`);
+          continue;
+        }
         const cutoff = Math.floor(Date.now() / 1000) - 600;
         let active = null;
         if (spec.studio) {
@@ -2382,6 +2640,11 @@ const telegramHandler = async (ctx) => {
               await answerCb("🛑 Global stop is engaged; new dispatches are blocked.");
               return ctx.json({ status: "ok" });
             }
+            const flipBlock = await dispatchBlockedByProject(db, "business-flip-");
+            if (flipBlock) {
+              await answerCb("🛑 " + flipBlock.error);
+              return ctx.json({ status: "ok" });
+            }
             const token = ctx.env.HUB_GITHUB_TOKEN;
             if (!token) {
               await answerCb("Flip dispatch is not configured.");
@@ -2518,14 +2781,21 @@ app.post("/acks", async (ctx) => {
       if (ctx.env.DB) await ensureTables(ctx.env.DB);
       return ctx.json(HTTP_UNAVAILABLE, 503);
     }
-    const ok = await verifySignature(
-      raw, ctx.req.header("x-hub-signature-256") || "", secret
-    );
-    if (!ok) return ctx.json({ error: "invalid signature" }, 401);
+    const checked = await checkSignedWrite({
+      verifySignature, raw,
+      signature: ctx.req.header("x-hub-signature-256") || "",
+      timestamp: ctx.req.header("x-hub-timestamp") || "",
+      secret,
+    });
+    if (!checked.ok) return ctx.json({ error: checked.error || "invalid signature" }, 401);
     if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
     let body;
     try { body = JSON.parse(raw); } catch (_) { return ctx.json({ error: "bad json" }, 400); }
     await ensureTables(ctx.env.DB);
+    const acksLimit = await takeLimit(ctx.env.DB, { key: rateLimitKey("acks", "engine"), limit: 120, windowS: 60 });
+    if (!acksLimit.allowed) {
+      return ctx.json(rateLimitBody(acksLimit, "acks"), 429, { "retry-after": String(acksLimit.retry_after_s) });
+    }
 
     if (body.op === "consume") {
       const ids = (Array.isArray(body.ids) ? body.ids : [])
@@ -2611,7 +2881,9 @@ app.post("/sweep", async (ctx) => {
         const dispT = dispRaw ? (JSON.parse(dispRaw).t || 0) : 0;
         const dispAgeMin = Date.now() / 1000 / 60 - dispT / 60;
         const stopped = await globalStopEnabled(ctx.env.DB);
-        if (!stopped && !active && staleMin > 20 && dispAgeMin > 20) {
+        // The cron must respect operator intent exactly like a manual dispatch.
+        const iccBlock = await dispatchBlockedByProject(ctx.env.DB, "icc-engine");
+        if (!stopped && !iccBlock && !active && staleMin > 20 && dispAgeMin > 20) {
           const ok = await dispatchGitHub(token, "icc-engine", "icc.run", {
             reason: "sweep self-heal", staleMin: Math.round(staleMin),
           });
@@ -2619,7 +2891,7 @@ app.post("/sweep", async (ctx) => {
             await kvSet(ctx.env.DB, "icc_dispatch", { t: Math.floor(Date.now() / 1000) });
             icc = "dispatched";
           } else icc = "dispatch_failed";
-        } else icc = stopped ? "global_stop" : active ? "running" : "fresh";
+        } else icc = stopped ? "global_stop" : iccBlock ? "project_" + iccBlock.state : active ? "running" : "fresh";
       } else icc = "no_token";
     } catch (e) { icc = "error:" + String(e).slice(0, 40); }
 
@@ -2643,12 +2915,21 @@ app.post("/ingest", async (ctx) => {
       if (ctx.env.DB) await ensureTables(ctx.env.DB);
       return ctx.json(HTTP_UNAVAILABLE, 503);
     }
-    const sigOk = await verifySignature(
-      raw, ctx.req.header("x-hub-signature-256") || "", secret
-    );
-    if (!sigOk) return ctx.json({ error: "invalid signature" }, 401);
+    const checked = await checkSignedWrite({
+      verifySignature, raw,
+      signature: ctx.req.header("x-hub-signature-256") || "",
+      timestamp: ctx.req.header("x-hub-timestamp") || "",
+      secret,
+    });
+    if (!checked.ok) return ctx.json({ error: checked.error || "invalid signature" }, 401);
     if (!ctx.env.DB) return ctx.json({ status: "ok", event: body.type, stored: false }, 200);
     await ensureTables(ctx.env.DB);
+    const ingestLimit = await takeLimit(ctx.env.DB, {
+      key: rateLimitKey("ingest", body.repo || body.source || "hub"), limit: 600, windowS: 60,
+    });
+    if (!ingestLimit.allowed) {
+      return ctx.json(rateLimitBody(ingestLimit, "ingest"), 429, { "retry-after": String(ingestLimit.retry_after_s) });
+    }
     const r = await storeEvent(ctx.env.DB, body);
     await recordJob(ctx.env.DB, {
       job_id: body.event_id || `${body.type}:${body.repo || body.channel_name || body.source || "hub"}`,
@@ -2723,8 +3004,9 @@ app.post("/emit", async (ctx) => {
         if (ctx.env.DB) await ensureTables(ctx.env.DB);
         return ctx.json(HTTP_UNAVAILABLE, 503);
       }
-      const sigOk = await verifySignature(raw, ctx.req.header("x-hub-signature-256") || "", secret);
-      if (!sigOk) return ctx.json({ error: "invalid signature" }, 401);
+      // Already verified by requireHubSignature above, including the optional
+      // timestamp freshness window; do not verify the same body twice with a
+      // different canonical string.
       if (ctx.env.DB) {
         await ensureTables(ctx.env.DB);
         const r = await storeEvent(ctx.env.DB, body);
@@ -2799,8 +3081,9 @@ app.get("/dashboard/data", async (ctx) => {
   try {
     await ensureTables(ctx.env.DB);
     const settings = await getSettings(ctx.env.DB);
-    const [engineRuns, jobCounts, productionCounts, jobs, productions, flipEvents, reminders, platformPosts] = await Promise.all([
-      repoStatuses(ctx),
+    const [engineSignal, jobCounts, productionCounts, jobs, productions, flipEvents, reminders, platformPosts] = await Promise.all([
+      loadEngineSignal(ctx, { budgetMs: Number(ctx.env.ENGINE_BUDGET_MS) || 6000 })
+        .catch(() => ({ rows: null, source: "unknown", age_s: null, degraded: true })),
       ctx.env.DB.prepare("SELECT kind, status, COUNT(*) AS count FROM jobs GROUP BY kind, status").all(),
       ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM productions GROUP BY status").all(),
       ctx.env.DB.prepare("SELECT job_id, service, kind, status, detail, url, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 40").all(),
@@ -2874,7 +3157,7 @@ app.get("/dashboard/data", async (ctx) => {
       });
     }
     const deals = [...dealMap.values()].sort((a, b) => b.updated_at - a.updated_at).slice(0, 20);
-    const weather = await getWeather(ctx, settings);
+    const lifecycleView = await loadLifecycle(ctx.env.DB);
     const lastActivity = new Map();
     for (const job of jobs.results || []) {
       const key = String(job.service || "unknown");
@@ -2882,8 +3165,8 @@ app.get("/dashboard/data", async (ctx) => {
     }
 
     const activityAliases = { "business-flip-": "flip", "icc-engine": "icc" };
-    const statusRows = engineRuns && engineRuns.length
-      ? engineRuns
+    const statusRows = engineSignal && Array.isArray(engineSignal.rows) && engineSignal.rows.length
+      ? engineSignal.rows
       : REPO_NAMES.map((repo) => ({ repo, wf: "—", state: "unknown", result: "unknown", at: null, url: null }));
     const engines = statusRows.map((run) => ({
       repo: run.repo,
@@ -2901,15 +3184,11 @@ app.get("/dashboard/data", async (ctx) => {
     return ctx.json({
       generated_at: nowSec(),
       location: { place: settings.place, timezone: settings.tz, lat: settings.lat, lon: settings.lon },
-      weather: weather ? {
-        temperature_c: weather.cur?.temperature_2m ?? null,
-        wind_kmh: weather.cur?.wind_speed_10m ?? null,
-        code: weather.cur?.weather_code ?? weather.today?.code ?? null,
-        today_max_c: weather.today?.max ?? null,
-        today_min_c: weather.today?.min ?? null,
-        rain_probability: weather.today?.rain ?? null,
-        updated_at: weather.t || null,
-      } : null,
+      // Weather is deliberately absent: the card reads /dashboard/weather so a
+      // slow Open-Meteo response can never hold the telemetry snapshot.
+      engines_source: engineSignal.source,
+      engines_age_s: engineSignal.age_s,
+      engines_degraded: engineSignal.degraded === true,
       engines,
       tasks: {
         ...counts,
@@ -2939,7 +3218,20 @@ app.get("/dashboard/data", async (ctx) => {
           updated_at: row.updated_at, published_at: row.published_at,
         })),
       },
-      safety: { global_stop: await globalStopEnabled(ctx.env.DB), publishing_enabled: false, live_trading_enabled: false, unattended_purchases_enabled: false },
+      lifecycle: (() => {
+        const view = lifecycleView;
+        return {
+          generated_at: view.generated_at,
+          stale_after_s: view.stale_after_s,
+          summary: lifecycleSummary(view),
+          projects: view.projects,
+        };
+      })(),
+      safety: {
+        global_stop: await globalStopEnabled(ctx.env.DB),
+        publishing_enabled: false, live_trading_enabled: false, unattended_purchases_enabled: false,
+        project_states: Object.fromEntries(lifecycleView.projects.map((p) => [p.id, p.state])),
+      },
     });
   } catch (e) {
     console.error("Dashboard snapshot failed:", e);
@@ -3021,6 +3313,12 @@ app.post("/dashboard/publish-request", async (ctx) => {
   if (qa.verdict !== "pass" || qa.synthetic === true || qa.publishable !== true ||
       (Array.isArray(qa.blocking_failures) && qa.blocking_failures.length)) {
     return ctx.json({ error: "QA must explicitly pass and mark the episode publishable; synthetic or blocked content is rejected." }, 409);
+  }
+  const productionProject = projectForStudio(production.studio);
+  const productionIntent = await readProjectIntent(ctx.env.DB, productionProject && productionProject.id);
+  const productionBlocked = intentBlock(productionIntent);
+  if (productionBlocked) {
+    return ctx.json({ error: productionBlocked, project: productionProject && productionProject.id, state: productionIntent.state }, 423);
   }
   const expectedRepo = STUDIO_REPO[production.studio];
   const runMatch = String(production.output || "").match(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/actions\/runs\/\d+$/);
@@ -3189,6 +3487,121 @@ app.post("/dashboard/resume", async (ctx) => {
   return ctx.json({ ok: true, global_stop: false, message: "Manual dispatch unlocked. Nothing has been started automatically." });
 });
 
+async function lifecycleSnapshot(ctx) {
+  const view = await loadLifecycle(ctx.env.DB);
+  const verified = await verifiedProviderIds(ctx.env.DB);
+  const projects = view.projects.map((row) => ({
+    ...row,
+    capabilities: projectConnectionReadiness(row.id, verified),
+    actions: ["start", "pause", "resume", "stop"],
+    recoverable: row.stale_jobs.length > 0,
+  }));
+  return ctx.json({
+    generated_at: view.generated_at,
+    stale_after_s: view.stale_after_s,
+    summary: lifecycleSummary(view),
+    verified_providers: verified,
+    projects,
+  });
+}
+
+// Read per-project lifecycle state. No action is ever taken by a GET.
+app.get("/dashboard/lifecycle", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  return lifecycleSnapshot(ctx);
+});
+
+// Set persisted operator intent for one project. This never starts, pauses or
+// cancels a running workflow: it only records what the operator wants and
+// blocks later dispatches while the project is paused or stopped.
+app.post("/dashboard/lifecycle/:id", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const project = projectById(ctx.req.param("id"));
+  if (!project) return ctx.json({ error: "Unknown project" }, 404);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  const nextState = actionToState(body.action);
+  if (!nextState) {
+    return ctx.json({ error: "action must be one of start, pause, resume or stop" }, 400);
+  }
+  await ensureTables(ctx.env.DB);
+  const previous = await readProjectIntent(ctx.env.DB, project.id);
+  const intent = {
+    state: nextState,
+    changed_at: nowSec(),
+    changed_by: "dashboard",
+    reason: String(body.reason || "").slice(0, 300),
+  };
+  await kvSet(ctx.env.DB, intentKey(project.id), JSON.stringify(intent));
+  await recordJob(ctx.env.DB, {
+    job_id: "lifecycle:" + project.id + ":" + intent.changed_at,
+    service: project.repo,
+    kind: "lifecycle",
+    status: nextState,
+    detail: "Operator set " + project.id + " from " + previous.state + " to " + nextState +
+      " (persisted; no workflow was started or cancelled)",
+  });
+  return ctx.json({
+    ok: true,
+    project: project.id,
+    previous: previous.state,
+    state: nextState,
+    intent,
+    message: "Operator intent saved. " + (nextState === "running"
+      ? "New dispatches are allowed again; nothing was started automatically."
+      : "New dispatches for this project are blocked until you resume or start it."),
+  });
+});
+
+// Close stale rows for a project. This is the only path that may finish work a
+// studio abandoned without a status update.
+app.post("/dashboard/lifecycle/:id/recover", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const project = projectById(ctx.req.param("id"));
+  if (!project) return ctx.json({ error: "Unknown project" }, 404);
+  await ensureTables(ctx.env.DB);
+  const view = await loadLifecycle(ctx.env.DB);
+  const stale = staleJobsFor(view, project.id);
+  if (!stale.length) {
+    return ctx.json({ ok: true, project: project.id, recovered: 0, message: "No stale jobs to recover." });
+  }
+  const active = "('dispatched','accepted','running','queued','in_progress','quality_review','awaiting_approval')";
+  const detail = "Marked stale by operator: no status update for over " +
+    Math.floor(STALE_AFTER_S / 3600) + " hours";
+  let recovered = 0;
+  for (const job of stale) {
+    const jobsUpdate = await ctx.env.DB.prepare(
+      "UPDATE jobs SET status='failed', detail=?, updated_at=? WHERE job_id=? AND status IN " + active
+    ).bind(detail, nowSec(), job.job_id).run();
+    const changes = Number((jobsUpdate.meta && jobsUpdate.meta.changes) || 0);
+    recovered += changes;
+    if (!changes) {
+      const prodUpdate = await ctx.env.DB.prepare(
+        "UPDATE productions SET status='failed', detail=?, updated_at=? WHERE job_id=? AND status IN " + active
+      ).bind(detail, nowSec(), job.job_id).run();
+      recovered += Number((prodUpdate.meta && prodUpdate.meta.changes) || 0);
+    }
+  }
+  await recordJob(ctx.env.DB, {
+    job_id: "lifecycle-recover:" + project.id + ":" + nowSec(),
+    service: project.repo,
+    kind: "lifecycle_recover",
+    status: "success",
+    detail: "Operator closed " + recovered + " stale job(s) for " + project.id,
+  });
+  return ctx.json({
+    ok: true, project: project.id, recovered,
+    message: "Recovered " + recovered + " stale job(s). Recovery marks them failed; it does not re-run them.",
+  });
+});
+
 app.post("/dashboard/sync/flip", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
@@ -3197,6 +3610,15 @@ app.post("/dashboard/sync/flip", async (ctx) => {
   if (await globalStopEnabled(ctx.env.DB)) {
     return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
   }
+  const flipLimit = await takeLimit(ctx.env.DB, {
+    key: rateLimitKey("flip-sync", ctx.req.header("cf-connecting-ip") || "operator"),
+    limit: 6, windowS: 60,
+  });
+  if (!flipLimit.allowed) {
+    return ctx.json(rateLimitBody(flipLimit, "flip sync"), 429, { "retry-after": String(flipLimit.retry_after_s) });
+  }
+  const flipBlocked = await dispatchBlockedByProject(ctx.env.DB, "business-flip-");
+  if (flipBlocked) return ctx.json(flipBlocked, 423);
   // Read the canonical saved state through the existing OpsHub GitHub token.
   // This avoids depending on a possibly stale repo-level webhook secret and
   // never starts Apify discovery, seller contact, purchases or Telegram polling.
@@ -3266,6 +3688,13 @@ app.post("/dashboard/produce", async (ctx) => {
   if (await globalStopEnabled(ctx.env.DB)) {
     return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
   }
+  const produceLimit = await takeLimit(ctx.env.DB, {
+    key: rateLimitKey("produce", ctx.req.header("cf-connecting-ip") || "operator"),
+    limit: 10, windowS: 60,
+  });
+  if (!produceLimit.allowed) {
+    return ctx.json(rateLimitBody(produceLimit, "studio produce"), 429, { "retry-after": String(produceLimit.retry_after_s) });
+  }
   const token = ctx.env.HUB_GITHUB_TOKEN;
   if (!token) return ctx.json({ error: "Studio dispatch is not configured" }, 503);
   let body = {};
@@ -3279,6 +3708,16 @@ app.post("/dashboard/produce", async (ctx) => {
   const repo = STUDIO_REPO[studio];
   const target = Object.values(DISPATCH_TARGETS).find((item) => item.repo === repo);
   if (!target) return ctx.json({ error: "Studio dispatch target is unavailable" }, 503);
+  const project = projectForRepo(repo);
+  const projectIntent = await readProjectIntent(ctx.env.DB, project && project.id);
+  const projectBlocked = intentBlock(projectIntent);
+  if (projectBlocked) {
+    return ctx.json({ error: projectBlocked, project: project && project.id, state: projectIntent.state }, 423);
+  }
+  // Report the studio's unverified provider requirements with the dispatch, so
+  // a queued run is never mistaken for a fully capable one.
+  const capabilities = await projectCapabilities(ctx.env.DB, repo);
+  const warnings = capabilityWarnings(capabilities);
   const cutoff = nowSec() - 600;
   const active = await ctx.env.DB.prepare(
     "SELECT job_id FROM productions WHERE studio = ? AND status IN ('dispatched','accepted','running','quality_review','awaiting_approval') AND created_at >= ? ORDER BY created_at DESC LIMIT 1"
@@ -3289,7 +3728,8 @@ app.post("/dashboard/produce", async (ctx) => {
   const jobId = studio + "-" + nowSec() + "-" + Math.random().toString(36).slice(2, 8);
   await createProduction(ctx.env.DB, {
     job_id: jobId, studio, topic, status: "dispatched", stage: "research",
-    detail: "Synthetic render test requested from OpsHub dashboard",
+    detail: "Synthetic render test requested from OpsHub dashboard" +
+      (warnings.length ? " (" + warnings.join("; ") + ")" : ""),
     qa: { synthetic: true, publishable: false, approval_required: true },
   });
   const eventType = studio === "deep-history" ? "opshub.synthetic_smoke" : "opshub.synthetic_test";
@@ -3316,7 +3756,10 @@ app.post("/dashboard/produce", async (ctx) => {
   }
   return ctx.json({
     ok: true, job_id: jobId, repo, workflow_event: eventType,
-    message: "Synthetic render queued. The finished MP4 will be attached to its GitHub Actions run; it will not be published.",
+    capabilities: capabilities || null,
+    warnings,
+    message: "Synthetic render queued. The finished MP4 will be attached to its GitHub Actions run; it will not be published." +
+      (warnings.length ? " Unverified providers: " + warnings.join("; ") + "." : ""),
   }, 202);
 });
 
@@ -3541,7 +3984,14 @@ registerProductionRoutes(app, {
   recordJob,
   verifySignature,
   dispatchGitHub,
+  projectBlock: dispatchBlockedByProject,
   HTTP_UNAVAILABLE,
+  checkSignedWrite,
+  takeLimit,
+  rateLimitKey,
+  rateLimitBody,
+  projectCapabilities,
+  capabilityWarnings,
 });
 
 // Signed R2 object storage (upload / read / list / delete).
