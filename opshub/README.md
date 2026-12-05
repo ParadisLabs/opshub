@@ -268,6 +268,74 @@ one-time, daily, weekdays or selected weekdays.
 The Telegram command `/schedules` reports the active schedules and their next
 run in the operator's configured timezone.
 
+The dashboard form is wired like every other control: `Create schedule` posts
+to `/dashboard/schedules`, the recurrence selector enables the date field for
+one-time schedules and the weekday checkboxes for weekly ones, and the studio
+topic field is required for studio actions. A regression test fails if any
+static control in the page is rendered without a click handler.
+
+## AI provider gateway
+
+`worker/ai.js` is the single place every engine and the Telegram bot call AI.
+
+- Gemini first, Groq second, automatic fallback on error; a missing model falls
+  through to the next model on the same provider before the provider is marked
+  failed.
+- `AI_PROVIDER_ORDER` reorders providers; `AI_TASK_ROUTES="research=groq"` pins a
+  task. Adding a provider means adding one entry to `AI_PROVIDERS`.
+- Every live response is recorded in `ai_provider_health` (status, model,
+  latency, successes, failures). Provider keys are scrubbed from stored errors.
+- `POST /dashboard/ai/verify` performs one real, minimal generation per
+  configured provider and returns status, model, latency and quota headers — no
+  credential material. `POST /dashboard/ai/ask` is the shared completion route.
+
+The deploy workflow calls `/dashboard/ai/verify` after every deployment, so a
+rotated or revoked key turns the deployment red instead of failing silently.
+
+## Web Research Centre
+
+`worker/research.js` stores keyless research with full provenance.
+
+- Discovery uses the Wikimedia search API; operator-supplied `https://` URLs are
+  fetched directly. Private, loopback and link-local addresses are refused.
+- Each source is stored in `research_sources` with URL, final URL, title, content
+  type, retrieved-at timestamp, character count, content hash and the discovery
+  method; the job lands in `research_jobs` with its project.
+- Extracted text is labelled material to verify, never confirmed fact, and a run
+  that reads nothing is recorded as failed rather than reported as a result.
+- Authenticated browser sessions need an external runtime (`BROWSER_RUNTIME_URL`).
+  A Worker cannot host a browser, so the dashboard reports `not_configured`
+  instead of implying a session exists.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /dashboard/research[?project=]` | job history with sources and browser status |
+| `POST /dashboard/research` | `{query, project, urls?}` run a job |
+
+## Business Flip decisions
+
+Every deal card carries **TAKE** and **SKIP**. The decision is stored in
+`deal_decisions` (separately from the imported marketplace event stream, so a
+sync cannot overwrite it) with the operator and timestamp, appears in the
+dashboard snapshot, and can be undone.
+
+TAKE records intent only. It never purchases, pays, contacts a seller or reposts
+a listing; those stay separate, explicitly approved actions. `POST
+/dashboard/deals/:id/decision` accepts `take`, `skip` or `clear`.
+
+## Publishing request record
+
+A publish request is one persisted row in `platform_posts`, shared by the
+dashboard and Telegram: project, studio, platform, channel, visibility, the
+operator's editable owner message, status, who decided and when.
+
+- `POST /dashboard/publish-requests/:id` with `{"op":"save_message","owner_message":"..."}`,
+  `{"op":"approve"}` or `{"op":"reject"}`. Approval records the operator and
+  timestamp and queues nothing to a platform; it is blocked by the global stop.
+- No route uploads: YouTube stays private/unlisted, TikTok stays inbox-only, and
+  public posting or Direct Post remains disabled until a publisher adapter is
+  configured and separately enabled.
+
 ## Stability posture
 
 > "a broken hub cannot kill a render" — the studios say. The hub is designed so that:

@@ -362,11 +362,177 @@ jobs:
           const fs = require("node:fs");
           const data = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
           const names = new Set((data.providers || []).map(p => p.name));
-          for (const name of ["groq", "wikimedia", "internet-archive", "wikipedia", "youtube", "tiktok", "meta", "postiz", "telegram", "github-actions", "convex-cron", "opshub"]) {
+          for (const name of ["gemini", "groq", "wikimedia", "internet-archive", "wikipedia", "youtube", "tiktok", "meta", "postiz", "telegram", "github-actions", "convex-cron", "opshub"]) {
             if (!names.has(name)) throw new Error("API readiness is missing provider: " + name);
           }
           if (data.verified !== false || !Array.isArray(data.operational) || data.operational.length !== 0) {
             throw new Error("Credential presence must not be reported as operational verification");
           }
           console.log("OpsHub API readiness route and provider inventory passed (credential presence only).");
+          NODE
+
+      - name: Verify command-centre capabilities in production
+        # Real end-to-end acceptance against the deployed Worker: a schedule is
+        # created, read back, paused, resumed, executed and deleted; the AI
+        # gateway performs live provider requests; the research gateway fetches
+        # and stores provenance. Nothing is published, purchased or traded.
+        env:
+          OPSHUB_BASE_URL: https://opshub.landryparadis012.workers.dev
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const base = String(process.env.OPSHUB_BASE_URL || "").replace(/\/+$/, "");
+          const auth = "Basic " + Buffer.from("operator:" + process.env.DASHBOARD_PASSWORD).toString("base64");
+          const warnings = [];
+
+          async function call(path, options = {}) {
+            const res = await fetch(base + path, {
+              method: options.method || "GET",
+              headers: {
+                authorization: auth,
+                accept: "application/json",
+                ...(options.body ? { "content-type": "application/json" } : {}),
+              },
+              body: options.body ? JSON.stringify(options.body) : undefined,
+              signal: AbortSignal.timeout(60000),
+            });
+            const text = await res.text();
+            let data = {};
+            try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { raw: text.slice(0, 200) }; }
+            return { status: res.status, data };
+          }
+
+          function expect(condition, message) {
+            if (!condition) throw new Error(message);
+          }
+
+          (async () => {
+            // ---- Scheduler: the reported "button does nothing" defect ----
+            const created = await call("/dashboard/schedules", {
+              method: "POST",
+              body: {
+                name: "Deploy verification schedule",
+                project: "trendscope",
+                action: "studio_production",
+                local_time: "09:30",
+                recurrence: "daily",
+                weekdays: [],
+                run_date: null,
+                payload: { topic: "Deploy verification render", intent: "test_render" },
+                timezone: "Europe/Nicosia",
+              },
+            });
+            expect(created.status === 200 || created.status === 201,
+              "Schedule creation failed with HTTP " + created.status + ": " + JSON.stringify(created.data).slice(0, 300));
+            const id = created.data.schedule && created.data.schedule.id;
+            expect(id, "Schedule creation returned no id");
+
+            let list = await call("/dashboard/schedules");
+            expect(list.status === 200, "Schedules list returned HTTP " + list.status);
+            let row = (list.data.schedules || []).find((s) => s.id === id);
+            expect(row, "The created schedule is not persisted in D1");
+            expect(row.timezone === "Europe/Nicosia", "Schedule timezone was not stored");
+            expect(Number(row.next_run_at) > 0, "Schedule has no computed next occurrence");
+            expect(String(row.payload?.topic || "").length > 0, "Schedule topic was not stored");
+
+            const paused = await call("/dashboard/schedules/" + id, { method: "POST", body: { op: "pause" } });
+            expect(paused.status === 200, "Pausing the schedule returned HTTP " + paused.status);
+            list = await call("/dashboard/schedules");
+            row = (list.data.schedules || []).find((s) => s.id === id);
+            expect(row && row.paused === true, "Pause did not persist");
+
+            const resumed = await call("/dashboard/schedules/" + id, { method: "POST", body: { op: "resume" } });
+            expect(resumed.status === 200, "Resuming the schedule returned HTTP " + resumed.status);
+            list = await call("/dashboard/schedules");
+            row = (list.data.schedules || []).find((s) => s.id === id);
+            expect(row && row.paused === false, "Resume did not persist");
+
+            const ran = await call("/dashboard/schedules/" + id + "/run", { method: "POST" });
+            expect(ran.status === 200 || ran.status === 202, "Run now returned HTTP " + ran.status + ": " + JSON.stringify(ran.data).slice(0, 300));
+            expect(ran.data.ok === true, "Run now did not execute: " + JSON.stringify(ran.data).slice(0, 300));
+            expect(ran.data.detail || ran.data.job_id, "Run now reported no execution result");
+            console.log("Scheduler executed: " + (ran.data.detail || ran.data.job_id));
+
+            const removed = await call("/dashboard/schedules/" + id, { method: "POST", body: { op: "delete" } });
+            expect(removed.status === 200, "Deleting the schedule returned HTTP " + removed.status);
+            list = await call("/dashboard/schedules");
+            expect(!(list.data.schedules || []).some((s) => s.id === id), "Deleted schedule is still listed");
+            console.log("Scheduler create/list/pause/resume/run/delete passed against production D1.");
+
+            // ---- AI gateway: live request per configured provider ----
+            const ai = await call("/dashboard/ai/verify", { method: "POST" });
+            expect(ai.status === 200, "AI verification returned HTTP " + ai.status);
+            const configured = (ai.data.providers || []).filter((p) => p.configured);
+            expect(configured.length > 0, "Neither Gemini nor Groq is configured in the deployed Worker");
+            for (const provider of ai.data.providers || []) {
+              console.log("AI " + provider.provider + ": " + provider.status +
+                (provider.model ? " · " + provider.model : "") +
+                (provider.latency_ms ? " · " + provider.latency_ms + "ms" : "") +
+                (provider.error ? " · " + provider.error : ""));
+            }
+            if (!(ai.data.operational || []).length) {
+              throw new Error("No AI provider completed a live request; the rotated credentials are not usable");
+            }
+            if (ai.data.degraded) warnings.push("AI gateway is degraded; at least one provider failed its live check");
+
+            // ---- Research gateway: real fetch with provenance ----
+            const research = await call("/dashboard/research", {
+              method: "POST",
+              body: { query: "Cyprus electricity market regulation", project: "icc" },
+            });
+            expect(research.status === 202,
+              "Research run returned HTTP " + research.status + ": " + JSON.stringify(research.data).slice(0, 300));
+            expect(Array.isArray(research.data.sources) && research.data.sources.length > 0,
+              "Research returned no readable source");
+            const source = research.data.sources[0];
+            expect(/^https:\/\//.test(source.url), "Research source has no https URL");
+            expect(/^[a-f0-9]{64}$/.test(source.content_hash), "Research source has no content hash");
+            expect(Number(source.retrieved_at) > 0, "Research source has no retrieval time");
+            console.log("Research stored " + research.data.sources.length + " source(s); first: " + source.title + " · " + source.url);
+
+            const listedResearch = await call("/dashboard/research?project=icc");
+            expect(listedResearch.status === 200, "Research history returned HTTP " + listedResearch.status);
+            expect((listedResearch.data.jobs || []).some((j) => j.id === research.data.id), "Research job was not persisted");
+
+            // ---- Business Flip decision (only when a real deal exists) ----
+            const snapshot = await call("/dashboard/data");
+            expect(snapshot.status === 200, "Dashboard snapshot returned HTTP " + snapshot.status);
+            const deal = (snapshot.data.deals || [])[0];
+            if (deal) {
+              const decided = await call("/dashboard/deals/" + encodeURIComponent(deal.deal_id) + "/decision", {
+                method: "POST", body: { decision: "take" },
+              });
+              expect(decided.status === 200, "TAKE returned HTTP " + decided.status);
+              const after = await call("/dashboard/data");
+              const updated = (after.data.deals || []).find((d) => d.deal_id === deal.deal_id);
+              expect(updated && updated.decision === "take", "TAKE did not persist");
+              await call("/dashboard/deals/" + encodeURIComponent(deal.deal_id) + "/decision", {
+                method: "POST", body: { decision: "clear" },
+              });
+              console.log("Business Flip TAKE persisted and was cleared for verification on " + deal.deal_id + ".");
+            } else {
+              warnings.push("No Business Flip deal exists in production, so TAKE/SKIP persistence could not be exercised end to end");
+            }
+
+            // ---- Publishing request owner message ----
+            const request = ((snapshot.data.publishing || {}).requests || []).find((r) => r.status === "needs_user_action");
+            if (request) {
+              const saved = await call("/dashboard/publish-requests/" + encodeURIComponent(request.id), {
+                method: "POST", body: { op: "save_message", owner_message: "Deploy verification message" },
+              });
+              expect(saved.status === 200, "Saving the owner message returned HTTP " + saved.status);
+              expect(saved.data.request && saved.data.request.owner_message === "Deploy verification message",
+                "Owner message did not persist on the publish request");
+              console.log("Publishing request owner message persisted on request " + request.id + ".");
+            } else {
+              warnings.push("No pending publish request exists, so the owner-message field could not be exercised end to end");
+            }
+
+            for (const warning of warnings) console.log("::warning::" + warning);
+            console.log("Production command-centre acceptance checks passed.");
+          })().catch((error) => {
+            console.error("::error::" + (error && error.message ? error.message : error));
+            process.exit(1);
+          });
           NODE

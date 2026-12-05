@@ -1,0 +1,299 @@
+/**
+ * Shared AI provider gateway.
+ *
+ * Gemini and Groq are the existing providers. Every engine and the Telegram bot
+ * go through this module so a provider can be added or reordered in one place,
+ * fallback is automatic, and health is recorded from real responses instead of
+ * being inferred from the presence of a secret.
+ *
+ * Credentials are read from the Worker environment and never returned to a
+ * caller. Error bodies are truncated and scrubbed of the key before storage.
+ */
+
+const DEFAULT_ORDER = ["gemini", "groq"];
+
+export const AI_PROVIDERS = {
+  gemini: {
+    id: "gemini",
+    label: "Google Gemini",
+    keyEnv: "GEMINI_API_KEY",
+    // Tried in order: model availability differs per key and region, so a 404
+    // on one model is not a provider failure.
+    models: ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"],
+    kind: "gemini",
+  },
+  groq: {
+    id: "groq",
+    label: "Groq",
+    keyEnv: "GROQ_API_KEY",
+    models: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+    kind: "openai",
+  },
+};
+
+export function configuredProviders(env) {
+  return Object.values(AI_PROVIDERS)
+    .filter((p) => String((env && env[p.keyEnv]) || "").trim().length > 0)
+    .map((p) => p.id);
+}
+
+/** Provider order for a task: explicit env override, then the default. */
+export function providerOrder(env, task) {
+  const raw = String((env && env.AI_PROVIDER_ORDER) || "").trim();
+  const requested = raw
+    ? raw.split(",").map((s) => s.trim().toLowerCase()).filter((s) => AI_PROVIDERS[s])
+    : [];
+  const order = requested.length ? requested : DEFAULT_ORDER.slice();
+  // A task can pin a provider, e.g. AI_TASK_ROUTES="research=groq".
+  const routes = String((env && env.AI_TASK_ROUTES) || "");
+  for (const line of routes.split(",")) {
+    const [name, provider] = line.split("=").map((s) => String(s || "").trim().toLowerCase());
+    if (name && provider === task && AI_PROVIDERS[provider]) {
+      order.sort((a, b) => (a === provider ? -1 : b === provider ? 1 : 0));
+    }
+  }
+  return order;
+}
+
+function scrub(text, secret) {
+  let out = String(text == null ? "" : text);
+  if (secret) out = out.split(String(secret)).join("[redacted]");
+  // Provider errors occasionally echo Authorization headers; keep them short.
+  return out.replace(/\s+/g, " ").slice(0, 300);
+}
+
+function messagesFor(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  return list
+    .filter((m) => m && m.content)
+    .map((m) => ({ role: m.role === "assistant" ? "assistant" : m.role === "system" ? "system" : "user", content: String(m.content) }));
+}
+
+async function withTimeout(promise, ms) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await promise(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callGemini(env, provider, model, messages, opts) {
+  const key = String(env[provider.keyEnv] || "").trim();
+  const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
+  const contents = messages
+    .filter((m) => m.role !== "system")
+    .map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
+  const body = {
+    contents: contents.length ? contents : [{ role: "user", parts: [{ text: "OK" }] }],
+    generationConfig: { maxOutputTokens: opts.maxTokens, temperature: opts.temperature },
+  };
+  if (system) body.systemInstruction = { parts: [{ text: system }] };
+  const started = Date.now();
+  const res = await withTimeout(
+    (signal) => fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify(body),
+        signal,
+      },
+    ),
+    opts.timeoutMs,
+  );
+  const text = await res.text();
+  return { res, body: text, latency: Date.now() - started };
+}
+
+async function callOpenAiCompatible(env, provider, model, messages, opts) {
+  const key = String(env[provider.keyEnv] || "").trim();
+  const started = Date.now();
+  const res = await withTimeout(
+    (signal) => fetch(opts.baseUrl || "https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + key },
+      body: JSON.stringify({ model, messages, max_tokens: opts.maxTokens, temperature: opts.temperature }),
+      signal,
+    }),
+    opts.timeoutMs,
+  );
+  const text = await res.text();
+  return { res, body: text, latency: Date.now() - started };
+}
+
+function parseText(kind, raw) {
+  let data = {};
+  try { data = JSON.parse(raw || "{}"); } catch (_) { return { text: "", error: "provider returned non-JSON output" }; }
+  if (kind === "gemini") {
+    const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
+    const text = parts.map((p) => p.text || "").join("").trim();
+    if (!text) return { text: "", error: (data.error && data.error.message) || "empty Gemini candidate" };
+    return { text, usage: data.usageMetadata || null };
+  }
+  const text = (((data.choices || [])[0] || {}).message || {}).content || "";
+  if (!String(text).trim()) return { text: "", error: (data.error && data.error.message) || "empty completion" };
+  return { text: String(text).trim(), usage: data.usage || null };
+}
+
+async function callProvider(env, providerId, messages, opts) {
+  const provider = AI_PROVIDERS[providerId];
+  const attempts = [];
+  for (const model of provider.models) {
+    let result;
+    try {
+      result = provider.kind === "gemini"
+        ? await callGemini(env, provider, model, messages, opts)
+        : await callOpenAiCompatible(env, provider, model, messages, opts);
+    } catch (e) {
+      attempts.push({ model, error: scrub(e && e.message ? e.message : e, env[provider.keyEnv]) });
+      continue;
+    }
+    if (!result.res.ok) {
+      const parsed = parseText(provider.kind, result.body);
+      attempts.push({
+        model,
+        status: result.res.status,
+        error: scrub(parsed.error || result.body || ("HTTP " + result.res.status), env[provider.keyEnv]),
+        rate_limit: {
+          remaining_requests: result.res.headers.get("x-ratelimit-remaining-requests"),
+          remaining_tokens: result.res.headers.get("x-ratelimit-remaining-tokens"),
+          retry_after: result.res.headers.get("retry-after"),
+        },
+      });
+      // A missing model is worth trying the next one; auth and quota are not.
+      if (result.res.status === 404 || result.res.status === 400) continue;
+      return { ok: false, provider: providerId, attempts, latency_ms: result.latency };
+    }
+    const parsed = parseText(provider.kind, result.body);
+    if (!parsed.text) {
+      attempts.push({ model, error: parsed.error });
+      continue;
+    }
+    return {
+      ok: true, provider: providerId, model,
+      text: parsed.text, usage: parsed.usage || null,
+      latency_ms: result.latency, attempts,
+    };
+  }
+  return { ok: false, provider: providerId, attempts };
+}
+
+/** Complete a prompt with automatic cross-provider fallback. */
+export async function complete(env, options = {}) {
+  const messages = messagesFor(options.messages);
+  const opts = {
+    maxTokens: Number(options.maxTokens) || 400,
+    temperature: options.temperature == null ? 0.3 : Number(options.temperature),
+    timeoutMs: Number(options.timeoutMs) || 15000,
+    baseUrl: options.baseUrl,
+  };
+  if (!messages.length) return { ok: false, error: "no messages supplied", attempts: [] };
+  const tried = [];
+  for (const providerId of providerOrder(env, options.task)) {
+    const provider = AI_PROVIDERS[providerId];
+    if (!String(env[provider.keyEnv] || "").trim()) {
+      tried.push({ provider: providerId, error: provider.keyEnv + " is not configured" });
+      continue;
+    }
+    const result = await callProvider(env, providerId, messages, opts);
+    if (result.ok) {
+      return { ...result, task: options.task || "general", fallback_used: tried.length > 0, skipped: tried };
+    }
+    tried.push({ provider: providerId, attempts: result.attempts });
+  }
+  return { ok: false, error: "Every configured AI provider failed", attempts: tried };
+}
+
+/** Persist a provider observation. Never stores prompt or credential material. */
+export async function recordHealth(db, observation) {
+  if (!db) return;
+  try {
+    await db.prepare(
+      "CREATE TABLE IF NOT EXISTS ai_provider_health (provider TEXT PRIMARY KEY, status TEXT NOT NULL, model TEXT, latency_ms INTEGER, last_error TEXT, checked_at INTEGER NOT NULL, successes INTEGER DEFAULT 0, failures INTEGER DEFAULT 0)"
+    ).run();
+    const existing = await db.prepare("SELECT provider FROM ai_provider_health WHERE provider = ?").bind(observation.provider).first();
+    if (existing) {
+      await db.prepare(
+        "UPDATE ai_provider_health SET status = ?, model = ?, latency_ms = ?, last_error = ?, checked_at = ?, successes = successes + ?, failures = failures + ? WHERE provider = ?"
+      ).bind(
+        observation.status, observation.model || null, observation.latency_ms || null,
+        observation.last_error || null, Math.floor(Date.now() / 1000),
+        observation.ok ? 1 : 0, observation.ok ? 0 : 1, observation.provider,
+      ).run();
+    } else {
+      await db.prepare(
+        "INSERT INTO ai_provider_health (provider, status, model, latency_ms, last_error, checked_at, successes, failures) VALUES (?,?,?,?,?,?,?,?)"
+      ).bind(
+        observation.provider, observation.status, observation.model || null,
+        observation.latency_ms || null, observation.last_error || null,
+        Math.floor(Date.now() / 1000), observation.ok ? 1 : 0, observation.ok ? 0 : 1,
+      ).run();
+    }
+  } catch (e) {
+    // Health bookkeeping must never break the caller.
+  }
+}
+
+/**
+ * Live verification: one real, minimal generation per configured provider.
+ * Returns no secret material, only status, model, latency and quota headers.
+ */
+export async function verifyProviders(env, db) {
+  const now = Math.floor(Date.now() / 1000);
+  const providers = [];
+  for (const provider of Object.values(AI_PROVIDERS)) {
+    const configured = String(env[provider.keyEnv] || "").trim().length > 0;
+    if (!configured) {
+      providers.push({
+        provider: provider.id, label: provider.label, configured: false,
+        status: "not_configured", missing_env: provider.keyEnv,
+      });
+      continue;
+    }
+    const started = Date.now();
+    const result = await callProvider(env, provider.id, [
+      { role: "user", content: "Reply with the single word OK." },
+    ], { maxTokens: 24, temperature: 0, timeoutMs: 12000 });
+    const observation = {
+      provider: provider.id,
+      ok: result.ok === true,
+      status: result.ok ? "operational" : "failed",
+      model: result.model || null,
+      latency_ms: result.latency_ms || Date.now() - started,
+      last_error: result.ok ? null : scrub(JSON.stringify(result.attempts || []), env[provider.keyEnv]),
+    };
+    await recordHealth(db, observation);
+    providers.push({
+      provider: provider.id, label: provider.label, configured: true,
+      status: observation.status, model: observation.model,
+      latency_ms: observation.latency_ms,
+      reply_ok: result.ok === true ? /ok/i.test(result.text || "") : false,
+      error: observation.last_error,
+      attempts: (result.attempts || []).map((a) => ({ model: a.model, status: a.status, error: a.error })),
+      checked_at: now,
+    });
+  }
+  const operational = providers.filter((p) => p.status === "operational").map((p) => p.provider);
+  return {
+    checked_at: now,
+    operational,
+    verified: operational.length > 0,
+    degraded: providers.some((p) => p.configured && p.status !== "operational"),
+    providers,
+    routing: { order: providerOrder(env), task_routes: String(env.AI_TASK_ROUTES || "") },
+  };
+}
+
+export async function healthSnapshot(db) {
+  if (!db) return { providers: [], checked_at: null };
+  try {
+    const rows = await db.prepare(
+      "SELECT provider, status, model, latency_ms, last_error, checked_at, successes, failures FROM ai_provider_health ORDER BY provider"
+    ).all();
+    return { providers: rows.results || [], checked_at: Math.floor(Date.now() / 1000) };
+  } catch (_) {
+    return { providers: [], checked_at: null };
+  }
+}
