@@ -90,9 +90,11 @@ export { getProduction };
 const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 // Only credentials consumed by the OpsHub Worker belong here. Studio-only
-// Gemini/Pixabay keys and Cloudflare deployment credentials stay in their
-// respective GitHub Actions secret stores and are not copied into Worker runtime.
+// Pixabay keys and Cloudflare deployment credentials stay in their respective
+// GitHub Actions secret stores and are not copied into Worker runtime.
+// Gemini and Groq are both consumed by the Worker's shared AI gateway.
 const READINESS_PROVIDERS = [
+  ["gemini", ["GEMINI_API_KEY"]],
   ["groq", ["GROQ_API_KEY"]],
   ["wikimedia", []],
   ["internet-archive", []],

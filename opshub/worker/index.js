@@ -37,6 +37,8 @@ import {
   dashboardAuthResponse,
 } from "./productions.js";
 import { dashboardHtml } from "./dashboard.js";
+import { verifyProviders, healthSnapshot, complete as aiComplete } from "./ai.js";
+import { runResearch, listResearch, browserRuntimeStatus, normaliseProject } from "./research.js";
 import { registerFileRoutes } from "./files.js";
 import { connections } from "./connections.js";
 import {
@@ -77,7 +79,7 @@ import {
 } from "./scheduler.js";
 
 const app = new Hono();
-const VERSION = "3.7.0";
+const VERSION = "3.8.0";
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
   { name: "faceless-studio", event: "opshub.synthetic_test" },
@@ -510,6 +512,18 @@ async function _ensureTables(db) {
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_platform_posts_episode ON platform_posts(episode_id)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_platform_posts_platform_channel ON platform_posts(platform, channel_key)").run();
   await ensureScheduleTables(db);
+  // Deal decisions, research provenance and the publishing-request message are
+  // additive: existing rows keep working and nothing is rewritten in place.
+  await db.prepare("CREATE TABLE IF NOT EXISTS deal_decisions (deal_id TEXT PRIMARY KEY, decision TEXT NOT NULL, operator TEXT, note TEXT, decided_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS research_jobs (id TEXT PRIMARY KEY, query TEXT NOT NULL, project TEXT NOT NULL, status TEXT NOT NULL, mode TEXT, source_count INTEGER DEFAULT 0, error TEXT, created_at INTEGER NOT NULL, finished_at INTEGER)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS research_sources (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, url TEXT NOT NULL, final_url TEXT, title TEXT, content_type TEXT, excerpt TEXT, characters INTEGER, content_hash TEXT, discovered_by TEXT, retrieved_at INTEGER)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_research_sources_job ON research_sources(job_id)").run();
+  for (const [column, type] of [["owner_message", "TEXT"], ["decided_by", "TEXT"], ["decided_at", "INTEGER"]]) {
+    const info = await db.prepare("PRAGMA table_info(platform_posts)").all();
+    if (!(info.results || []).some((row) => row.name === column)) {
+      await db.prepare("ALTER TABLE platform_posts ADD COLUMN " + column + " " + type).run();
+    }
+  }
 }
 
 // ---------------- settings: location + timezone ----------------
@@ -2736,8 +2750,7 @@ const telegramHandler = async (ctx) => {
     // (test hook — verifies context/protocol without spamming a chat).
     if (needsAI) {
       const work = (async () => {
-        const groqKey = ctx.env.GROQ_API_KEY;
-        if (!groqKey) return "AI is not configured.";
+        if (!ctx.env.GROQ_API_KEY && !ctx.env.GEMINI_API_KEY) return "AI is not configured.";
         try {
           await ensureTables(db);
           await pushChatLog(db, chatId, "user", userText);
@@ -2750,8 +2763,11 @@ const telegramHandler = async (ctx) => {
             { role: "system", content: `You are OpsHub, a personal Telegram operations assistant (AI studio fleet + trading + daily planning).\n\n${context}\n\n${aiRules(settings)}` },
             { role: "user", content: userText },
           ];
-          const aiReply = await callGroq(groqKey, messages);
-          if (!aiReply) return "AI had an issue. Try /start for commands.";
+          // Shared gateway: Gemini then Groq, with automatic fallback and
+          // health recorded from the real response.
+          const aiResult = await aiComplete(ctx.env, { task: "telegram", messages, maxTokens: 500 });
+          const aiReply = aiResult.ok ? aiResult.text : "";
+          if (!aiReply) return "AI had an issue (no provider completed the request). Try /start for commands.";
           const out = await runProtocol(aiReply, chatId, ctx, settings);
           const finalText = out.text || aiReply;
           await pushChatLog(db, chatId, "bot", finalText);
@@ -3119,7 +3135,7 @@ app.get("/dashboard/data", async (ctx) => {
   try {
     await ensureTables(ctx.env.DB);
     const settings = await getSettings(ctx.env.DB);
-    const [engineSignal, jobCounts, productionCounts, jobs, productions, flipEvents, reminders, platformPosts] = await Promise.all([
+    const [engineSignal, jobCounts, productionCounts, jobs, productions, flipEvents, reminders, platformPosts, dealDecisionRows] = await Promise.all([
       loadEngineSignal(ctx, { budgetMs: Number(ctx.env.ENGINE_BUDGET_MS) || 6000 })
         .catch(() => ({ rows: null, source: "unknown", age_s: null, degraded: true })),
       ctx.env.DB.prepare("SELECT kind, status, COUNT(*) AS count FROM jobs GROUP BY kind, status").all(),
@@ -3128,7 +3144,8 @@ app.get("/dashboard/data", async (ctx) => {
       ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, output, qa, approved_at, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30").all(),
       ctx.env.DB.prepare("SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at DESC, rowid DESC LIMIT 150").all(),
       ctx.env.DB.prepare("SELECT id, text, due_at, repeat_h FROM reminders WHERE active = 1 ORDER BY due_at ASC LIMIT 12").all(),
-      ctx.env.DB.prepare("SELECT id, episode_id, studio, platform, channel_key, visibility, status, attempt_count, last_error, created_at, updated_at, published_at FROM platform_posts ORDER BY created_at DESC LIMIT 20").all(),
+      ctx.env.DB.prepare("SELECT id, episode_id, studio, platform, channel_key, visibility, status, attempt_count, last_error, owner_message, decided_by, decided_at, created_at, updated_at, published_at FROM platform_posts ORDER BY created_at DESC LIMIT 20").all(),
+      ctx.env.DB.prepare("SELECT deal_id, decision, operator, note, decided_at FROM deal_decisions").all(),
     ]);
 
     const counts = { total: 0, completed: 0, running: 0, failed: 0, awaiting: 0, recordedEvents: 0 };
@@ -3195,6 +3212,23 @@ app.get("/dashboard/data", async (ctx) => {
       });
     }
     const deals = [...dealMap.values()].sort((a, b) => b.updated_at - a.updated_at).slice(0, 20);
+    // A TAKE/SKIP decision is operator intent stored separately from the imported
+    // marketplace event stream, so a Flip sync can never overwrite it.
+    const decisionMap = new Map();
+    for (const row of dealDecisionRows.results || []) decisionMap.set(String(row.deal_id), row);
+    for (const deal of deals) {
+      const decision = decisionMap.get(deal.deal_id);
+      if (decision) {
+        deal.decision = decision.decision;
+        deal.decided_at = decision.decided_at;
+        deal.decided_by = decision.operator;
+        deal.decision_note = decision.note;
+      } else {
+        deal.decision = null;
+      }
+    }
+    const aiHealth = await healthSnapshot(ctx.env.DB).catch(() => ({ providers: [], checked_at: null }));
+    const researchView = await listResearch(ctx.env.DB).catch(() => []);
     const lifecycleView = await loadLifecycle(ctx.env.DB);
     const lastActivity = new Map();
     for (const job of jobs.results || []) {
@@ -3237,6 +3271,8 @@ app.get("/dashboard/data", async (ctx) => {
       },
       productions: productionRows,
       deals,
+      ai: aiHealth,
+      research: { jobs: researchView, browser: browserRuntimeStatus(ctx.env), projects: ["trendscope", "true-crime", "deep-history", "icc", "flip", "rwanda", "opshub"] },
       reminders: reminders.results || [],
       telegram: { configured: !!String(ctx.env.TELEGRAM_BOT_TOKEN || "").trim() },
       publishing: {
@@ -3252,6 +3288,8 @@ app.get("/dashboard/data", async (ctx) => {
           id: row.id, episode_id: row.episode_id, studio: row.studio,
           platform: row.platform, channel_key: row.channel_key, visibility: row.visibility,
           status: row.status, attempt_count: row.attempt_count,
+          owner_message: row.owner_message || "",
+          decided_by: row.decided_by || null, decided_at: row.decided_at || null,
           last_error: row.last_error, created_at: row.created_at,
           updated_at: row.updated_at, published_at: row.published_at,
         })),
@@ -3365,14 +3403,15 @@ app.post("/dashboard/publish-request", async (ctx) => {
   }
 
   const idempotencyKey = jobId + ":" + platform + ":" + channelKey;
+  const ownerMessage = String(body.caption || body.owner_message || "").slice(0, 2200);
   const requestId = crypto.randomUUID();
   const now = nowSec();
   const insert = await ctx.env.DB.prepare(
-    "INSERT INTO platform_posts (id, episode_id, studio, platform, channel_key, visibility, status, idempotency_key, external_post_id, permalink, attempt_count, last_error, created_at, updated_at, published_at) VALUES (?, ?, ?, ?, ?, ?, 'needs_user_action', ?, NULL, NULL, 0, ?, ?, ?, NULL) ON CONFLICT(idempotency_key) DO NOTHING"
+    "INSERT INTO platform_posts (id, episode_id, studio, platform, channel_key, visibility, status, idempotency_key, external_post_id, permalink, attempt_count, last_error, owner_message, created_at, updated_at, published_at) VALUES (?, ?, ?, ?, ?, ?, 'needs_user_action', ?, NULL, NULL, 0, ?, ?, ?, ?, NULL) ON CONFLICT(idempotency_key) DO NOTHING"
   ).bind(requestId, jobId, production.studio, platform, channelKey, visibility,
-    idempotencyKey, "No upload attempted. Platform OAuth and a compliant publisher workflow are not configured.", now, now).run();
+    idempotencyKey, "No upload attempted. Platform OAuth and a compliant publisher workflow are not configured.", ownerMessage, now, now).run();
   const request = await ctx.env.DB.prepare(
-    "SELECT id, episode_id, studio, platform, channel_key, visibility, status, attempt_count, last_error, created_at, updated_at, published_at FROM platform_posts WHERE idempotency_key = ?"
+    "SELECT id, episode_id, studio, platform, channel_key, visibility, status, attempt_count, last_error, owner_message, decided_by, decided_at, created_at, updated_at, published_at FROM platform_posts WHERE idempotency_key = ?"
   ).bind(idempotencyKey).first();
   const created = Number(insert.meta?.changes || 0) > 0;
   if (created) {
@@ -3388,6 +3427,210 @@ app.post("/dashboard/publish-request", async (ctx) => {
       ? "Publish request recorded. No upload or external dispatch was attempted; platform authorization and publisher setup are still required."
       : "This publish request already exists. No duplicate was created and no upload was attempted.",
   }, created ? 202 : 200);
+});
+
+// ---------------- Business Flip decisions ----------------
+// TAKE means "select this deal for further consideration". It never buys, pays,
+// contacts a seller or reposts a listing; those remain separate approvals.
+app.post("/dashboard/deals/:id/decision", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const dealId = String(ctx.req.param("id") || "").trim();
+  if (!dealId || dealId.length > 128) return ctx.json({ error: "A valid deal id is required" }, 400);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  const decision = String(body.decision || "").trim().toLowerCase();
+  if (!["take", "skip", "clear"].includes(decision)) {
+    return ctx.json({ error: "decision must be take, skip or clear" }, 400);
+  }
+  const note = String(body.note || "").slice(0, 500);
+  const now = nowSec();
+  if (decision === "clear") {
+    await ctx.env.DB.prepare("DELETE FROM deal_decisions WHERE deal_id = ?").bind(dealId).run();
+  } else {
+    await ctx.env.DB.prepare(
+      "INSERT INTO deal_decisions (deal_id, decision, operator, note, decided_at) VALUES (?,?,?,?,?) ON CONFLICT(deal_id) DO UPDATE SET decision = excluded.decision, operator = excluded.operator, note = excluded.note, decided_at = excluded.decided_at"
+    ).bind(dealId, decision, "operator", note, now).run();
+  }
+  await recordJob(ctx.env.DB, {
+    job_id: "deal-decision:" + dealId + ":" + now,
+    service: "flip", kind: "deal_decision", status: decision === "clear" ? "cleared" : decision,
+    detail: decision === "clear" ? "Decision cleared for " + dealId : "Deal " + dealId + " marked " + decision.toUpperCase() + "; no purchase, payment or seller contact was made",
+  });
+  // Best-effort operator notification; a Telegram outage never fails the write.
+  try {
+    const botToken = String(ctx.env.TELEGRAM_BOT_TOKEN || "");
+    const chatId = String(ctx.env.TELEGRAM_CHAT_ID || "");
+    if (botToken && chatId && decision !== "clear") {
+      await sendTelegram(botToken, chatId,
+        "Business Flip · " + decision.toUpperCase() + "\nDeal: " + dealId +
+        (note ? "\nNote: " + note : "") +
+        "\nSelection only: nothing was purchased and no seller was contacted.");
+    }
+  } catch (_) { /* notification is optional */ }
+  return ctx.json({
+    ok: true, deal_id: dealId, decision: decision === "clear" ? null : decision, decided_at: decision === "clear" ? null : now,
+    message: decision === "clear"
+      ? "Decision cleared. The deal is back to undecided."
+      : "Deal marked " + decision.toUpperCase() + ". This records a decision only: no purchase, payment, seller contact or repost happened.",
+  });
+});
+
+// ---------------- Publishing request message + decision ----------------
+// The single persisted record shared by Telegram drafts and the dashboard: the
+// operator's caption/message lives on the request itself, and approve/reject
+// records who decided and when without uploading anything.
+app.post("/dashboard/publish-requests/:id", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const id = String(ctx.req.param("id") || "").trim();
+  if (!id) return ctx.json({ error: "A publish request id is required" }, 400);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  const op = String(body.op || "save_message").trim().toLowerCase();
+  const existing = await ctx.env.DB.prepare(
+    "SELECT id, episode_id, studio, platform, channel_key, visibility, status, owner_message, decided_by, decided_at FROM platform_posts WHERE id = ?"
+  ).bind(id).first();
+  if (!existing) return ctx.json({ error: "Unknown publish request" }, 404);
+  const now = nowSec();
+  if (op === "save_message") {
+    if (["published", "approved"].includes(existing.status)) {
+      return ctx.json({ error: "An approved or published request can no longer be edited" }, 409);
+    }
+    const message = String(body.owner_message == null ? body.message || "" : body.owner_message).slice(0, 2200);
+    await ctx.env.DB.prepare(
+      "UPDATE platform_posts SET owner_message = ?, last_error = ? , updated_at = ? WHERE id = ?"
+    ).bind(message, existing.last_error || null, now, id).run();
+    await recordJob(ctx.env.DB, {
+      job_id: "publish-message:" + id + ":" + now, service: existing.studio,
+      kind: "publish_request", status: "message_saved",
+      detail: "Owner message saved for " + existing.platform + " request " + id + " (" + message.length + " characters); nothing was published",
+    });
+    const row = await ctx.env.DB.prepare(
+      "SELECT id, owner_message, status, updated_at FROM platform_posts WHERE id = ?"
+    ).bind(id).first();
+    return ctx.json({
+      ok: true, request: row,
+      message: "Owner message saved. Publishing stays disabled, so this saved nothing to a platform.",
+    });
+  }
+  if (!["approve", "reject"].includes(op)) {
+    return ctx.json({ error: "op must be save_message, approve or reject" }, 400);
+  }
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; publish decisions are blocked." }, 423);
+  }
+  if (existing.status === "published") {
+    return ctx.json({ error: "This request is already published" }, 409);
+  }
+  const nextStatus = op === "approve" ? "approved" : "rejected";
+  await ctx.env.DB.prepare(
+    "UPDATE platform_posts SET status = ?, decided_by = ?, decided_at = ?, updated_at = ? WHERE id = ?"
+  ).bind(nextStatus, "operator", now, now, id).run();
+  await recordJob(ctx.env.DB, {
+    job_id: "publish-decision:" + id + ":" + nextStatus + ":" + now, service: existing.studio,
+    kind: "publish_request", status: nextStatus,
+    detail: "Publish request " + id + " " + nextStatus + " by operator; no upload was attempted",
+  });
+  return ctx.json({
+    ok: true, status: nextStatus, decided_at: now, upload_attempted: false,
+    message: op === "approve"
+      ? "Approved for the publishing queue. No upload was attempted: platform authorization and a publisher adapter are still required."
+      : "Request rejected. Nothing will be published for this episode and channel.",
+  });
+});
+
+// ---------------- AI provider gateway ----------------
+app.post("/dashboard/ai/verify", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const result = await verifyProviders(ctx.env, ctx.env.DB);
+  await recordJob(ctx.env.DB, {
+    job_id: "ai-verify:" + result.checked_at, service: "opshub", kind: "ai_provider_check",
+    status: result.verified ? "operational" : "failed",
+    detail: result.operational.length
+      ? "Verified with a live request: " + result.operational.join(", ")
+      : "No AI provider completed a live request",
+  });
+  return ctx.json({ ...result, secrets_exposed: false });
+});
+
+app.post("/dashboard/ai/ask", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  const prompt = String(body.prompt || "").trim();
+  if (!prompt || prompt.length > 4000) return ctx.json({ error: "A prompt of 1-4000 characters is required" }, 400);
+  const result = await aiComplete(ctx.env, {
+    task: String(body.task || "general"),
+    messages: [{ role: "user", content: prompt }],
+    maxTokens: Number(body.max_tokens) || 500,
+  });
+  if (ctx.env.DB) {
+    await recordJob(ctx.env.DB, {
+      job_id: "ai-ask:" + crypto.randomUUID(), service: "opshub", kind: "ai_request",
+      status: result.ok ? "completed" : "failed",
+      detail: result.ok
+        ? (result.provider + " · " + result.model + " · " + result.latency_ms + "ms" + (result.fallback_used ? " · fallback" : ""))
+        : (result.error || "AI request failed"),
+    });
+  }
+  if (!result.ok) return ctx.json({ ok: false, error: result.error, attempts: result.attempts }, 502);
+  return ctx.json({
+    ok: true, provider: result.provider, model: result.model,
+    latency_ms: result.latency_ms, fallback_used: result.fallback_used === true,
+    text: result.text, usage: result.usage || null,
+  });
+});
+
+// ---------------- Web Research Gateway ----------------
+app.get("/dashboard/research", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const project = ctx.req.query("project");
+  return ctx.json({
+    ok: true,
+    project: project ? normaliseProject(project) : null,
+    jobs: await listResearch(ctx.env.DB, project || null),
+    browser: browserRuntimeStatus(ctx.env),
+    discovery: "Wikimedia search API (keyless). Operator-supplied URLs are fetched directly.",
+  });
+});
+
+app.post("/dashboard/research", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  try {
+    const result = await runResearch(ctx.env, ctx.env.DB, body);
+    await recordJob(ctx.env.DB, {
+      job_id: "research:" + result.id, service: result.project, kind: "web_research",
+      status: result.status, detail: result.sources.length + " source(s) for \"" + result.query.slice(0, 120) + "\"; provenance stored",
+    });
+    return ctx.json(result, result.ok ? 202 : 502);
+  } catch (e) {
+    return ctx.json({ ok: false, error: String(e && e.message ? e.message : e).slice(0, 300) }, 502);
+  }
 });
 
 app.post("/dashboard/workflows/:repo/:runId/cancel", async (ctx) => {
