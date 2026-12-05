@@ -23,6 +23,10 @@ export const AI_PROVIDERS = {
     // Lite models go first and the older ones stay as a last resort.
     models: ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash"],
     kind: "gemini",
+    // Used only to report whether the stored value is shaped like this
+    // provider's key. The value itself is never returned or logged.
+    keyPrefix: /^AIza/,
+    keyPrefixLabel: "AIza",
   },
   groq: {
     id: "groq",
@@ -30,6 +34,8 @@ export const AI_PROVIDERS = {
     keyEnv: "GROQ_API_KEY",
     models: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
     kind: "openai",
+    keyPrefix: /^gsk_/,
+    keyPrefixLabel: "gsk_",
   },
 };
 
@@ -269,6 +275,11 @@ export async function verifyProviders(env, db) {
     await recordHealth(db, observation);
     providers.push({
       provider: provider.id, label: provider.label, configured: true,
+      // A boolean about the key's shape, never the key: it separates "the
+      // secret holds the wrong value" from "the provider revoked a valid key".
+      key_format: provider.keyPrefix
+        ? { expected_prefix: provider.keyPrefixLabel, matches: provider.keyPrefix.test(String(env[provider.keyEnv] || "").trim()) }
+        : null,
       status: observation.status, model: observation.model,
       latency_ms: observation.latency_ms,
       reply_ok: result.ok === true ? /ok/i.test(result.text || "") : false,

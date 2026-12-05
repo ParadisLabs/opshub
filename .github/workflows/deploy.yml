@@ -491,6 +491,7 @@ jobs:
               console.log("AI " + provider.provider + ": " + provider.status +
                 (provider.model ? " · " + provider.model : "") +
                 (provider.latency_ms ? " · " + provider.latency_ms + "ms" : "") +
+                (provider.key_format ? " · key prefix " + provider.key_format.expected_prefix + (provider.key_format.matches ? " matches" : " does NOT match") : "") +
                 (provider.error ? " · " + provider.error : ""));
             }
             if (!(ai.data.operational || []).length) {
@@ -617,6 +618,9 @@ jobs:
             // ai_provider_health table and on the dashboard, so it can never be
             // mistaken for an operational provider.
             if (groqFailure) {
+              if (groq && groq.key_format && groq.key_format.matches === false) {
+                groqFailure += " The stored value does not start with " + groq.key_format.expected_prefix + ", so the secret holds the wrong value rather than a revoked Groq key.";
+              }
               console.log("::warning::GROQ CREDENTIAL REJECTED. " + groqFailure);
               console.log("::warning::The deployed Worker carries a GROQ_API_KEY value that Groq rejects; re-issue the key in GitHub organization secrets (ParadisLabs/opshub must be permitted) because the deploy overwrites the Worker secret from there.");
             }
