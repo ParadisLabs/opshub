@@ -143,6 +143,10 @@ describe("AI provider gateway", () => {
       assert.equal(health.length, 2);
       assert.equal(health.find((row) => row.provider === "groq").successes, 1);
       assert.equal(health.find((row) => row.provider === "gemini").failures, 1);
+      // The shape of the stored value is reported, the value never is.
+      assert.deepEqual(gemini.key_format, { expected_prefix: "AIza", matches: false });
+      const groq = result.providers.find((p) => p.provider === "groq");
+      assert.deepEqual(groq.key_format, { expected_prefix: "gsk_", matches: false });
     } finally { restore(); }
   });
 
@@ -167,6 +171,7 @@ describe("AI provider gateway", () => {
       assert.deepEqual(body.operational, ["groq"]);
       assert.equal(body.secrets_exposed, false);
       assert.ok(!JSON.stringify(body).includes("super-secret-groq"));
+      assert.deepEqual(body.providers.find((p) => p.provider === "groq").key_format, { expected_prefix: "gsk_", matches: false });
     } finally { restore(); }
   });
 });
