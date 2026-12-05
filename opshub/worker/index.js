@@ -39,6 +39,16 @@ import {
 import { dashboardHtml } from "./dashboard.js";
 import { verifyProviders, healthSnapshot, complete as aiComplete } from "./ai.js";
 import { runResearch, listResearch, browserRuntimeStatus, normaliseProject } from "./research.js";
+import {
+  MediaError,
+  ensureMediaTables,
+  mediaLibrary,
+  mediaProviderStatus,
+  mediaSnapshot,
+  searchMedia,
+  stageMediaAsset,
+  verifyMediaProviders,
+} from "./media.js";
 import { registerFileRoutes } from "./files.js";
 import { connections } from "./connections.js";
 import {
@@ -79,7 +89,7 @@ import {
 } from "./scheduler.js";
 
 const app = new Hono();
-const VERSION = "3.8.0";
+const VERSION = "3.9.0";
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
   { name: "faceless-studio", event: "opshub.synthetic_test" },
@@ -545,6 +555,8 @@ async function _ensureTables(db) {
   await db.prepare("CREATE TABLE IF NOT EXISTS research_jobs (id TEXT PRIMARY KEY, query TEXT NOT NULL, project TEXT NOT NULL, status TEXT NOT NULL, mode TEXT, source_count INTEGER DEFAULT 0, error TEXT, created_at INTEGER NOT NULL, finished_at INTEGER)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS research_sources (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, url TEXT NOT NULL, final_url TEXT, title TEXT, content_type TEXT, excerpt TEXT, characters INTEGER, content_hash TEXT, discovered_by TEXT, retrieved_at INTEGER)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_research_sources_job ON research_sources(job_id)").run();
+  // Media library: search cache, deduplicated assets and R2 staging records.
+  await ensureMediaTables(db);
   for (const [column, type] of [["owner_message", "TEXT"], ["decided_by", "TEXT"], ["decided_at", "INTEGER"]]) {
     const info = await db.prepare("PRAGMA table_info(platform_posts)").all();
     if (!(info.results || []).some((row) => row.name === column)) {
@@ -3260,6 +3272,7 @@ app.get("/dashboard/data", async (ctx) => {
     }
     const aiHealth = await healthSnapshot(ctx.env.DB).catch(() => ({ providers: [], checked_at: null }));
     const researchView = await listResearch(ctx.env.DB).catch(() => []);
+    const mediaView = await mediaSnapshot(ctx.env, ctx.env.DB).catch(() => ({ providers: [], recent_searches: [], staged: [] }));
     const lifecycleView = await loadLifecycle(ctx.env.DB);
     const lastActivity = new Map();
     for (const job of jobs.results || []) {
@@ -3304,6 +3317,7 @@ app.get("/dashboard/data", async (ctx) => {
       deals,
       ai: aiHealth,
       research: { jobs: researchView, browser: browserRuntimeStatus(ctx.env), projects: ["trendscope", "true-crime", "deep-history", "icc", "flip", "rwanda", "opshub"] },
+      media: mediaView,
       reminders: reminders.results || [],
       telegram: { configured: !!String(ctx.env.TELEGRAM_BOT_TOKEN || "").trim() },
       publishing: {
@@ -3660,6 +3674,90 @@ app.post("/dashboard/research", async (ctx) => {
     });
     return ctx.json(result, result.ok ? 202 : 502);
   } catch (e) {
+    return ctx.json({ ok: false, error: String(e && e.message ? e.message : e).slice(0, 300) }, 502);
+  }
+});
+
+// ---------------- Media library gateway (Pixabay) ----------------
+app.get("/dashboard/media", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureMediaTables(ctx.env.DB);
+  const view = await mediaLibrary(ctx.env.DB);
+  return ctx.json({
+    ok: true,
+    providers: mediaProviderStatus(ctx.env),
+    ...view,
+    r2: { configured: Boolean(ctx.env.FILES), bucket_binding: "FILES" },
+    note: "Results are cached in D1 for 24 hours. A staged asset is copied into R2 with its source page, licence and hash; nothing is published.",
+  });
+});
+
+app.post("/dashboard/media", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureMediaTables(ctx.env.DB);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  try {
+    const result = await searchMedia(ctx.env, ctx.env.DB, body);
+    if (result.ok) {
+      await recordJob(ctx.env.DB, {
+        job_id: "media-search:" + crypto.randomUUID(), service: "opshub", kind: "media_search",
+        status: "completed",
+        detail: result.provider + " " + result.kind + " search \"" + String(result.query || "").slice(0, 60) +
+          "\": " + result.assets.length + " asset(s)" + (result.cached ? " (cached)" : ""),
+      });
+      return ctx.json(result);
+    }
+    if (result.status === "not_configured") return ctx.json(result, 503);
+    if (result.status === "rate_limited") return ctx.json(result, 429);
+    return ctx.json(result, 502);
+  } catch (e) {
+    if (e instanceof MediaError) return ctx.json({ ok: false, error: e.message }, e.status);
+    return ctx.json({ ok: false, error: String(e && e.message ? e.message : e).slice(0, 300) }, 502);
+  }
+});
+
+app.post("/dashboard/media/verify", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureMediaTables(ctx.env.DB);
+  const result = await verifyMediaProviders(ctx.env, ctx.env.DB);
+  await recordJob(ctx.env.DB, {
+    job_id: "media-verify:" + result.checked_at, service: "opshub", kind: "media_provider_check",
+    status: result.verified ? "operational" : "failed",
+    detail: result.operational.length
+      ? "Media provider verified with a live search: " + result.operational.join(", ")
+      : "No media provider completed a live search",
+  });
+  return ctx.json(result);
+});
+
+app.post("/dashboard/media/stage", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureMediaTables(ctx.env.DB);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  try {
+    const result = await stageMediaAsset(ctx.env, ctx.env.DB, body);
+    await recordJob(ctx.env.DB, {
+      job_id: "media-stage:" + result.provider_id + ":" + result.sha256.slice(0, 12), service: "opshub",
+      kind: "media_stage", status: "completed",
+      detail: "Staged " + result.provider + " asset " + result.provider_id + " into R2 at " + result.r2_key,
+    });
+    return ctx.json(result);
+  } catch (e) {
+    if (e instanceof MediaError) return ctx.json({ ok: false, error: e.message }, e.status);
     return ctx.json({ ok: false, error: String(e && e.message ? e.message : e).slice(0, 300) }, 502);
   }
 });

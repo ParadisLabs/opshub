@@ -42,9 +42,13 @@ They are not automatically copied into Worker runtime secrets.
 
 ## Required only for stock media
 
+Consumed by the OpsHub Worker's media library gateway (`worker/media.js`), which
+searches images and videos, caches results for 24 hours and stages chosen assets
+into the R2 `FILES` bucket. Studios reach it through OpsHub.
+
 | Variable | Provider | Scope |
 | --- | --- | --- |
-| `PIXABAY_API_KEY` | Pixabay | read-only API key |
+| `PIXABAY_API` | Pixabay | read-only API key |
 
 Wikipedia needs no key.
 
