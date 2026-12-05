@@ -369,3 +369,83 @@ describe("published request owner message", () => {
     assert.equal(res.status, 423);
   });
 });
+
+describe("GitHub dispatch payload limits", () => {
+  async function launched(handler) {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = {
+      DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token",
+    };
+    const restore = stubFetch(handler);
+    try {
+      const res = await app.request("/dashboard/produce", {
+        method: "POST", headers: JSON_HEADERS,
+        body: JSON.stringify({ studio: "trendscope", topic: "Payload limit check" }),
+      }, env);
+      return res;
+    } finally { restore(); }
+  }
+
+  test("a studio launch sends at most ten top-level payload properties", async () => {
+    let sent = null;
+    const res = await launched(async (url, options) => {
+      sent = JSON.parse(options.body);
+      return new Response(null, { status: 204 });
+    });
+    assert.equal(res.status, 202);
+    const payload = sent.client_payload;
+    const keys = Object.keys(payload);
+    assert.ok(keys.length <= 10, "GitHub rejects more than 10 properties; sent " + keys.length);
+    // The studio workflow gates on these, so they must never be nested away.
+    assert.equal(payload.synthetic, true);
+    assert.equal(payload.approval_required, true);
+    assert.equal(payload.publishing_enabled, false);
+    assert.equal(payload.studio, "trendscope");
+    assert.equal(payload.meta.format, "short");
+    assert.equal(payload.meta.production_mode, "test");
+  });
+
+  test("a rejected dispatch surfaces GitHub's reason instead of a bare status", async () => {
+    const res = await launched(async () => new Response(JSON.stringify({
+      message: "Invalid request.\n\nNo more than 10 properties are allowed; 13 were supplied.",
+    }), { status: 422, headers: { "content-type": "application/json" } }));
+    assert.equal(res.status, 502);
+    const body = await res.json();
+    assert.match(String(body.detail || ""), /No more than 10 properties/);
+  });
+
+  test("a scheduled studio run respects the same payload limit", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = {
+      DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token",
+    };
+    await app.request("/dashboard/data", { headers: AUTH }, env);
+    const created = await app.request("/dashboard/schedules", {
+      method: "POST", headers: JSON_HEADERS,
+      body: JSON.stringify({
+        name: "payload limit schedule", project: "trendscope", action: "studio_production",
+        local_time: "09:30", recurrence: "daily", weekdays: [], run_date: null,
+        payload: { topic: "Scheduled payload check", intent: "test_render" },
+        timezone: "Europe/Nicosia",
+      }),
+    }, env);
+    assert.equal(created.status, 201);
+    const id = (await created.json()).schedule.id;
+    let sent = null;
+    const restore = stubFetch(async (url, options) => {
+      sent = JSON.parse(options.body);
+      return new Response(null, { status: 204 });
+    });
+    try {
+      const ran = await app.request("/dashboard/schedules/" + id + "/run", { method: "POST", headers: AUTH }, env);
+      assert.equal(ran.status, 202);
+      const payload = sent.client_payload;
+      assert.ok(Object.keys(payload).length <= 10, "scheduled dispatch exceeded the GitHub property limit");
+      assert.equal(payload.synthetic, true);
+      assert.equal(payload.approval_required, true);
+      assert.ok(payload.schedule_id || payload.meta.schedule_id, "schedule id should still travel with the dispatch");
+    } finally { restore(); }
+  });
+});

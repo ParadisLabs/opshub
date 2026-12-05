@@ -414,7 +414,8 @@ describe("telegram routes and commands", () => {
     assert.match(requests[0].url, /faceless-studio\/dispatches$/);
     assert.equal(requests[0].body.event_type, "opshub.synthetic_test");
     assert.equal(requests[0].body.client_payload.synthetic, true);
-    assert.equal(requests[0].body.client_payload.production_mode, "test");
+    // Past GitHub's ten-property dispatch limit, ancillary fields travel in meta.
+    assert.equal(requests[0].body.client_payload.meta.production_mode, "test");
     assert.match(requests[1].url, /deep-history-studio\/dispatches$/);
     assert.equal(requests[1].body.event_type, "opshub.synthetic_smoke");
     assert.equal(requests[1].body.client_payload.synthetic, true);
