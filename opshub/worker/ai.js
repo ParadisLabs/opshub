@@ -18,8 +18,10 @@ export const AI_PROVIDERS = {
     label: "Google Gemini",
     keyEnv: "GEMINI_API_KEY",
     // Tried in order: model availability differs per key and region, so a 404
-    // on one model is not a provider failure.
-    models: ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"],
+    // on one model is not a provider failure. Gemini retired 2.x Flash for new
+    // keys (HTTP 404 "no longer available to new users"), so the current Flash
+    // Lite models go first and the older ones stay as a last resort.
+    models: ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash"],
     kind: "gemini",
   },
   groq: {
