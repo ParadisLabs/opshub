@@ -14,7 +14,7 @@ The dashboard uses HTTP Basic Authentication:
 
 The dashboard and its JSON snapshot/API routes require the same authentication. Do not put the password in a URL, query string, source file, screenshot, issue, or chat message.
 
-The **Connections → API & service connections** cards are scoped to credentials consumed by the OpsHub Worker or its optional publisher integrations. Studio-only keys such as `GEMINI_API_KEY` and `PIXABAY_API_KEY`, plus Cloudflare deployment credentials, remain in the relevant repository's GitHub Actions secrets; they are intentionally not copied into the Worker runtime. Cloudflare credentials are still used by the OpsHub deployment workflow itself.
+The **Connections → API & service connections** cards are scoped to credentials consumed by the OpsHub Worker or its optional publisher integrations. `GEMINI_API_KEY`, `GROQ_API_KEY` and `PIXABAY_API` are consumed by the Worker's AI and media gateways and are therefore part of its runtime secret set. Studio-only keys and Cloudflare deployment credentials remain in the relevant repository's GitHub Actions secrets; Cloudflare credentials are still used by the OpsHub deployment workflow itself.
 
 ## Expected responses
 

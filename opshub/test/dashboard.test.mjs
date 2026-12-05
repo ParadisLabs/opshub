@@ -484,13 +484,13 @@ describe("dashboard", () => {
     assert.deepEqual(data.operational, []);
     const byName = Object.fromEntries(data.providers.map((p) => [p.name, p]));
     assert.equal(byName.groq.state, "configured");
-    // Gemini is consumed by the Worker's AI gateway, so it belongs here; the
-    // studio-only providers still do not.
+    // Gemini is consumed by the Worker's AI gateway and Pixabay by the media
+    // library gateway, so both belong here; studio-only providers still do not.
     assert.equal(byName.gemini.state, "not_configured");
     assert.deepEqual(byName.gemini.missing_env, ["GEMINI_API_KEY"]);
-    for (const studioOnly of ["cloudflare-ai", "pixabay"]) {
-      assert.equal(byName[studioOnly], undefined, studioOnly + " must not be reported as an OpsHub Worker integration");
-    }
+    assert.equal(byName.pixabay.state, "not_configured");
+    assert.deepEqual(byName.pixabay.missing_env, ["PIXABAY_API"]);
+    assert.equal(byName["cloudflare-ai"], undefined, "cloudflare-ai must not be reported as an OpsHub Worker integration");
     assert.equal(byName.youtube.state, "not_configured");
     assert.ok(byName.youtube.missing_env.includes("YOUTUBE_CLIENT_SECRET"));
     assert.equal(byName.postiz.state, "not_configured");

@@ -173,7 +173,8 @@ every ParadisLabs project reuse the same connection.
 | `POSTIZ_API_URL`, `POSTIZ_API_KEY` | Self-hosted Postiz instance and API key. |
 | `RENDER_API_KEY` | Render API key (services and the Rwanda demo service). |
 | `HUB_GITHUB_TOKEN` | Fine-grained token: Actions read/write, Contents read. |
-| `GROQ_API_KEY`, `GEMINI_API_KEY` | Studio AI providers. |
+| `GROQ_API_KEY`, `GEMINI_API_KEY` | AI gateway providers (task routing, fallback, live health checks). |
+| `PIXABAY_API` | Media library gateway: image and video search, D1 result cache, R2 asset staging. |
 | `TELEGRAM_BOT_TOKEN` (+ `TELEGRAM_CHAT_ID`, `TELEGRAM_WEBHOOK_SECRET`) | Operator alerts. |
 | `OANDA_API_TOKEN`, `OANDA_ACCOUNT_ID` | Practice host, read-only account and candles. No order endpoints are ever called. |
 | `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET` | eBay Browse API asking-price context. |
@@ -311,6 +312,35 @@ rotated or revoked key turns the deployment red instead of failing silently.
 | --- | --- |
 | `GET /dashboard/research[?project=]` | job history with sources and browser status |
 | `POST /dashboard/research` | `{query, project, urls?}` run a job |
+
+## Media library (Pixabay)
+
+`worker/media.js` is the organisation's media provider surface. Studios reach it
+through OpsHub instead of each holding their own media credential.
+
+- `POST /dashboard/media` searches images or videos with `query`, `kind`,
+  `orientation`, `order`, `category`, `image_type`/`video_type`, `min_width`,
+  `min_height`, `safesearch`, `editors_choice`, `per_page` (3-50) and `page`.
+  Unknown enum values are rejected instead of silently substituted.
+- Identical searches are cached in D1 (`media_searches`) for 24 hours, as the
+  Pixabay API terms require; a repeated search answers from cache with
+  `cached: true` and its age. Assets are deduplicated by provider id in
+  `media_assets` with source page, author, dimensions, duration and licence.
+- Only `https` URLs on `pixabay.com`, `cdn.pixabay.com` or the Vimeo preview CDN
+  are accepted, so a tampered row cannot redirect a download elsewhere.
+- `POST /dashboard/media/stage` copies one library asset into the R2 `FILES`
+  bucket at `media/pixabay/<id>-<hash>.<ext>` with its source URL, licence and a
+  SHA-256 of the stored bytes. The URL always comes from the library row, never
+  from the caller.
+- `POST /dashboard/media/verify` performs one real search and records the
+  outcome in `media_provider_health`. A present key is never reported as a
+  working provider.
+- A 429 is reported as `rate_limited` with `retry_after_s`; an invalid key as
+  `authentication_failed`, with the key scrubbed from the message.
+
+The licence is recorded, not interpreted: the Pixabay Content Licence still has
+to be checked against the intended commercial use, and the library is never
+redistributed as stock media. Nothing in this gateway publishes or uploads.
 
 ## Business Flip decisions
 

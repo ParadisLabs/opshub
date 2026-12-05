@@ -45,6 +45,7 @@ jobs:
           CONNECTIONS_ENCRYPTION_KEY: ${{ secrets.CONNECTIONS_ENCRYPTION_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API: ${{ secrets.PIXABAY_API }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -57,7 +58,7 @@ jobs:
           test -n "$DASHBOARD_PASSWORD" || { echo "::error::Create the DASHBOARD_PASSWORD repository secret in ParadisLabs/opshub."; exit 1; }
           [[ "${#DASHBOARD_PASSWORD}" -ge 32 ]] || { echo "::error::DASHBOARD_PASSWORD must be at least 32 characters."; exit 1; }
           missing=""
-          for name in CONNECTIONS_ENCRYPTION_KEY GROQ_API_KEY GEMINI_API_KEY TELEGRAM_BOT_TOKEN TELEGRAM_WEBHOOK_SECRET TELEGRAM_CHAT_ID HUB_WEBHOOK_SECRET OPSHUB_GITHUB_TOKEN; do
+          for name in CONNECTIONS_ENCRYPTION_KEY GROQ_API_KEY GEMINI_API_KEY PIXABAY_API TELEGRAM_BOT_TOKEN TELEGRAM_WEBHOOK_SECRET TELEGRAM_CHAT_ID HUB_WEBHOOK_SECRET OPSHUB_GITHUB_TOKEN; do
             eval "value=\${$name}"
             [ -n "$value" ] || missing="$missing $name"
           done
@@ -129,6 +130,7 @@ jobs:
           CONNECTIONS_ENCRYPTION_KEY: ${{ secrets.CONNECTIONS_ENCRYPTION_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API: ${{ secrets.PIXABAY_API }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -161,7 +163,7 @@ jobs:
           const fs = require("node:fs");
           const names = [
             "DASHBOARD_PASSWORD", "CONNECTIONS_ENCRYPTION_KEY", "GROQ_API_KEY",
-            "GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET",
+            "GEMINI_API_KEY", "PIXABAY_API", "TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET",
             "TELEGRAM_CHAT_ID", "HUB_URL", "HUB_WEBHOOK_SECRET", "HUB_CRON_SECRET",
             "HUB_GITHUB_TOKEN", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET",
             "YOUTUBE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
@@ -320,6 +322,11 @@ jobs:
           require_marker 'byId("schedule-create").addEventListener("click",createSchedule)'
           require_marker 'id="research-run"'
           require_marker 'id="research-jobs"'
+          require_marker 'data-view-target="media"'
+          require_marker 'id="media-search"'
+          require_marker 'byId("media-search").addEventListener("click",runMediaSearch)'
+          require_marker 'id="media-results"'
+          require_marker 'id="media-staged"'
           require_marker 'id="publish-requests"'
           require_marker 'id="deals"'
           require_marker 'id="connections"'
@@ -372,7 +379,7 @@ jobs:
           const fs = require("node:fs");
           const data = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
           const names = new Set((data.providers || []).map(p => p.name));
-          for (const name of ["gemini", "groq", "wikimedia", "internet-archive", "wikipedia", "youtube", "tiktok", "meta", "postiz", "telegram", "github-actions", "convex-cron", "opshub"]) {
+          for (const name of ["gemini", "groq", "pixabay", "wikimedia", "internet-archive", "wikipedia", "youtube", "tiktok", "meta", "postiz", "telegram", "github-actions", "convex-cron", "opshub"]) {
             if (!names.has(name)) throw new Error("API readiness is missing provider: " + name);
           }
           if (data.verified !== false || !Array.isArray(data.operational) || data.operational.length !== 0) {
@@ -418,6 +425,9 @@ jobs:
           }
 
           (async () => {
+            // A degraded Groq credential is reported after every other check has
+            // run, so one bad provider never hides the rest of the evidence.
+            let groqFailure = null;
             // ---- Scheduler: the reported "button does nothing" defect ----
             const created = await call("/dashboard/schedules", {
               method: "POST",
@@ -485,6 +495,14 @@ jobs:
               throw new Error("No AI provider completed a live request; the rotated credentials are not usable");
             }
             if (ai.data.degraded) warnings.push("AI gateway is degraded; at least one provider failed its live check");
+            const groq = (ai.data.providers || []).find((p) => p.provider === "groq");
+            if (!groq || !groq.configured) {
+              groqFailure = "GROQ_API_KEY is not present in the deployed Worker; the rotated Groq secret is not reaching runtime";
+            } else if (groq.status !== "operational") {
+              groqFailure = "Groq is configured but failed its live request: " + (groq.error || "no detail");
+            } else {
+              console.log("Groq verified with a live completion on " + groq.model + " in " + groq.latency_ms + "ms.");
+            }
 
             // ---- Research gateway: real fetch with provenance ----
             const research = await call("/dashboard/research", {
@@ -504,6 +522,57 @@ jobs:
             const listedResearch = await call("/dashboard/research?project=icc");
             expect(listedResearch.status === 200, "Research history returned HTTP " + listedResearch.status);
             expect((listedResearch.data.jobs || []).some((j) => j.id === research.data.id), "Research job was not persisted");
+
+            // ---- Media library gateway: Pixabay credentials, search and staging ----
+            const mediaVerify = await call("/dashboard/media/verify", { method: "POST" });
+            expect(mediaVerify.status === 200, "Media verification returned HTTP " + mediaVerify.status);
+            for (const provider of mediaVerify.data.providers || []) {
+              console.log("Media " + provider.provider + ": " + provider.status +
+                (provider.latency_ms ? " · " + provider.latency_ms + "ms" : "") +
+                (provider.total_hits ? " · " + provider.total_hits + " hits" : "") +
+                (provider.error ? " · " + provider.error : ""));
+            }
+            expect((mediaVerify.data.operational || []).includes("pixabay"),
+              "Pixabay failed its live search; the rotated PIXABAY_API credential is not usable in this Worker");
+
+            const media = await call("/dashboard/media", {
+              method: "POST",
+              body: { provider: "pixabay", query: "mountain sunrise", kind: "image", orientation: "horizontal", per_page: 6 },
+            });
+            expect(media.status === 200, "Media search returned HTTP " + media.status + ": " + JSON.stringify(media.data).slice(0, 300));
+            expect(Array.isArray(media.data.assets) && media.data.assets.length > 0, "Pixabay returned no usable asset");
+            const firstAsset = media.data.assets[0];
+            expect(/^https:\/\//.test(firstAsset.download_url), "Media asset has no https download URL");
+            expect(/^https:\/\//.test(firstAsset.page_url), "Media asset has no source page");
+            expect(String(firstAsset.license || "").length > 0, "Media asset has no licence recorded");
+            expect(Number(media.data.retrieved_at) > 0, "Media asset has no retrieval time");
+            console.log("Pixabay image search returned " + media.data.assets.length + " asset(s); first: " +
+              firstAsset.provider_id + " · " + firstAsset.page_url + " · " + firstAsset.license);
+
+            const cachedSearch = await call("/dashboard/media", {
+              method: "POST",
+              body: { provider: "pixabay", query: "mountain sunrise", kind: "image", orientation: "horizontal", per_page: 6 },
+            });
+            expect(cachedSearch.data.cached === true, "A repeated Pixabay search was not served from the 24-hour D1 cache");
+            console.log("Repeated media search served from cache after " + cachedSearch.data.cache_age_s + "s.");
+
+            const videoSearch = await call("/dashboard/media", {
+              method: "POST",
+              body: { provider: "pixabay", query: "ocean waves", kind: "video", per_page: 4 },
+            });
+            expect(videoSearch.status === 200, "Pixabay video search returned HTTP " + videoSearch.status);
+            expect((videoSearch.data.assets || []).length > 0, "Pixabay video search returned no asset");
+            expect(/^https:\/\//.test(videoSearch.data.assets[0].download_url), "Video asset has no https URL");
+            console.log("Pixabay video search returned " + videoSearch.data.assets.length + " asset(s).");
+
+            const staged = await call("/dashboard/media/stage", {
+              method: "POST", body: { provider: "pixabay", asset_id: firstAsset.provider_id },
+            });
+            expect(staged.status === 200, "Media staging returned HTTP " + staged.status + ": " + JSON.stringify(staged.data).slice(0, 300));
+            expect(/^media\/pixabay\//.test(staged.data.r2_key), "Staged asset has no R2 object key");
+            expect(Number(staged.data.bytes) > 0, "Staged asset is empty");
+            expect(/^[a-f0-9]{64}$/.test(staged.data.sha256), "Staged asset has no sha256");
+            console.log("Staged asset in R2: " + staged.data.r2_key + " · " + staged.data.bytes + " bytes");
 
             // ---- Business Flip decision (only when a real deal exists) ----
             const snapshot = await call("/dashboard/data");
@@ -540,6 +609,10 @@ jobs:
             }
 
             for (const warning of warnings) console.log("::warning::" + warning);
+            if (groqFailure) {
+              console.log("::warning::" + groqFailure);
+              throw new Error(groqFailure);
+            }
             console.log("Production command-centre acceptance checks passed.");
           })().catch((error) => {
             console.error("::error::" + (error && error.message ? error.message : error));
