@@ -143,8 +143,9 @@ describe("AI provider gateway", () => {
       assert.equal(health.length, 2);
       assert.equal(health.find((row) => row.provider === "groq").successes, 1);
       assert.equal(health.find((row) => row.provider === "gemini").failures, 1);
-      // The shape of the stored value is reported, the value never is.
-      assert.deepEqual(gemini.key_format, { expected_prefix: "AIza", matches: false });
+      // The shape of the stored value is reported, the value never is. Gemini
+      // key formats vary, so only Groq asserts a prefix.
+      assert.equal(gemini.key_format, null);
       const groq = result.providers.find((p) => p.provider === "groq");
       assert.deepEqual(groq.key_format, { expected_prefix: "gsk_", matches: false });
     } finally { restore(); }
