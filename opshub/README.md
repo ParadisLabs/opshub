@@ -238,6 +238,36 @@ mistaken for a fully capable run. Publishing stays disabled regardless.
   body-only signatures still verify and are marked `fresh:false` internally.
   Example: `sha256=HMAC_SHA256(secret, "<timestamp>.<body>")`.
 
+## Scheduler
+
+Schedules are stored in D1 (`schedules`, `schedule_runs`) and surfaced in the
+dashboard under **Schedules**. Times are wall-clock in `Europe/Nicosia` by
+default, so a daily 08:00 stays 08:00 across both DST changes; recurrence can be
+one-time, daily, weekdays or selected weekdays.
+
+- The Worker's own `*/5 * * * *` Cron Trigger claims due occurrences, and the
+  signed `/sweep` ping claims them too. Both are idempotent: every occurrence is
+  inserted under a `UNIQUE(schedule_id, scheduled_for)` key, so an overlapping
+  or repeated run can never dispatch twice.
+- A slot missed by more than 15 minutes is recorded as `missed`, not fired late.
+  The schedule still advances to its next occurrence.
+- The global stop and each project's persisted operator intent are checked
+  before dispatch; a blocked run is recorded as `blocked` and the schedule
+  advances instead of retrying in a loop.
+- Only implemented actions can be scheduled: a studio synthetic render
+  (`opshub.synthetic_test` / `opshub.synthetic_smoke`), an ICC shadow scan, or
+  Flip discovery. Publishing, live trading and purchases are never schedulable.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /dashboard/schedules` | schedules, runs, next occurrence, safeguards |
+| `POST /dashboard/schedules` | create (validated, same-origin) |
+| `POST /dashboard/schedules/:id` | `{"op":"pause"\|"resume"\|"delete"}` |
+| `POST /dashboard/schedules/:id/run` | explicit run now (still blocked by stop/intent) |
+
+The Telegram command `/schedules` reports the active schedules and their next
+run in the operator's configured timezone.
+
 ## Stability posture
 
 > "a broken hub cannot kill a render" — the studios say. The hub is designed so that:

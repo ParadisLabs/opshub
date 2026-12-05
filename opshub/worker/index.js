@@ -64,9 +64,20 @@ import {
 } from "./lifecycle.js";
 import { rateLimitBody, rateLimitKey, takeLimit } from "./rate-limit.js";
 import { checkSignedWrite } from "./signed-write.js";
+import {
+  SCHEDULE_TZ_DEFAULT,
+  createSchedule,
+  deleteSchedule,
+  ensureScheduleTables,
+  listSchedules,
+  runDue,
+  runNow,
+  updateSchedule,
+  validateSchedule,
+} from "./scheduler.js";
 
 const app = new Hono();
-const VERSION = "3.6.0";
+const VERSION = "3.7.0";
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
   { name: "faceless-studio", event: "opshub.synthetic_test" },
@@ -498,6 +509,7 @@ async function _ensureTables(db) {
     .run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_platform_posts_episode ON platform_posts(episode_id)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_platform_posts_platform_channel ON platform_posts(platform, channel_key)").run();
+  await ensureScheduleTables(db);
 }
 
 // ---------------- settings: location + timezone ----------------
@@ -2530,10 +2542,24 @@ Commands:
 /directions <from> to <to> · /walk <from> to <to> · /area <place>
 /where <place> — move OpsHub with you (time, weather, alerts shift)
 /tz <IANA> — set timezone · /time [place] — what time is it there
+/schedules — what is scheduled, next run in your time
 /health · /jobs · /repos · /status · /sync flip · /run english|turkce|history|all · /forget <chain>
 
 Or just talk to me: "I'm in Turkey now", "remind me every day at 08:00",
 "delete it", "any news before I trade?", "how do I get to Limassol?"`;
+  }
+  if (/^\/schedules?\b/.test(text)) {
+    if (!ctx.env.DB) return "Schedule store is unavailable.";
+    const data = await listSchedules(ctx.env.DB);
+    if (!data.schedules.length) {
+      return "No schedules yet. Create one in the dashboard → Schedules (Cyprus time by default).";
+    }
+    const lines = data.schedules.slice(0, 12).map((s) => {
+      const when = s.next_run_at ? fmtDayClock(s.next_run_at, settings.tz) : "no future run";
+      return `${s.paused ? "⏸" : "▶️"} ${s.name} — ${s.project} · ${s.summary} · next ${when}${s.last_status ? " · last " + s.last_status : ""}`;
+    });
+    return `Schedules (${data.summary.active} active · ${data.summary.paused} paused):\n` + lines.join("\n") +
+      "\nPause, resume, run now or delete in the dashboard → Schedules.";
   }
   if (text.startsWith("/")) {
     return "Unknown command. Use /start for the list, or just ask me in plain words.";
@@ -2865,6 +2891,16 @@ app.post("/sweep", async (ctx) => {
     try { post = await newsPost(ctx); } catch (e) { /* post-release best-effort */ }    let fails = { found: 0, sent: 0 };
     try { fails = await failureWatch(ctx); } catch (e) { console.error("failureWatch:", e); }
 
+    // Operator schedules: due occurrences are claimed idempotently and the
+    // same stop/intent guards as a manual dispatch are applied first.
+    let scheduled = { due: 0, completed: 0, failed: 0, blocked: 0, missed: 0 };
+    try {
+      scheduled = await runDue(ctx.env.DB, now, {
+        blocked: (schedule) => scheduledBlockedReason(ctx.env, schedule),
+        execute: (schedule) => executeSchedule(ctx.env, schedule),
+      });
+    } catch (e) { console.error("scheduler:", e); }
+
     // Self-heal icc-engine: GitHub's scheduled cron misses slots (it went
     // 90+ minutes without a run today), so if the last scan is >20min old
     // and nothing is queued/running, re-dispatch it ourselves.
@@ -2897,7 +2933,7 @@ app.post("/sweep", async (ctx) => {
       } else icc = "no_token";
     } catch (e) { icc = "error:" + String(e).slice(0, 40); }
 
-    return ctx.json({ status: "ok", global_stop: await globalStopEnabled(ctx.env.DB), due: rows.length, fired, alerts, post, fails: fails.found, icc });
+    return ctx.json({ status: "ok", global_stop: await globalStopEnabled(ctx.env.DB), due: rows.length, fired, alerts, post, fails: fails.found, icc, scheduled });
   } catch (e) {
     console.error("Sweep error:", e);
     return ctx.json({ error: String(e).slice(0, 200) }, 500);
@@ -3765,6 +3801,188 @@ app.post("/dashboard/produce", async (ctx) => {
   }, 202);
 });
 
+// ---------------- scheduler ----------------
+// Schedules live in D1 and are claimed only by the signed cron sweep or an
+// explicit operator action. The dashboard never starts work because it loaded.
+// Only actions that are actually implemented can be scheduled: a scheduled run
+// can never claim to publish, trade or purchase.
+const SCHEDULE_PROJECTS = {
+  trendscope: { label: "TrendScope · English", repo: "faceless-studio", actions: ["studio_production"] },
+  "true-crime": { label: "True Crime · Turkish", repo: "faceless-turkce-studio", actions: ["studio_production"] },
+  "deep-history": { label: "Deep History · English", repo: "deep-history-studio", actions: ["studio_production"] },
+  icc: { label: "ICC research (shadow/paper only)", repo: "icc-engine", actions: ["icc_run"] },
+  flip: { label: "Business Flip (discovery only)", repo: "business-flip-", actions: ["project_dispatch"] },
+};
+
+async function scheduledBlockedReason(env, schedule) {
+  if (!env.DB) return "No DB is bound";
+  if (await globalStopEnabled(env.DB)) {
+    return "Global stop is engaged; scheduled dispatches are blocked until an operator resumes manual controls.";
+  }
+  const spec = SCHEDULE_PROJECTS[schedule.project];
+  if (!spec) return "Unknown project";
+  const block = await dispatchBlockedByProject(env.DB, spec.repo);
+  return block ? block.error : null;
+}
+
+async function executeSchedule(env, schedule) {
+  const spec = SCHEDULE_PROJECTS[schedule.project];
+  if (!spec) return { ok: false, detail: "Unknown project" };
+  const token = env.HUB_GITHUB_TOKEN;
+  if (!token) return { ok: false, detail: "HUB_GITHUB_TOKEN is not configured; nothing was dispatched" };
+
+  if (schedule.action === "studio_production") {
+    const studio = canonStudio(schedule.project);
+    const repo = STUDIO_REPO[studio];
+    if (!repo) return { ok: false, detail: "Studio dispatch target is unavailable" };
+    if (schedule.payload.intent !== "test_render") {
+      // Generation/publishing intents are deliberately not schedulable yet: the
+      // studios only expose a verified synthetic render path.
+      return { ok: false, detail: "Only the verified synthetic test render can be scheduled; intent " + String(schedule.payload.intent || "unknown") + " is not enabled" };
+    }
+    const topic = String(schedule.payload.topic || "").trim().slice(0, 300);
+    if (!topic) return { ok: false, detail: "The schedule has no production topic" };
+    const target = Object.values(DISPATCH_TARGETS).find((item) => item.repo === repo);
+    if (!target) return { ok: false, detail: "Studio dispatch target is unavailable" };
+    const jobId = studio + "-" + nowSec() + "-" + Math.random().toString(36).slice(2, 8);
+    await createProduction(env.DB, {
+      job_id: jobId, studio, topic, status: "dispatched", stage: "research",
+      detail: "Scheduled synthetic render from OpsHub (schedule " + schedule.id + ")",
+      qa: { synthetic: true, publishable: false, approval_required: true },
+    });
+    const eventType = studio === "deep-history" ? "opshub.synthetic_smoke" : "opshub.synthetic_test";
+    const result = await dispatchGitHubDetailed(token, repo, eventType, {
+      schema_version: "1.0", event: eventType, job_id: jobId, studio, topic,
+      language: target.language || "en", format: "short", requested_by: "scheduler",
+      schedule_id: schedule.id, synthetic: true, production_mode: "test",
+      approval_required: true, publishing_enabled: false,
+    });
+    await recordJob(env.DB, {
+      job_id: "dispatch:" + jobId, service: repo, kind: "repository_dispatch",
+      status: result.ok ? "dispatched" : "dispatch_failed",
+      detail: result.ok
+        ? "Scheduled synthetic render dispatched; no publishing"
+        : "Scheduled dispatch failed: " + String(result.error || result.status).slice(0, 120),
+    });
+    if (!result.ok) {
+      await updateProduction(env.DB, jobId, {
+        status: "failed", detail: "GitHub dispatch failed: " + String(result.error || result.status).slice(0, 160),
+      });
+      return { ok: false, job_id: jobId, detail: "GitHub dispatch failed: " + String(result.error || result.status) };
+    }
+    return { ok: true, job_id: jobId, detail: "Synthetic render dispatched; the output is not publishable." };
+  }
+
+  if (schedule.action === "icc_run") {
+    const result = await dispatchGitHubDetailed(token, "icc-engine", "icc.run", {
+      reason: "scheduled shadow scan", schedule_id: schedule.id,
+    });
+    await recordJob(env.DB, {
+      job_id: "dispatch:icc:" + schedule.id + ":" + nowSec(), service: "icc-engine",
+      kind: "repository_dispatch", status: result.ok ? "dispatched" : "dispatch_failed",
+      detail: result.ok ? "Scheduled ICC shadow scan dispatched" : "Scheduled ICC dispatch failed: " + String(result.error || result.status).slice(0, 120),
+    });
+    return result.ok
+      ? { ok: true, detail: "ICC shadow scan dispatched (read-only research)." }
+      : { ok: false, detail: "ICC dispatch failed: " + String(result.error || result.status) };
+  }
+
+  if (schedule.action === "project_dispatch" && schedule.project === "flip") {
+    const result = await dispatchGitHubDetailed(token, "business-flip-", "opshub.flip", {
+      reason: "scheduled discovery", schedule_id: schedule.id, discovery_only: true,
+    });
+    await recordJob(env.DB, {
+      job_id: "dispatch:flip:" + schedule.id + ":" + nowSec(), service: "business-flip-",
+      kind: "repository_dispatch", status: result.ok ? "dispatched" : "dispatch_failed",
+      detail: result.ok ? "Scheduled Flip discovery dispatched" : "Scheduled Flip dispatch failed: " + String(result.error || result.status).slice(0, 120),
+    });
+    return result.ok
+      ? { ok: true, detail: "Business Flip discovery dispatched; no purchase or seller contact." }
+      : { ok: false, detail: "Flip dispatch failed: " + String(result.error || result.status) };
+  }
+
+  return { ok: false, detail: "Unsupported scheduled action" };
+}
+
+app.get("/dashboard/schedules", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    await ensureTables(ctx.env.DB);
+    const data = await listSchedules(ctx.env.DB);
+    return ctx.json({
+      ...data,
+      default_timezone: SCHEDULE_TZ_DEFAULT,
+      projects: Object.entries(SCHEDULE_PROJECTS).map(([id, spec]) => ({ id, ...spec })),
+      safeguards: {
+        global_stop: await globalStopEnabled(ctx.env.DB),
+        publishing: false,
+        live_trading: false,
+        purchases: false,
+      },
+    }, 200, { "cache-control": "no-store" });
+  } catch (e) {
+    console.error("Schedule listing failed:", e);
+    return ctx.json({ error: "Schedule store unavailable" }, 500);
+  }
+});
+
+app.post("/dashboard/schedules", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!sameOriginRequest(ctx)) return ctx.json({ error: "cross-origin request refused" }, 403);
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  const checked = validateSchedule(body, SCHEDULE_PROJECTS);
+  if (!checked.ok) return ctx.json({ error: checked.error }, 400);
+  try {
+    await ensureTables(ctx.env.DB);
+    if (await globalStopEnabled(ctx.env.DB)) {
+      return ctx.json({ error: "Global stop is engaged; creating a schedule would be misleading until dispatches resume." }, 423);
+    }
+    const schedule = await createSchedule(ctx.env.DB, checked.value, nowSec(), "dashboard");
+    return ctx.json({ ok: true, schedule }, 201);
+  } catch (e) {
+    console.error("Schedule creation failed:", e);
+    return ctx.json({ error: "Could not save the schedule" }, 500);
+  }
+});
+
+app.post("/dashboard/schedules/:id", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!sameOriginRequest(ctx)) return ctx.json({ error: "cross-origin request refused" }, 403);
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  const op = String(body.op || "").trim();
+  const id = ctx.req.param("id");
+  await ensureTables(ctx.env.DB);
+  if (op === "delete") {
+    const out = await deleteSchedule(ctx.env.DB, id);
+    return ctx.json(out, out.status || 200);
+  }
+  const out = await updateSchedule(ctx.env.DB, id, { op });
+  return ctx.json(out, out.status || 200);
+});
+
+app.post("/dashboard/schedules/:id/run", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!sameOriginRequest(ctx)) return ctx.json({ error: "cross-origin request refused" }, 403);
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const out = await runNow(ctx.env.DB, ctx.req.param("id"), {
+    blocked: (schedule) => scheduledBlockedReason(ctx.env, schedule),
+    execute: (schedule) => executeSchedule(ctx.env, schedule),
+  }, nowSec());
+  return ctx.json(out, out.status || 200);
+});
+
 app.get("/health", async (ctx) => {
   const denied = requireOperator(ctx);
   if (denied) return denied;
@@ -4038,6 +4256,23 @@ app.post("/retention/run", async (ctx) => {
     return ctx.json({ error: "retention failed: " + String(e).slice(0, 160) }, 500);
   }
 });
+
+// Cloudflare Cron Trigger (every five minutes): operator schedules are claimed
+// here as well as by the signed /sweep ping, so the scheduler never depends on
+// an external cron service being deployed. The same stop/intent guards apply.
+app.scheduled = async (controller, env) => {
+  if (!env || !env.DB) return;
+  try {
+    await ensureTables(env.DB);
+    const out = await runDue(env.DB, nowSec(), {
+      blocked: (schedule) => scheduledBlockedReason(env, schedule),
+      execute: (schedule) => executeSchedule(env, schedule),
+    });
+    if (out.due) console.log("Scheduled occurrences claimed:", JSON.stringify(out));
+  } catch (e) {
+    console.error("scheduled trigger failed:", e);
+  }
+};
 
 export default app;
 
