@@ -312,6 +312,16 @@ jobs:
           require_marker 'data-view-target="publishing"'
 
           require_marker 'Connections Centre'
+          # The scheduler form and the research/deal/publishing controls must be
+          # present in the deployed page, with the scheduler handler attached.
+          require_marker 'data-view-target="schedules"'
+          require_marker 'data-view-target="research"'
+          require_marker 'id="schedule-create"'
+          require_marker 'byId("schedule-create").addEventListener("click",createSchedule)'
+          require_marker 'id="research-run"'
+          require_marker 'id="research-jobs"'
+          require_marker 'id="publish-requests"'
+          require_marker 'id="deals"'
           require_marker 'id="connections"'
           require_marker 'id="connections-summary"'
           require_marker 'id="icc-run"'
