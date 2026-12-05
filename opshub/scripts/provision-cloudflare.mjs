@@ -6,6 +6,7 @@
  * Run from the opshub/ directory before Wrangler deploy.
  */
 import fs from "node:fs";
+import { parseJsonc } from "./jsonc.mjs";
 
 const accountId = String(process.env.CLOUDFLARE_ACCOUNT_ID || "").trim();
 const token = String(process.env.CLOUDFLARE_API_TOKEN || "").trim();
@@ -109,7 +110,9 @@ async function ensureR2(name) {
 }
 
 const configPath = "wrangler.jsonc";
-const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+// Keep wrangler.jsonc documented: comments are stripped outside strings before
+// parsing, so a note can never break provisioning again.
+const config = parseJsonc(fs.readFileSync(configPath, "utf8"));
 const d1Binding = (config.d1_databases || []).find((item) => item.binding === "DB");
 const r2Binding = (config.r2_buckets || []).find((item) => item.binding === "FILES");
 if (!d1Binding) throw new Error('wrangler.jsonc is missing the "DB" D1 binding');

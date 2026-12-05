@@ -3,8 +3,6 @@
   "compatibility_date": "2026-10-01",
   "main": "worker/index.js",
   "triggers": {
-    // Operator schedules are claimed every five minutes. The signed /sweep
-    // ping is an additional path, not a requirement.
     "crons": ["*/5 * * * *"]
   },
   "vars": {
