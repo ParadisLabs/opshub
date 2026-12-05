@@ -23,10 +23,9 @@ export const AI_PROVIDERS = {
     // Lite models go first and the older ones stay as a last resort.
     models: ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash"],
     kind: "gemini",
-    // Used only to report whether the stored value is shaped like this
-    // provider's key. The value itself is never returned or logged.
-    keyPrefix: /^AIza/,
-    keyPrefixLabel: "AIza",
+    // Gemini key formats differ by issuance path (a working key here does not
+    // start with AIza), so no prefix is asserted: a false mismatch would send
+    // the operator after a problem that does not exist.
   },
   groq: {
     id: "groq",
@@ -34,6 +33,8 @@ export const AI_PROVIDERS = {
     keyEnv: "GROQ_API_KEY",
     models: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
     kind: "openai",
+    // Groq keys are issued as gsk_…, so a stored value without that prefix is
+    // the wrong value rather than a revoked key. Only the boolean is reported.
     keyPrefix: /^gsk_/,
     keyPrefixLabel: "gsk_",
   },

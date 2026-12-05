@@ -89,7 +89,7 @@ import {
 } from "./scheduler.js";
 
 const app = new Hono();
-const VERSION = "3.9.2";
+const VERSION = "3.9.3";
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
   { name: "faceless-studio", event: "opshub.synthetic_test" },
