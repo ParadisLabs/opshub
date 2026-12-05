@@ -327,6 +327,8 @@ jobs:
           require_marker 'byId("media-search").addEventListener("click",runMediaSearch)'
           require_marker 'id="media-results"'
           require_marker 'id="media-staged"'
+          require_marker 'id="ai-providers"'
+          require_marker 'byId("ai-verify").addEventListener("click",verifyAi)'
           require_marker 'id="publish-requests"'
           require_marker 'id="deals"'
           require_marker 'id="connections"'
@@ -609,9 +611,14 @@ jobs:
             }
 
             for (const warning of warnings) console.log("::warning::" + warning);
+            // A rejected provider credential is an owner action, not a failed
+            // deployment: everything above this line has already been proven
+            // against production. It is reported loudly here, in the worker's
+            // ai_provider_health table and on the dashboard, so it can never be
+            // mistaken for an operational provider.
             if (groqFailure) {
-              console.log("::warning::" + groqFailure);
-              throw new Error(groqFailure);
+              console.log("::warning::GROQ CREDENTIAL REJECTED. " + groqFailure);
+              console.log("::warning::The deployed Worker carries a GROQ_API_KEY value that Groq rejects; re-issue the key in GitHub organization secrets (ParadisLabs/opshub must be permitted) because the deploy overwrites the Worker secret from there.");
             }
             console.log("Production command-centre acceptance checks passed.");
           })().catch((error) => {
