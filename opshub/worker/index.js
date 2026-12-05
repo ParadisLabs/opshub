@@ -313,8 +313,25 @@ async function ghGet(path, token) {
 function errorName(e) {
   return e && e.name ? e.name : "network error";
 }
+// GitHub accepts at most ten top-level client_payload properties and rejects
+// anything richer with HTTP 422 ("No more than 10 properties are allowed").
+// Both the dashboard launch and the scheduler used to send twelve or thirteen,
+// so every real studio dispatch failed while unit tests, which stub fetch,
+// passed. Extra fields are nested under `meta`, which studios also receive in
+// HUB_PAYLOAD, and the safety flags stay at the top level.
+const DISPATCH_PAYLOAD_MAX = 10;
+function packDispatchPayload(payload) {
+  const source = payload && typeof payload === "object" ? payload : {};
+  const entries = Object.entries(source);
+  if (entries.length <= DISPATCH_PAYLOAD_MAX) return { ...source };
+  const head = Object.fromEntries(entries.slice(0, DISPATCH_PAYLOAD_MAX - 1));
+  head.meta = Object.fromEntries(entries.slice(DISPATCH_PAYLOAD_MAX - 1));
+  return head;
+}
+
 async function dispatchGitHubDetailed(token, repo, eventType, payload) {
   let last = "";
+  const clientPayload = packDispatchPayload(payload);
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const resp = await fetch(
@@ -327,12 +344,22 @@ async function dispatchGitHubDetailed(token, repo, eventType, payload) {
             "Content-Type": "application/json",
             "User-Agent": "OpsHub",
           },
-          body: JSON.stringify({ event_type: eventType, client_payload: payload || {} }),
+          body: JSON.stringify({ event_type: eventType, client_payload: clientPayload }),
           signal: AbortSignal.timeout(10000),
         }
       );
       if (resp.ok) return { ok: true, status: resp.status, attempts: attempt };
-      last = "HTTP " + resp.status;
+      // GitHub explains a rejected dispatch in the body; discarding it left
+      // "HTTP 422" as the only clue about a real production failure.
+      let detail = "HTTP " + resp.status;
+      try {
+        const raw = await resp.text();
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.message) {
+          detail += ": " + String(parsed.message).replace(/\s+/g, " ").slice(0, 200);
+        }
+      } catch (_) { /* keep the status */ }
+      last = detail;
       if (resp.status < 500 && resp.status !== 429) return { ok: false, status: resp.status, error: last, attempts: attempt };
     } catch (e) { last = errorName(e); }
     if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
@@ -2368,10 +2395,14 @@ async function handleCommand(text, chatId, ctx, settings) {
             qa: { synthetic: true, publishable: false, approval_required: true },
           });
         }
+        // Keep synthetic/approval_required in the first nine keys: the studio
+        // workflow gates on client_payload.synthetic, and everything past the
+        // ten-property GitHub limit is nested under `meta`.
         const payload = spec.studio ? {
           schema_version: "1.0", event: spec.event, job_id: jobId, studio: target,
-          topic: "", language: spec.language, format: "short", requested_by: "telegram",
-          production_mode: "test", synthetic: true, approval_required: true,
+          topic: "", synthetic: true, approval_required: true,
+          requested_by: "telegram", language: spec.language,
+          format: "short", production_mode: "test",
         } : {
           schema_version: "1.0", event: spec.event, job_id: jobId, source: "opshub",
           requested_by: "telegram", production_mode: "test", approval_required: true,
@@ -4014,12 +4045,14 @@ app.post("/dashboard/produce", async (ctx) => {
     qa: { synthetic: true, publishable: false, approval_required: true },
   });
   const eventType = studio === "deep-history" ? "opshub.synthetic_smoke" : "opshub.synthetic_test";
+  // Order matters: the first nine keys stay top-level, everything else is
+  // nested under `meta` to stay inside GitHub's ten-property limit. The studio
+  // gate reads client_payload.synthetic, so it must stay at the top level.
   const payload = {
-    schema_version: "1.0", event: eventType,
-    job_id: jobId, studio, topic, language: target.language || "en",
-    format: "short", requested_by: "dashboard",
-    synthetic: true, production_mode: "test",
-    approval_required: true, publishing_enabled: false,
+    schema_version: "1.0", event: eventType, job_id: jobId, studio, topic,
+    synthetic: true, approval_required: true, publishing_enabled: false,
+    requested_by: "dashboard",
+    language: target.language || "en", format: "short", production_mode: "test",
   };
   const result = await dispatchGitHubDetailed(token, repo, eventType, payload);
   await recordJob(ctx.env.DB, {
@@ -4096,9 +4129,10 @@ async function executeSchedule(env, schedule) {
     const eventType = studio === "deep-history" ? "opshub.synthetic_smoke" : "opshub.synthetic_test";
     const result = await dispatchGitHubDetailed(token, repo, eventType, {
       schema_version: "1.0", event: eventType, job_id: jobId, studio, topic,
+      synthetic: true, approval_required: true, publishing_enabled: false,
+      schedule_id: schedule.id,
       language: target.language || "en", format: "short", requested_by: "scheduler",
-      schedule_id: schedule.id, synthetic: true, production_mode: "test",
-      approval_required: true, publishing_enabled: false,
+      production_mode: "test",
     });
     await recordJob(env.DB, {
       job_id: "dispatch:" + jobId, service: repo, kind: "repository_dispatch",
