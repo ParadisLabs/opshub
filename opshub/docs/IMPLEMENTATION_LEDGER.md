@@ -74,6 +74,24 @@ It was therefore not merged; its social module and browser runner were ported on
 | `node scripts/verify-dashboard.mjs` (1440×900, 834×1112, 390×844) | 54 checks, 0 failed, 0 console errors |
 | Backend curl against `wrangler dev` + local D1 | `401` unauthenticated; slot created `awaiting_authorization`; `/social/authorize` `503 provider_not_configured`; `/social/publishing-target` `409 no_connected_account` |
 
+## Deployment record
+
+- Merged PR #64 into `main` at `5e154aa` (2026-12-06). The repository's own `Deploy`
+  workflow (`push` to `main`) provisioned/verified D1 and R2, deployed the worker,
+  installed the runtime secret set and verified worker health: **all jobs succeeded**
+  (`test-worker`, `deploy-preflight`, `deploy`).
+- Production after deploy, unauthenticated probes:
+  `/dashboard` → `401` with `www-authenticate: Basic realm="OpsHub"`;
+  `/social/accounts` → `401` (route registered, auth enforced; it answered `404` before this deploy);
+  `/social/publishing-target` → `401`; `/dashboard/schedules` → `401`;
+  `/social/callback` → `302` (the provider redirect route is public by design);
+  `/social/nope` → `404`; `/` → `{"status":"ok","version":"3.9.3","mode":"dashboard-first"}`.
+- **Not yet production-verified:** the rendered HTML/UX at the production URL. `/dashboard`
+  is behind HTTP Basic (`DASHBOARD_PASSWORD`), which is a repository secret this build
+  environment does not hold, so the deployed page could not be opened or screenshotted
+  from here. The screenshots in `artifacts/dashboard/` come from the same commit served by
+  `wrangler dev` with a local password, verified at 1440/834/390 px in both themes.
+
 ## Owner-only actions
 
 1. `cd opshub && npm run deploy` with `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`,
