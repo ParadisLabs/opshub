@@ -52,6 +52,20 @@ import {
 import { registerFileRoutes } from "./files.js";
 import { connections } from "./connections.js";
 import {
+  ensureSocialTables,
+  listAccounts as listSocialAccounts,
+  addAccountSlot,
+  buildAuthorizeUrl,
+  completeAuthorization,
+  syncAccount,
+  setPrimary as setPrimarySocialAccount,
+  assignStudio as assignSocialStudio,
+  disconnectAccount as disconnectSocialAccount,
+  deleteAccount as deleteSocialAccount,
+  socialStatus,
+  resolvePublishingTarget,
+} from "./social.js";
+import {
   WEATHER_RETRIES,
   WEATHER_TIMEOUT_MS,
   WEATHER_TTL_S,
@@ -4648,6 +4662,217 @@ app.scheduled = async (controller, env) => {
     console.error("scheduled trigger failed:", e);
   }
 };
+
+/* ------------------------------------------------------------------ *
+ * Social Account Centre
+ *
+ * Per-studio YouTube and TikTok account slots. A pasted channel URL only
+ * creates an `awaiting_authorization` slot: the account is never reported as
+ * connected until the platform's own OAuth page returns a token and the
+ * platform API confirms the identity. Metrics are read with that token, and a
+ * metric the granted scopes cannot provide reads "Unavailable" instead of a
+ * fabricated number.
+ *
+ * Authorisation is the same HTTP Basic operator gate the rest of the dashboard
+ * control plane uses, so the browser never has to paste an ops secret into a
+ * page. `/social/callback` is the one unauthenticated route: it is the URL the
+ * provider redirects the owner's browser to, and it is protected by a signed,
+ * single-use OAuth state row in D1.
+ * ------------------------------------------------------------------ */
+async function socialBody(ctx) {
+  try {
+    return await ctx.req.json();
+  } catch (e) {
+    return {};
+  }
+}
+
+function socialDenied(ctx) {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!sameOriginRequest(ctx)) return ctx.json({ error: "cross-origin request refused" }, 403);
+  return null;
+}
+
+app.get("/social/accounts", async (ctx) => {
+  const denied = socialDenied(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    return ctx.json(await listSocialAccounts(ctx.env.DB, ctx.env));
+  } catch (e) {
+    return ctx.json({ error: "failed to list social accounts" }, 500);
+  }
+});
+
+app.post("/social/accounts/add", async (ctx) => {
+  const denied = socialDenied(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const body = await socialBody(ctx);
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    const result = await addAccountSlot(ctx.env.DB, {
+      studio: String(body.studio || ""),
+      platform: String(body.platform || ""),
+      identifier: String(body.identifier || ""),
+      label: body.label ? String(body.label) : null,
+    });
+    return ctx.json(result, result.ok ? 200 : 400);
+  } catch (e) {
+    return ctx.json({ error: "failed to add account slot" }, 500);
+  }
+});
+
+app.post("/social/authorize", async (ctx) => {
+  const denied = socialDenied(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const body = await socialBody(ctx);
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    const result = await buildAuthorizeUrl(ctx.env, ctx.env.DB, {
+      platform: String(body.platform || ""),
+      studio: String(body.studio || ""),
+    });
+    return ctx.json(result, result.ok ? 200 : 503);
+  } catch (e) {
+    return ctx.json({ error: "failed to start authorization" }, 500);
+  }
+});
+
+// Which account a studio would publish with, resolved from the live grants. The
+// upload itself stays unimplemented on purpose (see docs/SOCIAL_ACCOUNTS.md).
+app.get("/social/publishing-target", async (ctx) => {
+  const denied = socialDenied(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    const result = await resolvePublishingTarget(ctx.env.DB, ctx.env, {
+      studio: String(ctx.req.query("studio") || ""),
+      platform: String(ctx.req.query("platform") || ""),
+    });
+    if (!result.ok) return ctx.json(result, 409);
+    return ctx.json({
+      ok: true,
+      studio: result.account.studio,
+      platform: result.account.platform,
+      account_id: result.account.account_id,
+      display_name: result.account.display_name,
+      handle: result.account.handle,
+      required_scope: result.required_scope,
+    });
+  } catch (e) {
+    return ctx.json({ error: "failed to resolve publishing target" }, 500);
+  }
+});
+
+// Provider redirect target. Unauthenticated by necessity; the state value is
+// HMAC-signed and registered in D1, so it expires and can be used once only.
+app.get("/social/callback", async (ctx) => {
+  if (!ctx.env.DB) return ctx.text("No DB", 500);
+  const platform = String(ctx.req.query("platform") || "");
+  const code = String(ctx.req.query("code") || "");
+  const state = String(ctx.req.query("state") || "");
+  const providerError = String(ctx.req.query("error") || "");
+  const back = (msg) =>
+    new Response(null, {
+      status: 302,
+      headers: { location: "/dashboard?social=" + encodeURIComponent(msg) + "#social", "cache-control": "no-store" },
+    });
+  if (providerError) return back("authorization_refused");
+  if (!platform || !code || !state) return back("authorization_incomplete");
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    const result = await completeAuthorization(ctx.env, ctx.env.DB, { platform, code, state });
+    if (!result.ok) return back(result.error || "authorization_failed");
+    return back("connected");
+  } catch (e) {
+    return back("authorization_failed");
+  }
+});
+
+app.post("/social/sync", async (ctx) => {
+  const denied = socialDenied(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const body = await socialBody(ctx);
+  const accountId = String(body.account_id || "").trim();
+  if (!accountId) return ctx.json({ error: "account_id required" }, 400);
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    const result = await syncAccount(ctx.env.DB, ctx.env, accountId);
+    return ctx.json(result, result.ok ? 200 : 502);
+  } catch (e) {
+    return ctx.json({ error: "failed to synchronise account" }, 500);
+  }
+});
+
+app.post("/social/primary", async (ctx) => {
+  const denied = socialDenied(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const body = await socialBody(ctx);
+  const accountId = String(body.account_id || "").trim();
+  if (!accountId) return ctx.json({ error: "account_id required" }, 400);
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    const result = await setPrimarySocialAccount(ctx.env.DB, accountId);
+    return ctx.json(result, result.ok ? 200 : 409);
+  } catch (e) {
+    return ctx.json({ error: "failed to set primary account" }, 500);
+  }
+});
+
+app.post("/social/assign", async (ctx) => {
+  const denied = socialDenied(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const body = await socialBody(ctx);
+  const accountId = String(body.account_id || "").trim();
+  if (!accountId) return ctx.json({ error: "account_id required" }, 400);
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    const result = await assignSocialStudio(ctx.env.DB, accountId, String(body.studio || ""));
+    return ctx.json(result, result.ok ? 200 : 400);
+  } catch (e) {
+    return ctx.json({ error: "failed to reassign account" }, 500);
+  }
+});
+
+app.post("/social/disconnect", async (ctx) => {
+  const denied = socialDenied(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const body = await socialBody(ctx);
+  const accountId = String(body.account_id || "").trim();
+  if (!accountId) return ctx.json({ error: "account_id required" }, 400);
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    const result = await disconnectSocialAccount(ctx.env.DB, ctx.env, accountId, { revoke: body.revoke !== false });
+    return ctx.json(result, result.ok ? 200 : 404);
+  } catch (e) {
+    return ctx.json({ error: "failed to disconnect account" }, 500);
+  }
+});
+
+app.post("/social/delete", async (ctx) => {
+  const denied = socialDenied(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const body = await socialBody(ctx);
+  const accountId = String(body.account_id || "").trim();
+  if (!accountId) return ctx.json({ error: "account_id required" }, 400);
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    const result = await deleteSocialAccount(ctx.env.DB, accountId);
+    return ctx.json(result, result.ok ? 200 : 404);
+  } catch (e) {
+    return ctx.json({ error: "failed to delete account" }, 500);
+  }
+});
 
 export default app;
 

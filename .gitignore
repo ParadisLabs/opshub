@@ -18,3 +18,4 @@ __pycache__/
 
 # third-party clone kept locally only
 OpenTerminal/
+.wrangler.dev.jsonc
