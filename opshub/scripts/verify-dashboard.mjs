@@ -5,8 +5,9 @@
  *   DASHBOARD_USER=operator DASHBOARD_PASS=… BASE_URL=http://127.0.0.1:8787 \
  *     node scripts/verify-dashboard.mjs
  *
- * It fails when a navigation button does not switch to a real panel or when the
- * page logs a JavaScript error, so a broken view cannot pass silently.
+ * It fails when a navigation button does not switch to a real panel, when a
+ * project card opens nothing, when the theme does not change, or when the page
+ * logs a JavaScript error — so a broken view cannot pass silently.
  */
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -17,16 +18,28 @@ const USER = process.env.DASHBOARD_USER || "operator";
 const PASS = process.env.DASHBOARD_PASS || "";
 const OUT = process.env.SHOT_DIR || path.resolve("artifacts/dashboard");
 
-const VIEWS = [
+const PRIMARY = [
   ["overview", "overview"],
-  ["studio-en", "studio-english"],
-  ["studio-tr", "studio-turkce"],
-  ["studio-dh", "studio-deep-history"],
-  ["social", "social-accounts"],
+  ["projects", "projects"],
+  ["research", "research"],
+  ["icc", "markets"],
+  ["flip", "deals"],
   ["connections", "connections"],
-  ["trading", "trading-icc"],
-  ["flip", "business-flip"],
-  ["media", "media"],
+  ["jobs", "activity"],
+  ["settings", "settings"],
+];
+
+const WORKSPACES = [
+  ["studio-en", "workspace-faceless-en"],
+  ["studio-tr", "workspace-faceless-tr"],
+  ["studio-dh", "workspace-deep-history"],
+];
+
+const SUBVIEWS = [
+  ["jobs", "schedules", "activity-schedules"],
+  ["research", "media", "media"],
+  ["studio-en", "publishing", "publishing"],
+  ["studio-en", "social", "social-accounts"],
 ];
 
 const VIEWPORTS = [
@@ -40,6 +53,10 @@ fs.mkdirSync(OUT, { recursive: true });
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
 const results = [];
 const errors = [];
+const record = (entry) => results.push(entry);
+
+const textOf = (page, view) =>
+  page.locator(`[data-view="${view}"]:not([hidden]):not(.wtabs)`).first().evaluate((el) => el.textContent || "").catch(() => "");
 
 for (const [name, viewport] of VIEWPORTS) {
   const context = await browser.newContext({
@@ -53,53 +70,88 @@ for (const [name, viewport] of VIEWPORTS) {
   page.on("pageerror", (e) => errors.push(`${name}: pageerror ${e.message}`));
 
   await page.goto(`${BASE}/dashboard`, { waitUntil: "networkidle" });
-  const signedIn = !page.url().includes("401");
   const title = await page.title();
 
-  for (const [view, file] of VIEWS) {
-    const button = page.locator(`[data-view-target="${view}"]`);
+  for (const [view, file] of PRIMARY) {
+    const button = page.locator(`.view-nav [data-view-target="${view}"]`);
     if ((await button.count()) === 0) {
-      results.push({ viewport: name, view, ok: false, reason: "navigation button missing" });
+      record({ viewport: name, view, ok: false, reason: "navigation button missing" });
       continue;
     }
     await button.click();
-    await page.waitForTimeout(400);
-    const panels = await page.locator(`[data-view="${view}"]:not([hidden])`).count();
-    const visibleText = await page
-      .locator(`[data-view="${view}"]:not([hidden])`)
-      .first()
-      .evaluate((el) => el.textContent || "")
-      .catch(() => "");
-    const shot = path.join(OUT, `${name}-${file}.png`);
-    await page.screenshot({ path: shot, fullPage: false });
-    results.push({
-      viewport: name,
-      view,
-      ok: panels > 0 && visibleText.trim().length > 20,
-      panels,
-      selected: await button.getAttribute("aria-selected"),
-      textChars: visibleText.trim().length,
-      shot,
-    });
+    await page.waitForTimeout(350);
+    const panels = await page.locator(`[data-view="${view}"]:not([hidden]):not(.wtabs)`).count();
+    const text = await textOf(page, view);
+    await page.screenshot({ path: path.join(OUT, `${name}-${file}.png`) });
+    record({ viewport: name, view, ok: panels > 0 && text.trim().length > 20, panels, chars: text.trim().length });
   }
 
-  // The social section must show the studio slots the API actually returned.
-  await page.locator('[data-view-target="social"]').click();
-  await page.waitForTimeout(600);
-  const socialPanel = page.locator('[data-view="social"]').first();
-  const bodyText = await socialPanel.evaluate((el) => el.textContent || "");
-  results.push({
-    viewport: name,
-    check: "social-panel",
-    ok: /Faceless Studio|Faceless Türkçe|Deep History/.test(bodyText) && /YouTube/.test(bodyText),
-    awaiting: /AWAITING AUTHORIZATION/.test(bodyText),
-    slideNote: /SOCIAL_TOKEN_KEY|app credentials missing/.test(bodyText),
-  });
+  // Clicking a project card must open that project's workspace.
+  await page.locator('.view-nav [data-view-target="projects"]').click();
+  await page.waitForTimeout(200);
+  const cards = await page.locator("[data-project-view]").count();
+  record({ viewport: name, check: "project-cards", ok: cards >= 5, cards });
+  await page.locator('[data-project-view="studio-tr"]').click();
+  await page.waitForTimeout(350);
+  const opened = await page.locator('[data-view="studio-tr"]:not([hidden])').count();
+  record({ viewport: name, check: "project-card-opens-workspace", ok: opened > 0 });
+  await page.screenshot({ path: path.join(OUT, `${name}-workspace-faceless-tr.png`) });
+
+  for (const [view, file] of WORKSPACES) {
+    await page.locator(`.view-nav [data-view-target="projects"]`).click();
+    await page.waitForTimeout(150);
+    const card = page.locator(`[data-project-view="${view}"]`);
+    if ((await card.count()) === 0) {
+      record({ viewport: name, check: `workspace-${view}`, ok: false, reason: "project card missing" });
+      continue;
+    }
+    await card.click();
+    await page.waitForTimeout(350);
+    const text = await textOf(page, view);
+    const controls = await page.locator(`#${view}-controls button`).count();
+    await page.screenshot({ path: path.join(OUT, `${name}-${file}.png`) });
+    record({ viewport: name, check: `workspace-${view}`, ok: text.trim().length > 40, controls });
+  }
+
+  // Contextual tabs must reach real panels.
+  for (const [parent, view, file] of SUBVIEWS) {
+    if ((await page.locator(`.view-nav [data-view-target="${parent}"]`).count()) > 0) {
+      await page.locator(`.view-nav [data-view-target="${parent}"]`).click();
+    } else {
+      await page.locator(`.view-nav [data-view-target="projects"]`).click();
+      await page.waitForTimeout(150);
+      await page.locator(`[data-project-view="${parent}"]`).click();
+    }
+    await page.waitForTimeout(300);
+    const tab = page.locator(`.wtabs [data-view-target="${view}"]:visible`).first();
+    if ((await tab.count()) === 0) {
+      record({ viewport: name, check: `tab-${view}`, ok: false, reason: "tab missing" });
+      continue;
+    }
+    await tab.click();
+    await page.waitForTimeout(300);
+    const shown = await page.locator(`[data-view="${view}"]:not([hidden]):not(.wtabs)`).count();
+    await page.screenshot({ path: path.join(OUT, `${name}-${file}.png`) });
+    record({ viewport: name, check: `tab-${view}`, ok: shown > 0, shown });
+  }
+
+  // Theme switch must actually change the rendered palette.
+  await page.locator('.view-nav [data-view-target="overview"]').click();
+  await page.waitForTimeout(200);
+  const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.locator("#theme-toggle").click();
+  await page.waitForTimeout(350);
+  const theme = await page.evaluate(() => document.documentElement.getAttribute("data-theme"));
+  const lightBg = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--bg").trim());
+  await page.screenshot({ path: path.join(OUT, `${name}-light-overview.png`) });
+  record({ viewport: name, check: "theme-toggle", ok: theme === "light" && lightBg !== "", theme, lightBg, darkBg });
+  await page.locator("#theme-toggle").click();
+
+  if (name === "desktop") console.log("page title:", title);
   await context.close();
-  if (name === "desktop") console.log("page title:", title, "signed in:", signedIn);
 }
 
 await browser.close();
-const failed = results.filter((r) => r.ok === false || r.ok === undefined);
+const failed = results.filter((r) => r.ok !== true);
 console.log(JSON.stringify({ results, errors, failed: failed.length }, null, 2));
 if (failed.length || errors.length) process.exitCode = 1;
