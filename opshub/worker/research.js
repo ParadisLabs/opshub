@@ -69,20 +69,59 @@ async function sha256Hex(text) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Keyless discovery through the Wikimedia search API. */
+/** Keyless discovery across scholarly indexes and Wikimedia.
+ * Results preserve the discovery provider; fetched source text is still
+ * untrusted research material and must be independently checked.
+ */
 export async function discoverSources(query, limit = 4) {
-  const url = "https://en.wikipedia.org/w/api.php?action=query&format=json&list=search&srlimit=" +
-    Math.max(1, Math.min(limit, 6)) + "&srsearch=" + encodeURIComponent(String(query || "").slice(0, 300));
-  const res = await fetch(url, { headers: { "user-agent": USER_AGENT, accept: "application/json" } });
-  if (!res.ok) throw new Error("Wikimedia search returned HTTP " + res.status);
-  const data = await res.json();
-  const hits = ((data && data.query && data.query.search) || []).slice(0, limit);
-  return hits.map((hit) => ({
-    url: "https://en.wikipedia.org/wiki/" + encodeURIComponent(String(hit.title || "").replace(/ /g, "_")),
-    title: String(hit.title || ""),
-    discovered_by: "wikimedia-search",
-    snippet: stripHtml(hit.snippet || "").slice(0, 300),
-  }));
+  const q = String(query || "").trim().slice(0, 300);
+  if (!q) return [];
+  const cap = Math.max(1, Math.min(Number(limit) || 4, 8));
+  const headers = { "user-agent": USER_AGENT, accept: "application/json" };
+  const settled = await Promise.allSettled([
+    fetch("https://api.openalex.org/works?search=" + encodeURIComponent(q) +
+      "&per-page=" + Math.min(cap, 5), { headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }),
+    fetch("https://api.crossref.org/works?query.bibliographic=" + encodeURIComponent(q) +
+      "&rows=" + Math.min(cap, 5), { headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }),
+    fetch("https://en.wikipedia.org/w/api.php?action=query&format=json&list=search&srlimit=" +
+      Math.min(cap, 5) + "&srsearch=" + encodeURIComponent(q), { headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }),
+  ]);
+  const found = [];
+  if (settled[0].status === "fulfilled" && settled[0].value.ok) {
+    const data = await settled[0].value.json().catch(() => ({}));
+    for (const item of (data.results || [])) {
+      const title = String(item.title || "").trim();
+      const url = safeUrl(item.doi ? "https://doi.org/" + String(item.doi).replace(/^https?:\/\/doi.org\//i, "") : item.id);
+      if (title && url) found.push({ url, title, discovered_by: "openalex",
+        snippet: String(item.publication_year || "") + (item.primary_location?.source?.display_name ? " · " + item.primary_location.source.display_name : "") });
+    }
+  }
+  if (settled[1].status === "fulfilled" && settled[1].value.ok) {
+    const data = await settled[1].value.json().catch(() => ({}));
+    for (const item of (data.message?.items || [])) {
+      const title = String((item.title || [])[0] || "").trim();
+      const doi = String(item.DOI || "").trim();
+      const url = doi ? safeUrl("https://doi.org/" + doi) : null;
+      if (title && url) found.push({ url, title, discovered_by: "crossref",
+        snippet: String((item["published-print"]?.["date-parts"] || item.created?.["date-parts"] || [[""]])[0][0] || "") });
+    }
+  }
+  if (settled[2].status === "fulfilled" && settled[2].value.ok) {
+    const data = await settled[2].value.json().catch(() => ({}));
+    for (const hit of (data.query?.search || [])) {
+      const title = String(hit.title || "").trim();
+      const url = safeUrl("https://en.wikipedia.org/wiki/" + encodeURIComponent(title.replace(/ /g, "_")));
+      if (title && url) found.push({ url, title, discovered_by: "wikimedia-search",
+        snippet: stripHtml(hit.snippet || "").slice(0, 300) });
+    }
+  }
+  const seen = new Set();
+  return found.filter((item) => {
+    const key = item.url.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, cap);
 }
 
 export async function fetchSource(url) {
