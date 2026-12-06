@@ -217,6 +217,52 @@ app.get("/dashboard/weather", async (ctx) => {
   );
 });
 
+// ---------------- studio analytics (real persisted counts only) ----------------
+app.get("/dashboard/analytics", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "analytics database unavailable" }, 503);
+  try {
+    await ensureTables(ctx.env.DB);
+    const [productionRows, postRows, recentRows] = await Promise.all([
+      ctx.env.DB.prepare(
+        "SELECT studio, status, COUNT(*) AS count FROM productions GROUP BY studio, status"
+      ).all(),
+      ctx.env.DB.prepare(
+        "SELECT studio, platform, status, COUNT(*) AS count FROM platform_posts GROUP BY studio, platform, status"
+      ).all(),
+      ctx.env.DB.prepare(
+        "SELECT job_id, studio, topic, status, stage, progress, detail, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30"
+      ).all(),
+    ]);
+    const studios = {};
+    for (const row of productionRows.results || []) {
+      const key = String(row.studio || "unknown");
+      studios[key] ||= { productions: 0, production_status: {}, publishing: {} };
+      studios[key].productions += Number(row.count || 0);
+      studios[key].production_status[String(row.status || "unknown")] = Number(row.count || 0);
+    }
+    for (const row of postRows.results || []) {
+      const key = String(row.studio || "unknown");
+      studios[key] ||= { productions: 0, production_status: {}, publishing: {} };
+      const platform = String(row.platform || "unknown");
+      studios[key].publishing[platform] ||= {};
+      studios[key].publishing[platform][String(row.status || "unknown")] = Number(row.count || 0);
+    }
+    return ctx.json({
+      generated_at: nowSec(),
+      source: "OpsHub D1 productions and platform_posts",
+      scope: "persisted operational counts; not platform view/reach analytics",
+      studios,
+      recent_productions: recentRows.results || [],
+      platform_metrics: { available: false, reason: "YouTube/TikTok performance metrics require verified OAuth account scopes and a successful platform API sync." },
+    }, 200, { "cache-control": "no-store" });
+  } catch (error) {
+    console.error("Studio analytics unavailable:", error);
+    return ctx.json({ error: "studio analytics query failed" }, 503);
+  }
+});
+
 // ---------------- connections centre ----------------
 // Every route requires the operator dashboard credential. OAuth start and
 // callback additionally validate a single-use state row; token material never
