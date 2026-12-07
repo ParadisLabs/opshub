@@ -59,6 +59,16 @@ import {
   fetchCandles,
 } from "./signals.js";
 import {
+  addWatch,
+  listWatchlist,
+  probeInstrument,
+  probeUniverse,
+  removeWatch,
+  universe,
+  INSTRUMENTS,
+  TIMEFRAMES,
+} from "./instruments.js";
+import {
   ensureOutcomeTables,
   evaluateOpenSignals,
   getOutcome,
@@ -3979,6 +3989,101 @@ app.get("/dashboard/signals", async (ctx) => {
     });
   } catch (e) {
     return ctx.json({ error: "Signal read failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+// ---------------- ICC instruments (market universe) ----------------
+// The instrument list is a property of the data providers, not of the signals
+// we happen to hold. This route probes the real providers, so an instrument is
+// only listed as available when bars actually came back just now. Candles do
+// not make a symbol strategy-eligible: only the engine's frozen config does.
+app.get("/dashboard/icc/instruments", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const interval = String(ctx.req.query("interval") || "15m");
+  if (!TIMEFRAMES.includes(interval)) {
+    return ctx.json({ error: "unsupported_interval", supported: TIMEFRAMES }, 400);
+  }
+  const probe = String(ctx.req.query("probe") || "1") !== "0";
+  const symbolsRaw = String(ctx.req.query("symbols") || "").trim();
+  const symbols = symbolsRaw ? symbolsRaw.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+  try {
+    if (!probe) {
+      return ctx.json({
+        generated_at: nowSec(),
+        interval,
+        probed: false,
+        instruments: universe(),
+        note: "Unprobed catalogue. Add probe=1 to query the providers for real bars.",
+      });
+    }
+    const result = await probeUniverse({ interval, symbols, concurrency: 4 });
+    return ctx.json({
+      ...result,
+      probed: true,
+      supported_intervals: TIMEFRAMES,
+      note: "Availability is measured per request from keyless public providers. The provider name and last bar timestamp are quoted verbatim; nothing is interpolated or blended across providers.",
+    });
+  } catch (e) {
+    return ctx.json({ error: "Instrument probe failed: " + String(e).slice(0, 160) }, 502);
+  }
+});
+
+app.get("/dashboard/icc/instruments/:symbol", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const symbol = String(ctx.req.param("symbol") || "").toUpperCase();
+  const interval = String(ctx.req.query("interval") || "15m");
+  if (!TIMEFRAMES.includes(interval)) {
+    return ctx.json({ error: "unsupported_interval", supported: TIMEFRAMES }, 400);
+  }
+  const result = await probeInstrument(symbol, interval);
+  return ctx.json(result, result.ok ? 200 : result.error === "unsupported_symbol" ? 404 : 502);
+});
+
+// ---------------- ICC watchlist ----------------
+app.get("/dashboard/icc/watchlist", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    const symbols = await listWatchlist(ctx.env.DB);
+    return ctx.json({
+      generated_at: nowSec(),
+      count: symbols.length,
+      symbols,
+      catalogue: INSTRUMENTS.map((i) => i.symbol),
+    });
+  } catch (e) {
+    return ctx.json({ error: "Watchlist read failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+app.post("/dashboard/icc/watchlist", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (e) { body = {}; }
+  try {
+    const result = await addWatch(ctx.env.DB, body.symbol || ctx.req.query("symbol"), body.note || null);
+    if (!result.ok) return ctx.json(result, 400);
+    return ctx.json({ ...result, symbols: await listWatchlist(ctx.env.DB) }, 201);
+  } catch (e) {
+    return ctx.json({ error: "Watchlist write failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+app.delete("/dashboard/icc/watchlist/:symbol", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    const result = await removeWatch(ctx.env.DB, ctx.req.param("symbol"));
+    if (!result.ok) return ctx.json(result, 400);
+    return ctx.json({ ...result, symbols: await listWatchlist(ctx.env.DB) });
+  } catch (e) {
+    return ctx.json({ error: "Watchlist delete failed: " + String(e).slice(0, 160) }, 500);
   }
 });
 
