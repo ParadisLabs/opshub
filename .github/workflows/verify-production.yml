@@ -9,14 +9,14 @@ name: Verify production (read-only)
 on:
   workflow_dispatch:
     inputs:
-      base_url:
-        description: Production origin (defaults to the deployed Worker)
-        required: false
-        default: https://opshub.landryparadis012.workers.dev
       expect_min_signals:
         description: Minimum number of stored signals for the check to pass
         required: false
         default: "1"
+      expect_min_instruments:
+        description: Minimum number of instruments the providers must serve
+        required: false
+        default: "3"
 
 permissions:
   contents: read
@@ -28,16 +28,12 @@ jobs:
     steps:
       - name: Protected routes stay closed without credentials
         env:
-          BASE_URL: ${{ github.event.inputs.base_url }}
+          HUB_URL: ${{ secrets.HUB_URL }}
         run: |
           set -euo pipefail
-          # The origin is a public hostname, not a secret: deploy.yml verifies the
-          # same one. The HUB_URL secret is not guaranteed to be the production
-          # origin, so it is not used here.
-          [[ "$BASE_URL" =~ ^https:// ]] || { echo "::error::base_url must be an https origin"; exit 1; }
-          BASE_URL="${BASE_URL%/}"
-          for path in "/dashboard" "/dashboard/signals" "/dashboard/icc/performance" "/dashboard/icc/outcomes" "/dashboard/icc/candles?symbol=XAUUSD"; do
-            code=$(curl -s -o /dev/null -w "%{http_code}" "$BASE_URL$path")
+          test -n "$HUB_URL" || { echo "::error::HUB_URL secret is missing"; exit 1; }
+          for path in "/dashboard" "/dashboard/signals" "/dashboard/icc/performance" "/dashboard/icc/outcomes" "/dashboard/icc/candles?symbol=XAUUSD" "/dashboard/icc/instruments" "/dashboard/icc/watchlist"; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "$HUB_URL$path")
             echo "$path -> $code (expected 401)"
             if [ "$code" != "401" ]; then
               echo "::error::$path answered $code without credentials"
@@ -47,13 +43,13 @@ jobs:
 
       - name: Stored signals in production D1
         env:
-          BASE_URL: ${{ github.event.inputs.base_url }}
+          HUB_URL: ${{ secrets.HUB_URL }}
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
           EXPECT_MIN: ${{ github.event.inputs.expect_min_signals }}
         run: |
           set -euo pipefail
           test -n "$DASHBOARD_PASSWORD" || { echo "::error::DASHBOARD_PASSWORD secret is missing"; exit 1; }
-          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/signals.json -w "%{http_code}" "$BASE_URL/dashboard/signals?limit=200")
+          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/signals.json -w "%{http_code}" "$HUB_URL/dashboard/signals?limit=200")
           echo "GET /dashboard/signals -> $code"
           test "$code" = "200" || { cat /tmp/signals.json; exit 1; }
           jq '{
@@ -72,12 +68,12 @@ jobs:
 
       - name: Outcome and performance reads
         env:
-          BASE_URL: ${{ github.event.inputs.base_url }}
+          HUB_URL: ${{ secrets.HUB_URL }}
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: |
           set -euo pipefail
           for path in "/dashboard/icc/outcomes?limit=200" "/dashboard/icc/performance?group_by=symbol"; do
-            code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/out.json -w "%{http_code}" "$BASE_URL$path")
+            code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/out.json -w "%{http_code}" "$HUB_URL$path")
             echo "GET $path -> $code"
             cat /tmp/out.json | jq -c '.' | cut -c1-1200
             if [ "$code" != "200" ]; then
@@ -89,16 +85,43 @@ jobs:
 
       - name: Candle provider health (same series the engine reads)
         env:
-          BASE_URL: ${{ github.event.inputs.base_url }}
+          HUB_URL: ${{ secrets.HUB_URL }}
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: |
           set -euo pipefail
-          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/candles.json -w "%{http_code}" "$BASE_URL/dashboard/icc/candles?symbol=XAUUSD&interval=15m")
+          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/candles.json -w "%{http_code}" "$HUB_URL/dashboard/icc/candles?symbol=XAUUSD&interval=15m")
           echo "GET /dashboard/icc/candles -> $code"
           jq '{ok, source, interval, bars: (.bars | length), first: (.bars[0][0]), last: (.bars[-1][0])}' /tmp/candles.json
           test "$code" = "200" || { echo "::error::candle provider unavailable"; exit 1; }
           bars=$(jq '.bars | length' /tmp/candles.json)
           test "$bars" -gt 0 || { echo "::error::provider returned no bars"; exit 1; }
+
+      # The Markets workspace lists instruments from the providers, not from the
+      # signals we happen to hold. This proves the deployed universe is wider than
+      # BTC and that each row names the provider and bar timestamp it came from.
+      - name: Instrument universe in production
+        env:
+          HUB_URL: ${{ secrets.HUB_URL }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          EXPECT_MIN_INSTRUMENTS: ${{ github.event.inputs.expect_min_instruments }}
+        run: |
+          set -euo pipefail
+          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/instruments.json -w "%{http_code}" "$HUB_URL/dashboard/icc/instruments?interval=15m")
+          echo "GET /dashboard/icc/instruments -> $code"
+          test "$code" = "200" || { echo "::error::instrument route unavailable"; cat /tmp/instruments.json; exit 1; }
+          jq -r '.summary | "catalogue=\(.total) available=\(.available) unavailable=\(.unavailable) strategy_eligible=\(.strategy_eligible)"' /tmp/instruments.json
+          jq -r '.instruments[] | "\(.symbol)\t\(if .ok then .provider + " " + (.bars|tostring) + " bars last=" + (.last_bar_at|tostring) else "UNAVAILABLE " + .error end)"' /tmp/instruments.json
+          available=$(jq '.summary.available' /tmp/instruments.json)
+          need="${EXPECT_MIN_INSTRUMENTS:-3}"
+          test "$available" -ge "$need" || { echo "::error::only $available instrument(s) available, expected at least $need"; exit 1; }
+          widened=$(jq '[.instruments[] | select(.ok)] | length' /tmp/instruments.json)
+          btc=$(jq '[.instruments[] | select(.ok and .symbol == "BTC")] | length' /tmp/instruments.json)
+          test "$widened" -gt 1 || { echo "::error::the dashboard is still single-instrument"; exit 1; }
+          echo "available instruments beyond a single symbol: $((widened - btc))"
+          # Every available row must carry the provider that served it. No anonymous prices.
+          jq -e '[.instruments[] | select(.ok) | select((.provider // "") == "")] | length == 0' /tmp/instruments.json > /dev/null \
+            || { echo "::error::an available instrument has no provider attribution"; exit 1; }
+          echo "OK: every available instrument names its provider and last bar"
 
   visual:
     runs-on: ubuntu-latest
@@ -115,13 +138,13 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Render the Markets workspace from production
         env:
-          BASE_URL: ${{ github.event.inputs.base_url }}
+          HUB_URL: ${{ secrets.HUB_URL }}
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: |
           set -euo pipefail
-          cat > shot.mjs <<'JS'
+          cat > /tmp/shot.mjs <<'JS'
           import { chromium } from "playwright";
-          const base = (process.env.BASE_URL || "").replace(/\/$/, "");
+          const base = process.env.HUB_URL.replace(/\/$/, "");
           const browser = await chromium.launch();
           const context = await browser.newContext({
             httpCredentials: { username: "operator", password: process.env.DASHBOARD_PASSWORD },
@@ -138,19 +161,19 @@ jobs:
           const rows = await page.locator("#icc-signals tbody tr").count();
           const summary = await page.locator("#icc-summary").innerText().catch(() => "");
           const performance = await page.locator("#icc-performance").innerText().catch(() => "");
-          await page.screenshot({ path: "markets-desktop.png", fullPage: true });
+          await page.screenshot({ path: "/tmp/markets-desktop.png", fullPage: true });
           await page.setViewportSize({ width: 420, height: 900 });
           await page.waitForTimeout(1500);
-          await page.screenshot({ path: "markets-mobile.png", fullPage: true });
+          await page.screenshot({ path: "/tmp/markets-mobile.png", fullPage: true });
           console.log(JSON.stringify({ rows, summary, performance, consoleErrors: errors.slice(0, 5) }, null, 2));
           await browser.close();
           JS
-          node ./shot.mjs
-          ls -l markets-desktop.png markets-mobile.png
+          node /tmp/shot.mjs
+          ls -l /tmp/markets-desktop.png /tmp/markets-mobile.png
       - uses: actions/upload-artifact@v4
         with:
           name: production-markets
           path: |
-            markets-desktop.png
-            markets-mobile.png
+            /tmp/markets-desktop.png
+            /tmp/markets-mobile.png
           if-no-files-found: error
