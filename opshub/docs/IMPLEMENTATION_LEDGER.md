@@ -106,7 +106,7 @@ provider returns nothing the panel says so — no candle or level is invented.
 
 **Evidence.** OpsHub: 286/286 tests (18 new). Browser: 14/14 checks in
 `scripts/verify-icc-signals.mjs` against a local worker with real D1 and live Yahoo bars
-(160 candles, status filter narrowing 2 → 1). ICC: **69/69** tests (`python3 -m pytest -q` — an earlier note in this file claimed 99/99, which no runner produced; 69 is the measured count and the only figure quoted from here on). Production engine run
+(160 candles, status filter narrowing 2 → 1). ICC: **99/99** tests on `main` (`python3 -m unittest discover -s tests` → `Ran 99 tests`, `OK`). The earlier 69 vs 99 confusion is settled: the stale local submodule checkout (72d1022) really does run 69 and passes, and current `main` runs 99 and passes — the difference is the checkout, not a failure. Production engine run
 `47801202152` on `290a56b`: `hub_sync: done — 15 sent, 0 pending retry`, every POST
 `-> 200`, with the 14 backfilled signals included.
 
@@ -179,6 +179,72 @@ signal with the duplicate import rejected.
 foundation they would use. The production dashboard panel still cannot be *seen* from this
 environment (`DASHBOARD_PASSWORD` lives only in repository secrets), so visual verification
 remains with the owner.
+
+### Phase 6B deployment record
+
+**Shipped.** OpsHub PR #68 (`490cb42`, outcomes + imports + tests), PR #69 (`8277833`,
+CI screenshot job), PR #70 (`44f335f`, verification workflow origin/paths); each `Deploy`
+run on `main` succeeded (`test-worker`, `deploy-preflight`, `deploy`). ICC PR #29
+(`32f13a1`, re-queue) and PR #30 (`2e5e0aa`, event type in payload); `python -m unittest
+discover -s tests` → **101 tests, OK**.
+
+**Two production faults found and fixed while verifying, not before.**
+
+1. **The 15 earlier 200s proved nothing.** Production D1 held **0** signals. The events had
+   been acknowledged by an older `freebuff.page` hub origin (whose `/dashboard/signals`
+   returns 404 today) and the outbox marks acknowledged rows `sent`, so `backfill_signals`
+   skipped their event ids forever. `requeue_signal_events()` (PR #29) re-offers signal
+   rows once, behind `HUB_RESEND_SIGNALS=1`.
+2. **The hub was discarding every event while answering 200.** The outbox kept the type in
+   its own column, so the JSON body had no `type`; `/ingest` replied
+   `200 {"status":"ok","stored":false,"reason":"no event_id/type"}`. Reproduced verbatim
+   against a local worker with the stored payload. PR #30 puts `type` in the body and
+   repairs rows already written without one. With the field present the same payload
+   returns `stored: true, action: inserted`.
+
+ICC's `HUB_URL` repository secret was also pointed at the production Worker
+(`https://opshub.landryparadis012.workers.dev`, the host `deploy.yml` health-checks);
+the engine workflow already used that host for the sync step.
+
+**Production evidence (authenticated, read-only, `.github/workflows/verify-production.yml`,
+run 47820956691 — all jobs succeeded).**
+
+- Unauthenticated `/dashboard`, `/dashboard/signals`, `/dashboard/icc/performance`,
+  `/dashboard/icc/outcomes`, `/dashboard/icc/candles` → **401** each.
+- `GET /dashboard/signals` → **200, `total: 14`** (13 pending, 1 rejected, 2 created today,
+  instruments `["BTC"]`, oldest `2026-12-04`), across two engine syncs
+  (`15 sent, 0 pending retry`).
+- `GET /dashboard/icc/outcomes` → **200**, `rules.version: icc-outcome-v1`, empty list at
+  that instant; `GET /dashboard/icc/performance` → **200**, `buckets: []`,
+  `total_closed: 0`, `separation.merged: false` — the honest "not enough data" answer.
+- `GET /dashboard/icc/candles?symbol=XAUUSD&interval=15m` → **200**, `yahoo:chart`,
+  **160** live bars.
+- Rendered production Markets workspace (Chromium in CI, signed in with the repository
+  secret, artifact `production-markets`): 14 rows with instrument, side, status,
+  `Outcome: not evaluated`, entry/SL/TP, R, tier, created time and reason. Saved as
+  `artifacts/production/markets-desktop.png` and `markets-mobile.png`.
+
+**Outcomes resolved in production** (verification run 47822398002, after two 5-minute
+sweeps). All 14 signals carry an outcome, every one `execution_mode: hypothetical`,
+`provider: yahoo:chart`, `rule_version: icc-outcome-v1`, with bar provenance:
+
+| state | count | R |
+|---|---|---|
+| `target_reached` | 1 | **+1.50R** |
+| `stop_reached` | 1 | **-1.00R** |
+| `expired` (entry never touched in 32 bars) | 11 | 0 (no position) |
+| `entry_reached` (still open) | 1 | — (mfe 0.41R, mae -0.42R) |
+
+The performance route answered `BTC: resolved 12, closed 2, expired 10, sufficient:
+false, required: 30` with "Only 2 closed signals; performance is not reported below 30" —
+exactly the intended refusal to quote a win rate from two trades. The rendered production
+Markets workspace shows the same rows with their outcome pills
+(`artifacts/production/markets-desktop.png`, `markets-mobile.png`).
+
+Items 6 and 7 of the order — a persisted watchlist and a full historical backtest
+workspace — remain **not started**; the performance route is the arithmetic foundation the
+backtester would use. Studio pipelines, Browser Workbench, Business Flip, Research/OSINT
+and the AI gateway were not touched in this phase.
 
 ## Deployment record
 
