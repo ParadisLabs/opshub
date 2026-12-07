@@ -74,6 +74,51 @@ It was therefore not merged; its social module and browser runner were ported on
 | `node scripts/verify-dashboard.mjs` (1440×900, 834×1112, 390×844) | 54 checks, 0 failed, 0 console errors |
 | Backend curl against `wrangler dev` + local D1 | `401` unauthenticated; slot created `awaiting_authorization`; `/social/authorize` `503 provider_not_configured`; `/social/publishing-target` `409 no_connected_account` |
 
+## Phase 6A — ICC signals in OpsHub (2026-12-07)
+
+**The gap.** ICC generated a setup, stored it in its own SQLite ledger and sent it to
+Telegram. Nothing else ever received it: `/ingest` carried only `trade.opened` and
+`trade.closed`, and the dashboard's Markets view reported workflow telemetry alone.
+
+**Two independent faults, both fixed.**
+
+1. The engine never emitted signals. `record_signal` now queues the same setup into the
+   durable outbox that `hub_sync` already drains, one row per setup+status, so a repeated
+   scan cannot duplicate it and a failed send is retried on the next run (PR #25).
+   `hub_sync` also backfills the last 14 days of ledger rows whose event id is absent,
+   capped at 25 per run (PR #26).
+2. **Every sync had been silently rejected.** Production answers `403` to the default
+   `Python-urllib` User-Agent before the signature is checked. Measured against the live
+   worker: `Python-urllib/3.11` → 403; `ICC-Engine/1.1`, `OpsHub-Sync/1.0`,
+   `python-requests/2.31.0`, `aiohttp`, an empty agent and any browser agent → 401 (the
+   app's own signature check). `hub_sync` and `hub_acks` now identify themselves (PR #27).
+
+**Hub side.** `worker/signals.js` stores signals in `icc_signals` + `icc_signal_events`.
+Status only advances (pending → rejected/dismissed/opened → closed), so a replayed
+`pending` cannot reopen a closed signal, and re-delivery never creates a second row. A
+malformed payload is refused, not guessed at. `GET /dashboard/signals` and
+`GET /dashboard/icc/candles` sit behind the same Basic gate as every other panel.
+
+**Dashboard.** The Markets workspace lists stored signals, filters by status and
+instrument, opens a detail view, and plots the provider candles the setup came from with
+entry/stop/target lines and a signal marker. Three timeframes are switchable. When the
+provider returns nothing the panel says so — no candle or level is invented.
+
+**Evidence.** OpsHub: 286/286 tests (18 new). Browser: 14/14 checks in
+`scripts/verify-icc-signals.mjs` against a local worker with real D1 and live Yahoo bars
+(160 candles, status filter narrowing 2 → 1). ICC: 99/99 tests. Production engine run
+`47801202152` on `290a56b`: `hub_sync: done — 15 sent, 0 pending retry`, every POST
+`-> 200`, with the 14 backfilled signals included.
+
+**Not verified.** The rendered production panel itself: `/dashboard` is behind
+`DASHBOARD_PASSWORD`, which this environment does not hold. The stored rows behind it are
+confirmed by the 200 responses and by the local end-to-end run, not by reading production
+D1 directly.
+
+**Still research-only.** A signal is not an executed trade. Live execution, broker
+connection and order placement remain disabled; no outcome is inferred unless the engine
+itself recorded one.
+
 ## Deployment record
 
 - Merged PR #64 into `main` at `5e154aa` (2026-12-06). The repository's own `Deploy`
