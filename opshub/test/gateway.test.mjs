@@ -90,7 +90,7 @@ describe("AI provider gateway", () => {
       });
       assert.equal(result.ok, true);
       assert.equal(result.provider, "gemini");
-      assert.equal(result.model, "gemini-3.5-flash-lite");
+      assert.equal(result.model, "gemini-flash-lite-latest");
       assert.equal(result.text, "OK");
       assert.equal(result.fallback_used, false);
     } finally { restore(); }
