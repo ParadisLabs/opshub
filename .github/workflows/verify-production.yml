@@ -1,0 +1,91 @@
+name: Verify production (read-only)
+
+# Authenticated, read-only evidence from the live Worker. It never writes, never
+# evaluates an outcome and never dispatches a job — it only proves what the
+# deployed D1 store actually holds, using the same Basic gate the dashboard uses.
+
+on:
+  workflow_dispatch:
+    inputs:
+      expect_min_signals:
+        description: Minimum number of stored signals for the check to pass
+        required: false
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Protected routes stay closed without credentials
+        env:
+          HUB_URL: ${{ secrets.HUB_URL }}
+        run: |
+          set -euo pipefail
+          test -n "$HUB_URL" || { echo "::error::HUB_URL secret is missing"; exit 1; }
+          for path in "/dashboard" "/dashboard/signals" "/dashboard/icc/performance" "/dashboard/icc/outcomes" "/dashboard/icc/candles?symbol=XAUUSD"; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "$HUB_URL$path")
+            echo "$path -> $code (expected 401)"
+            if [ "$code" != "401" ]; then
+              echo "::error::$path answered $code without credentials"
+              exit 1
+            fi
+          done
+
+      - name: Stored signals in production D1
+        env:
+          HUB_URL: ${{ secrets.HUB_URL }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          EXPECT_MIN: ${{ github.event.inputs.expect_min_signals }}
+        run: |
+          set -euo pipefail
+          test -n "$DASHBOARD_PASSWORD" || { echo "::error::DASHBOARD_PASSWORD secret is missing"; exit 1; }
+          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/signals.json -w "%{http_code}" "$HUB_URL/dashboard/signals?limit=200")
+          echo "GET /dashboard/signals -> $code"
+          test "$code" = "200" || { cat /tmp/signals.json; exit 1; }
+          jq '{
+            summary,
+            count: (.signals | length),
+            with_outcome: ([.signals[] | select(.outcome_state != null)] | length),
+            statuses: (.signals | group_by(.status) | map({ (.[0].status): length }) | add),
+            instruments: (.signals | map(.symbol) | unique),
+            oldest_created_at: (.signals | map(.created_at) | min),
+            newest_created_at: (.signals | map(.created_at) | max),
+            signal_ids: [.signals[] | .signal_id]
+          }' /tmp/signals.json
+          count=$(jq '.signals | length' /tmp/signals.json)
+          echo "stored signals: $count (minimum $EXPECT_MIN)"
+          test "$count" -ge "$EXPECT_MIN" || { echo "::error::fewer stored signals than expected"; exit 1; }
+
+      - name: Outcome and performance reads
+        env:
+          HUB_URL: ${{ secrets.HUB_URL }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for path in "/dashboard/icc/outcomes?limit=200" "/dashboard/icc/performance?group_by=symbol"; do
+            code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/out.json -w "%{http_code}" "$HUB_URL$path")
+            echo "GET $path -> $code"
+            cat /tmp/out.json | jq -c '.' | cut -c1-1200
+            if [ "$code" != "200" ]; then
+              echo "::error::$path answered $code"
+              exit 1
+            fi
+          done
+          jq '{rule_version, buckets: (.hypothetical.buckets // []), separation}' /tmp/out.json
+
+      - name: Candle provider health (same series the engine reads)
+        env:
+          HUB_URL: ${{ secrets.HUB_URL }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/candles.json -w "%{http_code}" "$HUB_URL/dashboard/icc/candles?symbol=XAUUSD&interval=15m")
+          echo "GET /dashboard/icc/candles -> $code"
+          jq '{ok, source, interval, bars: (.bars | length), first: (.bars[0][0]), last: (.bars[-1][0])}' /tmp/candles.json
+          test "$code" = "200" || { echo "::error::candle provider unavailable"; exit 1; }
+          bars=$(jq '.bars | length' /tmp/candles.json)
+          test "$bars" -gt 0 || { echo "::error::provider returned no bars"; exit 1; }

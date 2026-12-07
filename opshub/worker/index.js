@@ -58,6 +58,16 @@ import {
   summariseSignals,
   fetchCandles,
 } from "./signals.js";
+import {
+  ensureOutcomeTables,
+  evaluateOpenSignals,
+  getOutcome,
+  importTrades,
+  listOutcomes,
+  listTrades,
+  summarisePerformance,
+  OUTCOME_RULES,
+} from "./signal_outcomes.js";
 import { connections } from "./connections.js";
 import {
   ensureSocialTables,
@@ -628,6 +638,9 @@ async function _ensureTables(db) {
   // ICC signals: the dashboard copy of every setup the engine already sent to
   // Telegram. Additive; an environment without rows simply shows none.
   await ensureSignalTables(db);
+  // Signal outcomes, outcome history and imported fills: additive tables, so a
+  // database that predates them simply starts empty.
+  await ensureOutcomeTables(db);
   for (const [column, type] of [["owner_message", "TEXT"], ["decided_by", "TEXT"], ["decided_at", "INTEGER"]]) {
     const info = await db.prepare("PRAGMA table_info(platform_posts)").all();
     if (!(info.results || []).some((row) => row.name === column)) {
@@ -3063,7 +3076,21 @@ app.post("/sweep", async (ctx) => {
       } else icc = "no_token";
     } catch (e) { icc = "error:" + String(e).slice(0, 40); }
 
-    return ctx.json({ status: "ok", global_stop: await globalStopEnabled(ctx.env.DB), due: rows.length, fired, alerts, post, fails: fails.found, icc, scheduled });
+    // Signal outcomes advance on the same 5-minute sweep. Non-fatal on purpose:
+    // a candle provider outage must never break reminders or alerts.
+    let outcomes = { evaluated: 0, failures: 0 };
+    try {
+      const outcomeRun = await evaluateOpenSignals(ctx.env.DB, { fetchCandles }, { limit: 4 });
+      outcomes = {
+        evaluated: outcomeRun.evaluated.length,
+        failures: outcomeRun.failures.length,
+        rule_version: outcomeRun.rule_version,
+      };
+    } catch (e) {
+      outcomes = { error: String(e).slice(0, 80) };
+    }
+
+    return ctx.json({ status: "ok", global_stop: await globalStopEnabled(ctx.env.DB), due: rows.length, fired, alerts, post, fails: fails.found, icc, scheduled, outcomes });
   } catch (e) {
     console.error("Sweep error:", e);
     return ctx.json({ error: String(e).slice(0, 200) }, 500);
@@ -3966,6 +3993,118 @@ app.get("/dashboard/icc/candles", async (ctx) => {
   if (!symbol) return ctx.json({ error: "symbol is required" }, 400);
   const result = await fetchCandles(symbol, interval);
   return ctx.json(result, result.ok ? 200 : 502);
+});
+
+// ---------------- ICC signal outcomes ----------------
+// Outcomes are derived from the same public candle series the chart shows, by
+// the versioned rules in worker/signal_outcomes.js. This route never takes a
+// trade, never contacts a broker and never writes an outcome it cannot prove
+// from bars.
+app.post("/dashboard/icc/outcomes/evaluate", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (e) { body = {}; }
+  try {
+    await ensureTables(ctx.env.DB);
+    const result = await evaluateOpenSignals(
+      ctx.env.DB,
+      { fetchCandles },
+      { limit: body.limit || ctx.req.query("limit") }
+    );
+    return ctx.json({ ...result, rules: OUTCOME_RULES }, result.ok ? 200 : 503);
+  } catch (e) {
+    return ctx.json({ error: "Outcome evaluation failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+app.get("/dashboard/icc/outcomes", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const signalId = String(ctx.req.query("signal_id") || "");
+  try {
+    await ensureTables(ctx.env.DB);
+    if (signalId) {
+      const detail = await getOutcome(ctx.env.DB, signalId);
+      return ctx.json({ signal_id: signalId, ...detail, rules: OUTCOME_RULES });
+    }
+    const rows = await listOutcomes(ctx.env.DB, {
+      mode: ctx.req.query("mode") || "hypothetical",
+      state: ctx.req.query("state") || undefined,
+      limit: ctx.req.query("limit"),
+    });
+    return ctx.json({ outcomes: rows, rules: OUTCOME_RULES });
+  } catch (e) {
+    return ctx.json({ error: "Outcome read failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+// Performance is only reported once a bucket has enough closed outcomes. Below
+// that threshold the route says so instead of quoting a number from 3 trades.
+app.get("/dashboard/icc/performance", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const groupBy = String(ctx.req.query("group_by") || "symbol");
+  try {
+    await ensureTables(ctx.env.DB);
+    const hypothetical = await listOutcomes(ctx.env.DB, { mode: "hypothetical", limit: 1000 });
+    const paper = await listTrades(ctx.env.DB, { mode: "paper", limit: 1000 });
+    const broker = await listTrades(ctx.env.DB, { mode: "broker", limit: 1000 });
+    const asClosed = (trades) =>
+      trades.map((t) => ({ state: "closed", r_multiple: t.r_multiple, symbol: t.symbol, exit_at: t.closed_at }));
+    return ctx.json({
+      generated_at: nowSec(),
+      group_by: groupBy,
+      rules: OUTCOME_RULES,
+      hypothetical: summarisePerformance(hypothetical, { groupBy }),
+      paper: summarisePerformance(asClosed(paper), { groupBy }),
+      broker: summarisePerformance(asClosed(broker), { groupBy }),
+      separation: {
+        hypothetical: "derived from public candles by versioned rules; no order exists",
+        paper: paper.length,
+        broker: broker.length,
+        merged: false,
+      },
+      note: "Hypothetical, paper and broker results are separate populations and are never combined into one statistic.",
+    });
+  } catch (e) {
+    return ctx.json({ error: "Performance read failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+app.post("/dashboard/icc/trades/import", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (e) { return ctx.json({ error: "JSON body expected" }, 400); }
+  try {
+    await ensureTables(ctx.env.DB);
+    const result = await importTrades(ctx.env.DB, body);
+    return ctx.json(result, result.ok ? 200 : 400);
+  } catch (e) {
+    return ctx.json({ error: "Trade import failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+app.get("/dashboard/icc/trades", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    await ensureTables(ctx.env.DB);
+    const rows = await listTrades(ctx.env.DB, {
+      mode: ctx.req.query("mode") || undefined,
+      signal_id: ctx.req.query("signal_id") || undefined,
+      limit: ctx.req.query("limit"),
+    });
+    return ctx.json({ trades: rows, count: rows.length });
+  } catch (e) {
+    return ctx.json({ error: "Trade read failed: " + String(e).slice(0, 160) }, 500);
+  }
 });
 
 app.post("/dashboard/icc/run", async (ctx) => {
