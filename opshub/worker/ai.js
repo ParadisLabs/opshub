@@ -21,7 +21,7 @@ export const AI_PROVIDERS = {
     // on one model is not a provider failure. Gemini retired 2.x Flash for new
     // keys (HTTP 404 "no longer available to new users"), so the current Flash
     // Lite models go first and the older ones stay as a last resort.
-    models: ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash"],
+    models: ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"],
     kind: "gemini",
     // Gemini key formats differ by issuance path (a working key here does not
     // start with AIza), so no prefix is asserted: a false mismatch would send
