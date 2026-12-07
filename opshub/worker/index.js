@@ -50,6 +50,14 @@ import {
   verifyMediaProviders,
 } from "./media.js";
 import { registerFileRoutes } from "./files.js";
+import {
+  ensureSignalTables,
+  ingestSignalEvent,
+  isSignalEvent,
+  listSignals,
+  summariseSignals,
+  fetchCandles,
+} from "./signals.js";
 import { connections } from "./connections.js";
 import {
   ensureSocialTables,
@@ -617,6 +625,9 @@ async function _ensureTables(db) {
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_research_sources_job ON research_sources(job_id)").run();
   // Media library: search cache, deduplicated assets and R2 staging records.
   await ensureMediaTables(db);
+  // ICC signals: the dashboard copy of every setup the engine already sent to
+  // Telegram. Additive; an environment without rows simply shows none.
+  await ensureSignalTables(db);
   for (const [column, type] of [["owner_message", "TEXT"], ["decided_by", "TEXT"], ["decided_at", "INTEGER"]]) {
     const info = await db.prepare("PRAGMA table_info(platform_posts)").all();
     if (!(info.results || []).some((row) => row.name === column)) {
@@ -3088,6 +3099,17 @@ app.post("/ingest", async (ctx) => {
       return ctx.json(rateLimitBody(ingestLimit, "ingest"), 429, { "retry-after": String(ingestLimit.retry_after_s) });
     }
     const r = await storeEvent(ctx.env.DB, body);
+    // A signal is a first-class record, not just an audit row: it is stored in
+    // its own table so the dashboard can list, filter and chart it even when the
+    // engine's ephemeral runner is gone.
+    let signal = null;
+    if (isSignalEvent(body.type)) {
+      try {
+        signal = await ingestSignalEvent(ctx.env.DB, body);
+      } catch (e) {
+        signal = { action: "error", error: String(e).slice(0, 120) };
+      }
+    }
     await recordJob(ctx.env.DB, {
       job_id: body.event_id || `${body.type}:${body.repo || body.channel_name || body.source || "hub"}`,
       service: body.repo || body.channel_name || body.source || "hub",
@@ -3095,7 +3117,7 @@ app.post("/ingest", async (ctx) => {
       status: r.stored ? "recorded" : "duplicate",
       detail: JSON.stringify(body).slice(0, 500),
     });
-    return ctx.json({ status: "ok", event: body.type, ...r }, 200);
+    return ctx.json({ status: "ok", event: body.type, ...r, ...(signal ? { signal } : {}) }, 200);
   } catch (e) {
     console.error("Ingest error:", e);
     return ctx.json({ error: "internal error" }, 500);
@@ -3903,6 +3925,47 @@ app.post("/dashboard/workflows/:repo/:runId/retry", async (ctx) => {
   } catch (error) {
     return ctx.json({ error: "Workflow retry failed: " + String(error).slice(0, 160) }, 502);
   }
+});
+
+// Every setup the engine already sent to Telegram, plus its outcome once the
+// engine records one. Read-only: this route cannot emit, take or close a signal.
+app.get("/dashboard/signals", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    await ensureTables(ctx.env.DB);
+    const rows = await listSignals(ctx.env.DB, {
+      limit: Number(ctx.req.query("limit")) || 50,
+      symbol: ctx.req.query("symbol") || undefined,
+      status: ctx.req.query("status") || undefined,
+    });
+    return ctx.json({
+      generated_at: nowSec(),
+      summary: summariseSignals(rows),
+      signals: rows,
+      delivery: {
+        telegram: { configured: !!String(ctx.env.TELEGRAM_BOT_TOKEN || "").trim(), channel: "engine" },
+        dashboard: { configured: true, store: "d1:icc_signals" },
+      },
+      note: "Research and shadow records only. A signal is not an executed trade and no live order exists.",
+    });
+  } catch (e) {
+    return ctx.json({ error: "Signal read failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+// Candles for the instrument a signal was derived from, read from the same
+// keyless provider chain the engine uses. A provider failure is reported as a
+// failure — the chart never fills the gap with invented prices.
+app.get("/dashboard/icc/candles", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const symbol = String(ctx.req.query("symbol") || "").toUpperCase();
+  const interval = String(ctx.req.query("interval") || "15m");
+  if (!symbol) return ctx.json({ error: "symbol is required" }, 400);
+  const result = await fetchCandles(symbol, interval);
+  return ctx.json(result, result.ok ? 200 : 502);
 });
 
 app.post("/dashboard/icc/run", async (ctx) => {
