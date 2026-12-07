@@ -106,7 +106,7 @@ provider returns nothing the panel says so — no candle or level is invented.
 
 **Evidence.** OpsHub: 286/286 tests (18 new). Browser: 14/14 checks in
 `scripts/verify-icc-signals.mjs` against a local worker with real D1 and live Yahoo bars
-(160 candles, status filter narrowing 2 → 1). ICC: 99/99 tests. Production engine run
+(160 candles, status filter narrowing 2 → 1). ICC: **69/69** tests (`python3 -m pytest -q` — an earlier note in this file claimed 99/99, which no runner produced; 69 is the measured count and the only figure quoted from here on). Production engine run
 `47801202152` on `290a56b`: `hub_sync: done — 15 sent, 0 pending retry`, every POST
 `-> 200`, with the 14 backfilled signals included.
 
@@ -118,6 +118,67 @@ D1 directly.
 **Still research-only.** A signal is not an executed trade. Live execution, broker
 connection and order placement remain disabled; no outcome is inferred unless the engine
 itself recorded one.
+
+## Phase 6B — signal outcomes, performance and broker import
+
+**Question answered:** what happened after the alert. Every answer is derived from the
+same public candle series the chart already shows, by rules that are written down,
+versioned (`icc-outcome-v1`) and testable.
+
+**Rules (`worker/signal_outcomes.js`).** Only bars that open strictly after the signal's
+`created_at` are eligible, so the bar the setup was derived from can never be used as
+evidence. A fill is modelled at the signal's own entry price, and the direction it fills
+from comes from the reference bar's close (a pullback entry fills on a dip, a breakout
+entry fills on a push). The entry bar is excluded from exit checks because intrabar order
+is unknown; a bar that touches both stop and target resolves as a **stop** and is flagged
+`ambiguous`. A setup that is never filled inside its entry window **expires**; one that
+closes beyond its stop before the fill is **invalidated** with no position and no P&L. A
+position still open at the hold limit is **closed** at the last close. Missed targets are
+never back-filled.
+
+**States.** `pending → entry_reached → target_reached | stop_reached | expired |
+invalidated | closed`. Terminal states are final: re-evaluation returns `preserved` and
+never rewrites a closed outcome. Every state change appends to
+`icc_signal_outcome_events`, so the history is auditable, and `icc_signals.status` mirrors
+the same fact (`opened` on fill, `closed` on resolution). Each outcome stores provider,
+interval, bar count, first/last bar, rule version and fetch time as provenance.
+
+**Performance (`GET /dashboard/icc/performance`).** Buckets by instrument. A bucket is
+only reported when it holds at least **30** closed outcomes; below that the route returns
+`sufficient: false`, the sample count and the requirement — never a win rate computed
+from three trades. Expired and invalidated signals are counted but excluded from return
+statistics.
+
+**Populations are separate.** `hypothetical` (derived here), `paper` and `broker`
+(imported fills) are stored with an explicit `execution_mode` and are reported in separate
+blocks; the response states `merged: false` and nothing in the code combines them.
+
+**Broker import (`POST /dashboard/icc/trades/import`).** MT5 and cTrader CSV/TSV/HTML
+exports are parsed through a header-alias map (repeated `Price`/`Time` columns are read as
+open then close). A fill is reconciled to a signal by ticket-stamped id or by the nearest
+signal on the same instrument and side within ±30 minutes; an unmatched fill is kept as
+`unmatched_signal` rather than force-fitted. A duplicate ticket is not imported twice, and
+`mode: live` is refused — this route records fills, it never places or closes an order.
+
+**Dashboard.** The Markets workspace gained an `Outcome` column, outcome fields with
+evidence in the signal detail, an `Evaluate outcomes` action, and a performance strip that
+prints "N/30 closed needed for a rate" until the sample is real. The 5-minute `/sweep`
+now advances outcomes for up to four signals, non-fatally: a provider outage can never
+break reminders or alerts.
+
+**Evidence.** OpsHub **313/313** tests (27 new in `test/signal_outcomes.test.mjs`) and ICC
+**69/69**. Local end-to-end against the real Worker, real D1 and live Yahoo bars: **18/18**
+checks in `scripts/verify-signal-outcomes.mjs` — 160 real bars, a stored signal evaluated
+to `entry_reached`, a second signal resolved to `target_reached` at **+1.00R** with
+`provider: yahoo:chart`, the terminal record surviving re-evaluation unchanged, a
+performance bucket correctly reported as insufficient, and an MT5 export reconciled to its
+signal with the duplicate import rejected.
+
+**Not done in this phase.** A full historical backtest workspace and a persisted watchlist
+(item 6/7 of the order) are **not** implemented; the performance route is the arithmetic
+foundation they would use. The production dashboard panel still cannot be *seen* from this
+environment (`DASHBOARD_PASSWORD` lives only in repository secrets), so visual verification
+remains with the owner.
 
 ## Deployment record
 

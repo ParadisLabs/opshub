@@ -232,19 +232,24 @@ export async function listSignals(db, opts = {}) {
   const where = [];
   const binds = [];
   if (opts.symbol) {
-    where.push("symbol = ?");
+    where.push("s.symbol = ?");
     binds.push(String(opts.symbol).toUpperCase());
   }
   if (opts.status) {
-    where.push("status = ?");
+    where.push("s.status = ?");
     binds.push(String(opts.status).toLowerCase());
   }
+  // The outcome is joined in, not merged: a signal without an evaluated
+  // outcome keeps reading as null rather than as an implied result.
   const sql =
-    "SELECT signal_id, symbol, direction, timeframe, entry, sl, tp, tp_r, tier, quality, momentum," +
-    " session, regime, status, reason, source, source_ts, created_at, updated_at, revision" +
-    " FROM icc_signals" +
+    "SELECT s.signal_id, s.symbol, s.direction, s.timeframe, s.entry, s.sl, s.tp, s.tp_r, s.tier," +
+    " s.quality, s.momentum, s.session, s.regime, s.status, s.reason, s.source, s.source_ts," +
+    " s.created_at, s.updated_at, s.revision," +
+    " o.state AS outcome_state, o.r_multiple AS outcome_r, o.exit_at AS outcome_exit_at," +
+    " o.exit_reason AS outcome_reason, o.execution_mode AS outcome_mode" +
+    " FROM icc_signals s LEFT JOIN icc_signal_outcomes o ON o.signal_id = s.signal_id" +
     (where.length ? " WHERE " + where.join(" AND ") : "") +
-    " ORDER BY created_at DESC, revision DESC LIMIT ?";
+    " ORDER BY s.created_at DESC, s.revision DESC LIMIT ?";
   const res = await db.prepare(sql).bind(...binds, limit).all();
   const rows = res.results || [];
   return rows.map((row) => {
