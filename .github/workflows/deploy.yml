@@ -334,6 +334,9 @@ jobs:
           require_marker 'id="connections"'
           require_marker 'id="connections-summary"'
           require_marker 'id="icc-run"'
+          require_marker 'id="notif-workspaces"'
+          require_marker 'renderNotifWorkspaces'
+          require_marker 'unread_by_workspace'
           data_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 120 \
             --output /tmp/opshub-dashboard.json --write-out '%{http_code}' \
             -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/data")" || {
@@ -481,6 +484,42 @@ jobs:
             list = await call("/dashboard/schedules");
             expect(!(list.data.schedules || []).some((s) => s.id === id), "Deleted schedule is still listed");
             console.log("Scheduler create/list/pause/resume/run/delete passed against production D1.");
+
+            // ---- Notification feed: persisted, deduplicated and workspace-routed ----
+            const feed = await call("/dashboard/notifications?limit=50");
+            expect(feed.status === 200, "Notification feed returned HTTP " + feed.status);
+            expect(Array.isArray(feed.data.notifications), "Notification feed has no list");
+            expect(Number.isInteger(feed.data.unread) && feed.data.unread >= 0,
+              "Notification feed has no unread count");
+            const counts = feed.data.unread_by_workspace;
+            expect(counts && typeof counts === "object", "Notification feed has no per-workspace counts");
+            const feedWorkspaces = ["overview", "jobs", "icc", "flip", "connections", "studio-en", "studio-tr", "studio-dh"];
+            for (const key of feedWorkspaces) {
+              expect(Number.isInteger(counts[key]) && counts[key] >= 0,
+                "Workspace unread count is missing: " + key);
+            }
+            const countSum = Object.values(counts).reduce((n, v) => n + v, 0);
+            expect(countSum === feed.data.unread,
+              "Workspace unread counts do not add up to the unread total");
+            const ids = new Set();
+            for (const item of feed.data.notifications) {
+              expect(feedWorkspaces.includes(item.workspace),
+                "Notification has an unknown workspace: " + item.workspace);
+              expect(item.link === "/dashboard#" + item.workspace,
+                "Notification link does not open its workspace: " + item.link);
+              expect(String(item.title || "").length > 0 && String(item.source || "").length > 0,
+                "Notification is missing its title or source");
+              expect(!ids.has(item.id), "Notification ids are not unique");
+              ids.add(item.id);
+            }
+            const filtered = await call("/dashboard/notifications?workspace=icc");
+            expect(filtered.status === 200, "Workspace-filtered feed returned HTTP " + filtered.status);
+            expect((filtered.data.notifications || []).every((n) => n.workspace === "icc"),
+              "Workspace filter returned another workspace");
+            const unknownRead = await call("/dashboard/notifications/notification-does-not-exist/read", { method: "POST" });
+            expect(unknownRead.status === 404, "Unknown notification read returned HTTP " + unknownRead.status);
+            console.log("Notification feed verified: " + feed.data.notifications.length +
+              " item(s), " + feed.data.unread + " unread across " + Object.keys(counts).length + " workspaces.");
 
             // ---- AI gateway: live request per configured provider ----
             const ai = await call("/dashboard/ai/verify", { method: "POST" });

@@ -4,6 +4,7 @@
  */
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 globalThis.fetch = async (url) => {
@@ -248,12 +249,142 @@ describe("ICC paper-trade management", () => {
   });
 });
 
+describe("workspace notification routing", () => {
+  test("links real job, studio, ICC, flip and connection records to their workspaces", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = { DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password" };
+    await app.request("/dashboard/notifications", { headers: AUTH }, env);
+    await app.request("/dashboard/connections", { headers: AUTH }, env);
+
+    const insertJob = sqlite.prepare("INSERT INTO jobs (job_id, service, kind, status, detail, created_at, updated_at) VALUES (?,?,?,?,?,?,?)");
+    insertJob.run("job-fail", "deep-history-studio", "opshub.synthetic_smoke", "failed", "dispatch rejected", 400, 400);
+    insertJob.run("job-ok", "business-flip-", "opshub.flip", "success", "ok", 401, 401);
+
+    const insertProduction = sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)");
+    insertProduction.run("ep-en", "trendscope", "Ocean energy", "awaiting_approval", "qa", 90, "awaiting review", 402, 402);
+    insertProduction.run("ep-tr", "true-crime", "İstanbul dosyası", "quality_review", "qa", 80, "needs review", 403, 403);
+    insertProduction.run("ep-dh", "deep-history", "Rome", "failed", "rendering", 60, "ffmpeg failed", 404, 404);
+
+    sqlite.prepare(
+      "INSERT INTO icc_signals (signal_id, symbol, direction, timeframe, entry, sl, tp, status, tier, quality, created_at, updated_at, revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    ).run("sig-pending", "XAUUSD", 1, "15m", 2400, 2390, 2420, "pending", "A", 0.82, 405, 405, 2);
+    sqlite.prepare(
+      "INSERT INTO icc_paper_trades (id, signal_id, symbol, direction, entry, initial_stop, initial_size, plan_json, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+    ).run("paper-1", "sig-closed", "EURUSD", "long", 1.1, 1.09, 1, "{}", "closed", 406, 406);
+
+    const insertEvent = sqlite.prepare("INSERT INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)");
+    insertEvent.run("flip-1", "flip.deal_found", JSON.stringify({
+      type: "flip.deal_found", deal_id: "deal-1", title: "PlayStation 5", asking: 300,
+      currency: "EUR", city: "Nicosia", occurred_at: 407,
+    }), 407);
+    insertEvent.run("flip-2", "flip.deal_closed", JSON.stringify({
+      type: "flip.deal_closed", deal_id: "deal-1", title: "PlayStation 5", status: "won", occurred_at: 408,
+    }), 408);
+
+    sqlite.prepare("INSERT INTO connections (provider, status, last_error, updated_at) VALUES (?,?,?,?)")
+      .run("youtube", "expired", "refresh token expired", 409);
+
+    const first = await (await app.request("/dashboard/notifications?limit=50", { headers: AUTH }, env)).json();
+    const find = (type) => first.notifications.filter((n) => n.type === type);
+
+    assert.equal(find("job.failed").length, 1);
+    assert.equal(find("job.failed")[0].workspace, "jobs");
+    assert.equal(find("job.failed")[0].link, "/dashboard#jobs");
+
+    const byStudio = Object.fromEntries(find("production.awaiting_approval").map((n) => [n.source, n]));
+    assert.equal(byStudio["true-crime"].workspace, "studio-tr");
+    assert.equal(byStudio["true-crime"].link, "/dashboard#studio-tr");
+    assert.equal(byStudio["trendscope"].workspace, "studio-en");
+    assert.equal(find("production.failed")[0].workspace, "studio-dh");
+
+    assert.equal(find("icc.signal_pending").length, 1);
+    assert.equal(find("icc.signal_pending")[0].workspace, "icc");
+    assert.equal(find("icc.signal_pending")[0].ref, "sig-pending");
+    assert.equal(find("icc.paper_closed")[0].workspace, "icc");
+
+    assert.equal(find("flip.deal_found").length, 1);
+    assert.equal(find("flip.deal_found")[0].workspace, "flip");
+    assert.equal(find("flip.deal_found")[0].link, "/dashboard#flip");
+    assert.equal(find("flip.deal_closed")[0].workspace, "flip");
+
+    assert.equal(find("connection.unhealthy")[0].workspace, "connections");
+
+    assert.equal(first.unread, 9, "only the nine real records become notifications");
+    assert.equal(first.unread_by_workspace.jobs, 1);
+    assert.equal(first.unread_by_workspace["studio-en"], 1);
+    assert.equal(first.unread_by_workspace["studio-tr"], 1);
+    assert.equal(first.unread_by_workspace["studio-dh"], 1);
+    assert.equal(first.unread_by_workspace.icc, 2);
+    assert.equal(first.unread_by_workspace.flip, 2);
+    assert.equal(first.unread_by_workspace.connections, 1);
+    const sum = Object.values(first.unread_by_workspace).reduce((n, v) => n + v, 0);
+    assert.equal(sum, first.unread, "workspace counts must add up to the unread total");
+
+    // Re-sync is idempotent, and the same record never becomes a second item.
+    const second = await (await app.request("/dashboard/notifications?limit=50", { headers: AUTH }, env)).json();
+    assert.equal(second.notifications.length, 9);
+    assert.equal(second.unread, 9);
+
+    const flipOnly = await (await app.request("/dashboard/notifications?workspace=flip", { headers: AUTH }, env)).json();
+    assert.equal(flipOnly.notifications.length, 2);
+    assert.ok(flipOnly.notifications.every((n) => n.workspace === "flip"));
+    assert.equal((await app.request("/dashboard/notifications?workspace=unknown", { headers: AUTH }, env)).status, 200);
+
+    const iccItem = find("icc.signal_pending")[0];
+    const read = await app.request(`/dashboard/notifications/${iccItem.id}/read`, { method: "POST", headers: AUTH }, env);
+    assert.equal((await read.json()).notification.workspace, "icc");
+    const afterRead = await (await app.request("/dashboard/notifications", { headers: AUTH }, env)).json();
+    assert.equal(afterRead.unread_by_workspace.icc, 1);
+    assert.equal(afterRead.unread, 8);
+
+    const again = await app.request(`/dashboard/notifications/${iccItem.id}/read`, { method: "POST", headers: AUTH }, env);
+    assert.equal((await again.json()).changed, false, "marking read twice must not change state");
+
+    const all = await app.request("/dashboard/notifications/read-all", { method: "POST", headers: AUTH }, env);
+    const allData = await all.json();
+    assert.equal(allData.changed, 8);
+    assert.equal(allData.unread, 0);
+    assert.ok(Object.values(allData.unread_by_workspace).every((n) => n === 0));
+  });
+
+  test("migration 0001 upgrades a ledger created before workspace routing", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    sqlite.exec("CREATE TABLE notifications (id TEXT PRIMARY KEY, dedup_key TEXT NOT NULL UNIQUE, type TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'info', source TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, ref TEXT, link TEXT, action_required INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, read_at INTEGER)");
+    sqlite.prepare("INSERT INTO notifications (id, dedup_key, type, source, title, created_at) VALUES (?,?,?,?,?,?)")
+      .run("old-1", "job:old-1:failed", "job.failed", "faceless-studio", "Old failed job", 500);
+
+    const file = fs.readFileSync(new URL("../migrations/0001_notification_workspace.sql", import.meta.url), "utf8");
+    const statements = file
+      .split(";")
+      .map((chunk) => chunk.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n").trim())
+      .filter(Boolean);
+    assert.ok(statements.length >= 2, "the migration file must contain its statements");
+    for (const statement of statements) sqlite.exec(statement + ";");
+    const columns = sqlite.prepare("PRAGMA table_info(notifications)").all().map((row) => row.name);
+    assert.ok(columns.includes("workspace"));
+    assert.equal(sqlite.prepare("SELECT workspace FROM notifications WHERE id = 'old-1'").get().workspace, "overview");
+
+    // The worker applies the same migration at runtime, so an existing D1 table
+    // keeps its read state and gains a route.
+    const env = { DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password" };
+    const res = await app.request("/dashboard/notifications", { headers: AUTH }, env);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    const old = data.notifications.find((n) => n.id === "old-1");
+    assert.equal(old.workspace, "overview");
+    assert.equal(old.link, "/dashboard#overview");
+    assert.equal(old.read, false);
+  });
+});
+
 describe("dashboard panels", () => {
   test("renders the new notification, deal-search and paper-trade controls", async () => {
     const env = ENV();
     const res = await app.request("/dashboard", { headers: AUTH }, env);
     const html = await res.text();
     for (const marker of ["Actionable notifications", "notif-read-all", "loadNotifications",
+                          "id=\"notif-workspaces\"", "renderNotifWorkspaces", "unread_by_workspace",
+                          "data-notif-workspace", "/dashboard#", "openHashView",
                           "Search saved deals", "deal-search-run", "/dashboard/deals",
                           "Paper-trade management · PAPER/SHADOW", "paper-create", "Break-even",
                           "No order was sent", "no seller contact"]) {
