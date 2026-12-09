@@ -353,6 +353,26 @@ TAKE records intent only. It never purchases, pays, contacts a seller or reposts
 a listing; those stay separate, explicitly approved actions. `POST
 /dashboard/deals/:id/decision` accepts `take`, `skip` or `clear`.
 
+### Saved-deal detail, comps and state
+
+`GET /dashboard/deals/:id` returns the stored sold-comp evidence, the
+recomputed maximum offer, the seller-message draft and the shared history. The
+offer is recomputed from the evidence with the same constants as
+`flip_broker.py`; an engine number without evidence is reported separately and
+never shown as this system's offer. Stale, undated, non-sold and future-dated
+comps are listed with a rejection reason.
+
+Allowed transitions: `found → taken|lost`, `taken → contacted|lost`,
+`contacted → posted|lost`, `posted → won|lost`; `won` and `lost` are final.
+
+- `POST /dashboard/deals/:id/status` with `{"to_state":"contacted"}` records a
+  transition in `deal_transitions`, relays it to the engine when configured and
+  returns `409` with the allowed next states for an invalid or repeated move.
+- Telegram buttons use the same rule set. A repeat press is acknowledged and
+  changes nothing; an invalid press is refused before any dispatch.
+- `POST /dashboard/deals/:id/draft` saves an operator draft in `deal_drafts`.
+  Nothing sends it; outreach stays manual and owner-approved.
+
 ## Publishing request record
 
 A publish request is one persisted row in `platform_posts`, shared by the

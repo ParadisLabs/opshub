@@ -79,7 +79,8 @@ import {
   OUTCOME_RULES,
 } from "./signal_outcomes.js";
 import { connections } from "./connections.js";
-import { listDeals } from "./deals.js";
+import { listDeals, getDeal, getDealState, recordDealTransition, saveSellerDraft, setTransitionDelivery } from "./deals.js";
+import { DECISION_TO_STATE, isValidDealTransition, normalizeDealState } from "./deal_state.js";
 import {
   ensureNotificationTables,
   listNotifications,
@@ -745,6 +746,10 @@ async function _ensureTables(db) {
   // Deal decisions, research provenance and the publishing-request message are
   // additive: existing rows keep working and nothing is rewritten in place.
   await db.prepare("CREATE TABLE IF NOT EXISTS deal_decisions (deal_id TEXT PRIMARY KEY, decision TEXT NOT NULL, operator TEXT, note TEXT, decided_at INTEGER NOT NULL)").run();
+  // Append-only operator history shared by the dashboard and the Telegram webhook.
+  await db.prepare("CREATE TABLE IF NOT EXISTS deal_transitions (id INTEGER PRIMARY KEY AUTOINCREMENT, deal_id TEXT NOT NULL, from_state TEXT, to_state TEXT NOT NULL, source TEXT NOT NULL, actor TEXT, note TEXT, delivery TEXT NOT NULL DEFAULT 'recorded', event_key TEXT NOT NULL UNIQUE, occurred_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_deal_transitions_deal ON deal_transitions(deal_id, occurred_at)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS deal_drafts (deal_id TEXT PRIMARY KEY, draft TEXT NOT NULL, updated_by TEXT, updated_at INTEGER NOT NULL)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS research_jobs (id TEXT PRIMARY KEY, query TEXT NOT NULL, project TEXT NOT NULL, status TEXT NOT NULL, mode TEXT, source_count INTEGER DEFAULT 0, error TEXT, created_at INTEGER NOT NULL, finished_at INTEGER)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS research_sources (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, url TEXT NOT NULL, final_url TEXT, title TEXT, content_type TEXT, excerpt TEXT, characters INTEGER, content_hash TEXT, discovered_by TEXT, retrieved_at INTEGER)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_research_sources_job ON research_sources(job_id)").run();
@@ -2996,22 +3001,59 @@ const telegramHandler = async (ctx) => {
             if (!token) {
               await answerCb("Flip dispatch is not configured.");
             } else {
-              const ok = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
-                schema_version: 1,
-                action: "deal_status",
-                deal_id: match[2],
-                status: match[1],
-                requested_by: "telegram",
-                approval_required: true,
+              // One shared rule set: reject an invalid or repeated press before
+              // any dispatch, and persist the accepted transition first.
+              const target = normalizeDealState(match[1]);
+              const current = await getDealState(db, match[2]);
+              if (!current) {
+                await answerCb("Unknown deal — nothing changed.");
+                return ctx.json({ status: "ok" });
+              }
+              if (current.status === target) {
+                await answerCb("Already " + target + " — nothing changed.");
+                return ctx.json({ status: "ok" });
+              }
+              if (!isValidDealTransition(current.status, target)) {
+                await answerCb("Not allowed: " + current.status + " -> " + target + ". Allowed: " +
+                  (current.next_states.join(", ") || "none") + ".");
+                return ctx.json({ status: "ok" });
+              }
+              const callbackKey = "tg:" + (cbId || msgId + ":" + data);
+              const transition = await recordDealTransition(db, {
+                dealId: match[2], toState: target, source: "telegram",
+                actor: "chat:" + maskChatId(chatId), note: "Telegram button",
+                eventKey: callbackKey, delivery: "recorded",
               });
+              if (!transition.ok) {
+                await answerCb(transition.error || "That change is not allowed.");
+                return ctx.json({ status: "ok" });
+              }
+              if (transition.duplicate) {
+                await answerCb("Already " + target + " — nothing changed.");
+                return ctx.json({ status: "ok" });
+              }
+              let delivered = "dispatch_failed";
+              try {
+                delivered = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
+                  schema_version: 1,
+                  action: "deal_status",
+                  deal_id: match[2],
+                  status: target,
+                  requested_by: "telegram",
+                  approval_required: true,
+                }) ? "dispatched" : "dispatch_failed";
+              } catch (_) { delivered = "dispatch_failed"; }
+              await setTransitionDelivery(db, callbackKey, delivered);
               await recordJob(db, {
                 job_id: `flip-ack:${msgId}:${data}`,
                 service: "business-flip-",
                 kind: "telegram_button",
-                status: ok ? "dispatched" : "dispatch_failed",
-                detail: `OpsHub relayed ${match[1]} for deal ${match[2]}`,
+                status: delivered,
+                detail: `Operator pressed ${target} for deal ${match[2]} (${current.status} -> ${target}); engine relay ${delivered}`,
               });
-              await answerCb(ok ? "Flip update queued." : "Flip engine could not be reached.");
+              await answerCb(delivered === "dispatched"
+                ? "Logged " + target + " — the engine applies it on its next run."
+                : "Saved " + target + " in OpsHub; the engine relay failed.");
             }
           } catch (e) {
             await answerCb("Flip update failed: " + String(e).slice(0, 50));
@@ -3705,9 +3747,106 @@ app.get("/dashboard/deals", async (ctx) => {
   const view = await listDeals(ctx.env.DB, {
     q: String(ctx.req.query("q") || "").slice(0, 120),
     state: String(ctx.req.query("state") || "").slice(0, 40),
+    watch: String(ctx.req.query("watch") || "").slice(0, 80),
+    flag: String(ctx.req.query("flag") || "").slice(0, 40),
     limit: Number(ctx.req.query("limit")) || 50,
   });
   return ctx.json({ generated_at: nowSec(), ...view, discovery: "disabled" }, 200, { "cache-control": "no-store" });
+});
+
+// Full deal detail: stored sold-comp evidence, recomputed maximum offer, the
+// persisted draft and the shared transition history. Read-only and free.
+app.get("/dashboard/deals/:id", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const deal = await getDeal(ctx.env.DB, ctx.req.param("id"));
+  if (!deal) return ctx.json({ error: "Unknown deal" }, 404);
+  return ctx.json({
+    deal,
+    discovery: "disabled",
+    outreach: "manual",
+    note: "Evidence is the stored sold-comp record only. The offer math is recomputed here; no marketplace call was made. Sending the draft stays manual.",
+  }, 200, { "cache-control": "no-store" });
+});
+
+// One transition endpoint for the dashboard. Telegram uses the same rules in the
+// webhook below, so an invalid or repeated press is rejected on both surfaces.
+app.post("/dashboard/deals/:id/status", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; deal state changes are blocked." }, 423);
+  }
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  const to = normalizeDealState(body.to_state || body.status);
+  if (!to || !body.to_state && !body.status) return ctx.json({ error: "A target state is required" }, 400);
+  const note = String(body.note || "").slice(0, 500);
+  const dealId = String(ctx.req.param("id") || "").trim();
+  const eventKey = String(body.event_key || "").slice(0, 160) ||
+    "dashboard:" + dealId + ":" + to + ":" + nowSec() + ":" + Math.random().toString(36).slice(2, 8);
+  const result = await recordDealTransition(ctx.env.DB, {
+    dealId, toState: to, source: "dashboard", actor: "operator", note, eventKey,
+  });
+  if (!result.ok) return ctx.json(result, result.status || 409);
+  if (result.duplicate) {
+    return ctx.json({ ...result, message: "This deal is already " + result.status + ". Nothing was changed." });
+  }
+  // Relay to the engine when it is reachable. The local record stays the shared
+  // source of truth for the dashboard and Telegram, even if the relay fails.
+  let delivery = "not_dispatched";
+  const token = ctx.env.HUB_GITHUB_TOKEN;
+  const blocked = await dispatchBlockedByProject(ctx.env.DB, "business-flip-").catch(() => null);
+  if (token && !blocked) {
+    try {
+      const ok = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
+        schema_version: 1, action: "deal_status", deal_id: dealId,
+        status: DECISION_TO_STATE[to] || to, requested_by: "dashboard", approval_required: true,
+      });
+      delivery = ok ? "dispatched" : "dispatch_failed";
+    } catch (_) { delivery = "dispatch_failed"; }
+  } else if (blocked) { delivery = "blocked"; }
+  await setTransitionDelivery(ctx.env.DB, eventKey, delivery);
+  await recordJob(ctx.env.DB, {
+    job_id: "deal-status:" + dealId + ":" + to + ":" + nowSec(),
+    service: "flip", kind: "deal_transition", status: to,
+    detail: "Dashboard recorded " + result.from + " -> " + to + " for " + dealId +
+      "; delivery " + delivery + "; no purchase, payment, seller contact or repost was made",
+  });
+  return ctx.json({
+    ok: true, ...result, delivery,
+    message: "Deal recorded as " + to.toUpperCase() + ". Engine relay: " + delivery +
+      ". Nothing was purchased, paid, sent to a seller or reposted.",
+  });
+});
+
+app.post("/dashboard/deals/:id/draft", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  const result = await saveSellerDraft(ctx.env.DB, ctx.req.param("id"), body.draft, "operator");
+  if (!result.ok) return ctx.json(result, result.status || 400);
+  await recordJob(ctx.env.DB, {
+    job_id: "deal-draft:" + result.deal_id + ":" + nowSec(),
+    service: "flip", kind: "deal_draft", status: "saved",
+    detail: "Operator saved a seller-message draft for " + result.deal_id +
+      " (" + result.draft.length + " characters); nothing was sent",
+  });
+  return ctx.json({
+    ok: true, ...result,
+    message: "Draft saved. Sending stays manual; no message was sent to a seller.",
+  });
 });
 
 // ---------------- ICC paper-trade management ----------------

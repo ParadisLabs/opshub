@@ -1,40 +1,60 @@
 /**
  * Business Flip saved-deal view.
  *
- * The only source is the deduplicated `flip.*` event stream already ingested
- * from business-flip-, joined to operator decisions stored separately. It never
- * runs discovery, never fabricates a seller or a price, and never merges sold
+ * Inputs are only the deduplicated `flip.*` event stream already ingested from
+ * business-flip-, append-only operator transitions, and operator drafts. It
+ * never runs discovery, never invents a seller or a price, and never mixes sold
  * comps with active asking prices.
  */
 
+import {
+  DEAL_STATES, TERMINAL_STATES, assessComps, isValidDealTransition,
+  nextStates, normalizeDealState, riskFlags, sellerMessageDraft,
+} from "./deal_state.js";
+
 const MAX_DEALS = 200;
+const EVENT_SCAN = 2000;
 
 function parsePayload(text) {
   try { return JSON.parse(text || "{}"); } catch (_) { return {}; }
 }
 
-export const DEAL_STATES = ["found", "take", "skip", "contacted", "posted", "won", "lost", "closed"];
-
-function normalizeState(value) {
-  const s = String(value || "").trim().toLowerCase();
-  return s || "found";
+async function safeAll(db, sql, ...params) {
+  try {
+    const stmt = db.prepare(sql);
+    const bound = params.length ? stmt.bind(...params) : stmt;
+    return (await bound.all()).results || [];
+  } catch (_) {
+    return [];
+  }
 }
 
-/**
- * Rebuild the latest state for every deal from the immutable event stream,
- * then attach the operator decision (TAKE/SKIP) when one exists.
- */
-export async function listDeals(db, { q = "", state = "", limit = 50 } = {}) {
-  const rows = await db.prepare(
-    "SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at ASC, rowid ASC LIMIT 2000"
-  ).all();
+/** Latest known state wins. An operator transition outranks an engine event at the same second. */
+function latest(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  if (a.at !== b.at) return a.at > b.at ? a : b;
+  if (a.source === "operator" && b.source !== "operator") return a;
+  return b;
+}
+
+async function rebuildDeals(db) {
+  const rows = await safeAll(
+    db,
+    "SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at ASC, rowid ASC LIMIT " + EVENT_SCAN,
+  );
   const dealMap = new Map();
-  for (const row of rows.results || []) {
+  for (const row of rows) {
     const event = parsePayload(row.payload);
     const id = String(event.deal_id || "");
     if (!id) continue;
-    const current = dealMap.get(id) || {};
-    const payloadJson = JSON.stringify(event);
+    const at = Number(event.occurred_at || row.received_at || 0);
+    const current = dealMap.get(id) || { timeline: [], evidence: [], transitions: [] };
+    const state = event.type === "flip.deal_found" ? "found"
+      : normalizeDealState(event.status || current.status || "found");
+    const timeline = current.timeline.concat([{
+      state, at, source: "engine", type: event.type || "",
+    }]);
     dealMap.set(id, {
       ...current,
       deal_id: id,
@@ -44,63 +64,230 @@ export async function listDeals(db, { q = "", state = "", limit = 50 } = {}) {
       low_comp: event.low_comp ?? current.low_comp ?? null,
       high_comp: event.high_comp ?? current.high_comp ?? null,
       sold_comps: Number(event.sold_comps ?? current.sold_comps ?? 0) || 0,
-      max_offer: event.max_offer ?? current.max_offer ?? null,
+      engine_max_offer: event.max_offer ?? current.engine_max_offer ?? null,
       est_list: event.est_list ?? current.est_list ?? null,
       est_spread: event.est_spread ?? current.est_spread ?? null,
+      max_offer_formula: event.max_offer_formula || current.max_offer_formula || "",
       city: event.city || current.city || "",
       country: event.country || current.country || "",
       url: event.url || current.url || "",
       listing_date: event.listing_date || current.listing_date || "",
       seller: event.seller_name || current.seller || "",
       seller_profile: event.seller_profile || current.seller_profile || "",
-      seller_draft: event.seller_message || current.seller_draft || "",
+      engine_seller_draft: event.seller_message || event.seller_draft || current.engine_seller_draft || "",
       watch_id: event.watch_id || current.watch_id || "",
-      status: event.type === "flip.deal_found" ? "found"
-        : event.type === "flip.deal_closed" ? normalizeState(event.status || "closed")
-        : normalizeState(event.status || current.status || "found"),
-      updated_at: Number(event.occurred_at || row.received_at || 0),
+      status: state,
+      updated_at: at,
       last_event_type: event.type || "",
-      raw: payloadJson.length <= 4000 ? event : current.raw,
+      evidence: Array.isArray(event.comps_evidence) && event.comps_evidence.length
+        ? event.comps_evidence.slice(0, 40)
+        : current.evidence,
+      timeline,
+      raw: JSON.stringify(event).length <= 4000 ? event : current.raw,
     });
   }
 
-  const decisions = await db.prepare("SELECT deal_id, decision, operator, note, decided_at FROM deal_decisions").all();
-  const decisionMap = new Map();
-  for (const row of decisions.results || []) decisionMap.set(String(row.deal_id), row);
+  const transitionRows = await safeAll(
+    db,
+    "SELECT deal_id, from_state, to_state, source, actor, note, delivery, occurred_at FROM deal_transitions ORDER BY occurred_at ASC, id ASC",
+  );
+  for (const t of transitionRows) {
+    const id = String(t.deal_id || "");
+    if (!id) continue;
+    const current = dealMap.get(id) || { deal_id: id, title: id, timeline: [], evidence: [], transitions: [], status: "found", updated_at: 0 };
+    current.transitions = (current.transitions || []).concat([{
+      from: t.from_state || "", to: normalizeDealState(t.to_state), source: String(t.source || ""),
+      actor: String(t.actor || ""), note: String(t.note || ""),
+      delivery: String(t.delivery || "recorded"), at: Number(t.occurred_at || 0),
+    }]);
+    dealMap.set(id, {
+      ...current,
+      status: latest(
+        { state: current.status, at: current.updated_at || 0, source: "engine" },
+        { state: normalizeDealState(t.to_state), at: Number(t.occurred_at || 0), source: t.source === "telegram" || t.source === "dashboard" ? "operator" : "engine" },
+      ).state,
+      updated_at: Math.max(current.updated_at || 0, Number(t.occurred_at || 0)),
+    });
+  }
 
-  let deals = [...dealMap.values()].map((deal) => {
-    const decision = decisionMap.get(deal.deal_id);
-    return {
-      ...deal,
-      decision: decision ? decision.decision : null,
-      decided_at: decision ? decision.decided_at : null,
-      decided_by: decision ? decision.operator : null,
-      decision_note: decision ? decision.note : null,
-    };
-  });
+  const decisions = await safeAll(db, "SELECT deal_id, decision, operator, note, decided_at FROM deal_decisions");
+  const decisionMap = new Map();
+  for (const row of decisions) decisionMap.set(String(row.deal_id), row);
+  const drafts = await safeAll(db, "SELECT deal_id, draft, updated_by, updated_at FROM deal_drafts");
+  const draftMap = new Map();
+  for (const row of drafts) draftMap.set(String(row.deal_id), row);
+
+  return { dealMap, decisionMap, draftMap };
+}
+
+function decorate(deal, decisionMap, draftMap, today) {
+  const decision = decisionMap.get(deal.deal_id);
+  const draft = draftMap.get(deal.deal_id);
+  const assessment = assessComps(deal.evidence, { asking: deal.asking, today });
+  const engineDraft = String(deal.engine_seller_draft || "").trim();
+  const draftText = draft && draft.draft ? String(draft.draft)
+    : engineDraft || sellerMessageDraft(deal.title);
+  const draftSource = draft && draft.draft ? "operator" : engineDraft ? "engine" : (draftText ? "template" : "none");
+  const engineMax = deal.engine_max_offer == null ? null : Number(deal.engine_max_offer);
+  const computed = assessment.pricing ? assessment.pricing.max_offer : null;
+  const flags = [];
+  if (!assessment.usable) flags.push("no_sold_evidence");
+  else if (assessment.usable < assessment.required) flags.push("insufficient_comps");
+  if (assessment.stale) flags.push("stale_comps");
+  if (assessment.usable && engineMax != null && Number.isFinite(engineMax) && computed != null &&
+      Math.abs(engineMax - computed) > 0.01) flags.push("max_offer_mismatch");
+  return {
+    ...deal,
+    evidence: assessment.comps,
+    rejected_evidence: assessment.rejected,
+    usable_comps: assessment.usable,
+    stale_comps: assessment.stale,
+    comps_required: assessment.required,
+    comps_reason: assessment.reason,
+    comps_checked_at: assessment.checked_at,
+    low_comp: assessment.low_comp ?? deal.low_comp ?? null,
+    high_comp: assessment.pricing ? assessment.pricing.high_comp : (deal.high_comp ?? null),
+    pricing: assessment.pricing,
+    // A number without sold-comp evidence is never shown as this system's offer.
+    max_offer: computed,
+    engine_max_offer: Number.isFinite(engineMax) ? engineMax : null,
+    est_list: assessment.pricing ? assessment.pricing.est_list : (deal.est_list ?? null),
+    est_spread: assessment.pricing ? assessment.pricing.est_spread : (deal.est_spread ?? null),
+    seller_draft: draftText,
+    seller_draft_source: draftSource,
+    seller_draft_updated_at: draft ? Number(draft.updated_at || 0) : null,
+    risk_flags: riskFlags(deal.title),
+    evidence_flags: flags,
+    next_states: nextStates(deal.status),
+    decision: decision ? decision.decision : null,
+    decided_at: decision ? decision.decided_at : null,
+    decided_by: decision ? decision.operator : null,
+    decision_note: decision ? decision.note : null,
+    terminal: TERMINAL_STATES.includes(normalizeDealState(deal.status)),
+  };
+}
+
+/**
+ * Saved-deal search. Filters are applied to the rebuilt state, never to raw SQL,
+ * so an event can never be filtered out before its latest state is known.
+ */
+export async function listDeals(db, { q = "", state = "", watch = "", flag = "", limit = 50, today = null } = {}) {
+  const { dealMap, decisionMap, draftMap } = await rebuildDeals(db);
+  let deals = [...dealMap.values()].map((d) => decorate(d, decisionMap, draftMap, today));
 
   const needle = String(q || "").trim().toLowerCase();
-  const wantedState = normalizeState(state);
   if (needle) {
     deals = deals.filter((deal) =>
       [deal.title, deal.deal_id, deal.city, deal.country, deal.watch_id, deal.seller]
-        .some((v) => String(v || "").toLowerCase().includes(needle))
+        .some((v) => String(v || "").toLowerCase().includes(needle)),
     );
   }
+  if (watch) deals = deals.filter((deal) => String(deal.watch_id) === String(watch));
+  if (flag) deals = deals.filter((deal) => (deal.evidence_flags || []).includes(String(flag)));
+  const wantedState = normalizeDealState(state);
+  const rawState = String(state || "").trim().toLowerCase();
   if (state) {
     deals = deals.filter((deal) => {
-      if (wantedState === "active") return !["won", "lost", "closed"].includes(deal.status);
+      if (wantedState === "active") return !TERMINAL_STATES.includes(deal.status);
       if (wantedState === "decided") return !!deal.decision;
-      return deal.status === wantedState || deal.decision === wantedState;
+      if (wantedState === "attention") return (deal.evidence_flags || []).length > 0;
+      return deal.status === wantedState || deal.decision === rawState || deal.decision === wantedState;
     });
   }
   deals.sort((a, b) => b.updated_at - a.updated_at);
   const total = deals.length;
   const capped = Math.max(1, Math.min(MAX_DEALS, Number(limit) || 50));
+  const summary = {
+    total,
+    active: deals.filter((d) => !TERMINAL_STATES.includes(d.status)).length,
+    without_evidence: deals.filter((d) => !d.usable_comps).length,
+    stale_evidence: deals.filter((d) => d.stale_comps > 0).length,
+  };
   return {
     deals: deals.slice(0, capped),
     total,
+    summary,
     query: needle,
     state: state ? wantedState : "",
+    states: DEAL_STATES,
+    discovery: "disabled",
   };
 }
+
+/** One deal with full evidence, pricing and its shared transition history. */
+export async function getDeal(db, dealId, { today = null } = {}) {
+  const id = String(dealId || "").trim();
+  if (!id) return null;
+  const { dealMap, decisionMap, draftMap } = await rebuildDeals(db);
+  const deal = dealMap.get(id);
+  if (!deal) return null;
+  const decorated = decorate(deal, decisionMap, draftMap, today);
+  decorated.timeline = (deal.timeline || [])
+    .map((t) => ({ state: t.state, at: t.at, source: t.source, type: t.type || "" }))
+    .sort((a, b) => a.at - b.at)
+    .slice(-40);
+  decorated.transitions = (deal.transitions || []).slice(-40).reverse();
+  return decorated;
+}
+
+export async function getDealState(db, dealId) {
+  const deal = await getDeal(db, dealId);
+  return deal ? { deal_id: deal.deal_id, status: deal.status, title: deal.title, next_states: deal.next_states } : null;
+}
+
+/**
+ * Append one validated transition. Callers must check `isValidDealTransition`
+ * first; this function checks again so a direct call cannot bypass the rules.
+ * `eventKey` makes a repeated callback or retried request a no-op.
+ */
+export async function recordDealTransition(db, {
+  dealId, toState, source, actor = "", note = "", eventKey = "", delivery = "recorded", occurredAt = null,
+}) {
+  const id = String(dealId || "").trim();
+  const to = normalizeDealState(toState);
+  const current = await getDealState(db, id);
+  if (!current) return { ok: false, status: 404, error: "Unknown deal" };
+  if (current.status === to) {
+    return { ok: true, duplicate: true, changed: false, deal_id: id, status: current.status, next_states: current.next_states };
+  }
+  if (!isValidDealTransition(current.status, to)) {
+    return {
+      ok: false, status: 409, changed: false, deal_id: id, from: current.status, to,
+      error: "Cannot move " + current.status + " to " + to,
+      allowed: current.next_states,
+    };
+  }
+  const at = Number(occurredAt) || Math.floor(Date.now() / 1000);
+  const key = String(eventKey || "").trim() ||
+    ["deal", id, to, at, Math.random().toString(36).slice(2, 10)].join(":");
+  const result = await db.prepare(
+    "INSERT OR IGNORE INTO deal_transitions (deal_id, from_state, to_state, source, actor, note, delivery, event_key, occurred_at) VALUES (?,?,?,?,?,?,?,?,?)",
+  ).bind(id, current.status, to, String(source || "operator"), String(actor || ""), String(note || "").slice(0, 500), String(delivery || "recorded"), key, at).run();
+  if (!Number(result.meta && result.meta.changes)) {
+    return { ok: true, duplicate: true, changed: false, deal_id: id, status: current.status };
+  }
+  return {
+    ok: true, duplicate: false, changed: true, deal_id: id,
+    from: current.status, status: to, occurred_at: at, next_states: nextStates(to),
+    delivery: String(delivery || "recorded"),
+  };
+}
+
+export async function setTransitionDelivery(db, eventKey, delivery) {
+  if (!eventKey) return;
+  await db.prepare("UPDATE deal_transitions SET delivery = ? WHERE event_key = ?")
+    .bind(String(delivery), String(eventKey)).run();
+}
+
+export async function saveSellerDraft(db, dealId, draft, actor = "operator") {
+  const deal = await getDealState(db, dealId);
+  if (!deal) return { ok: false, status: 404, error: "Unknown deal" };
+  const text = String(draft || "").slice(0, 1200);
+  const now = Math.floor(Date.now() / 1000);
+  await db.prepare(
+    "INSERT INTO deal_drafts (deal_id, draft, updated_by, updated_at) VALUES (?,?,?,?) ON CONFLICT(deal_id) DO UPDATE SET draft = excluded.draft, updated_by = excluded.updated_by, updated_at = excluded.updated_at",
+  ).bind(deal.deal_id, text, String(actor || "operator"), now).run();
+  return { ok: true, deal_id: deal.deal_id, draft: text, updated_at: now, sent: false };
+}
+
+export const DEAL_STATE_VALUES = DEAL_STATES;
