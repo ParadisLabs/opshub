@@ -343,6 +343,88 @@ app.get("/dashboard/connections", async (ctx) => {
   }
 });
 
+// Telegram bridge state for the Connections Centre. It reports what the single
+// shared bot has actually done, never a token or a full chat id. The webhook
+// source of truth is Telegram; this view is what D1 can prove.
+app.get("/dashboard/telegram", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    await ensureTables(ctx.env.DB);
+    const allowedChats = String(ctx.env.TELEGRAM_CHAT_ID || "").split(",").map((v) => v.trim()).filter(Boolean);
+    const inbound = await ctx.env.DB.prepare(
+      "SELECT COUNT(*) AS total, SUM(duplicates) AS duplicates, MAX(received_at) AS last_at FROM telegram_updates"
+    ).first();
+    const last = await ctx.env.DB.prepare(
+      "SELECT kind, chat_id, received_at FROM telegram_updates ORDER BY received_at DESC, rowid DESC LIMIT 1"
+    ).first();
+    const recent = await ctx.env.DB.prepare(
+      "SELECT kind, chat_id, received_at, duplicates FROM telegram_updates ORDER BY received_at DESC, rowid DESC LIMIT 10"
+    ).all();
+    const acks = await ctx.env.DB.prepare("SELECT COUNT(*) AS n FROM tgacks").first();
+    const events = await ctx.env.DB.prepare(
+      "SELECT job_id, kind, status, detail, updated_at FROM jobs WHERE kind IN ('telegram_command','telegram_button','global_stop') ORDER BY updated_at DESC LIMIT 10"
+    ).all();
+    let link = null;
+    try {
+      link = await ctx.env.DB.prepare(
+        "SELECT status, account, last_verified_at, last_error FROM connections WHERE provider = 'telegram'"
+      ).first();
+    } catch (e) { link = null; }
+    return ctx.json({
+      generated_at: nowSec(),
+      bot: {
+        configured: Boolean(String(ctx.env.TELEGRAM_BOT_TOKEN || "").trim()),
+        single_bot: true,
+        transport: "webhook",
+        polling: false,
+      },
+      webhook: {
+        path: "/telegram",
+        secret_present: Boolean(String(ctx.env.TELEGRAM_WEBHOOK_SECRET || "").trim()),
+        allowed_chat_count: allowedChats.length,
+      },
+      inbound: {
+        total: Number((inbound && inbound.total) || 0),
+        duplicates: Number((inbound && inbound.duplicates) || 0),
+        last_at: Number((inbound && inbound.last_at) || 0) || null,
+        last_kind: last ? String(last.kind || "") : "",
+        last_chat: last ? maskChatId(last.chat_id) : "",
+      },
+      pending_button_acks: Number((acks && acks.n) || 0),
+      state: {
+        global_stop: await globalStopEnabled(ctx.env.DB),
+        connection: link
+          ? {
+              state: String(link.status || ""),
+              account: String(link.account || ""),
+              last_verified_at: Number(link.last_verified_at || 0) || null,
+              last_error: String(link.last_error || "").slice(0, 300),
+            }
+          : null,
+      },
+      recent_updates: (recent.results || []).map((row) => ({
+        kind: row.kind,
+        chat: maskChatId(row.chat_id),
+        at: Number(row.received_at) || 0,
+        duplicates: Number(row.duplicates) || 0,
+      })),
+      // Chat identifiers can appear in job details; redact any long digit run
+      // so the dashboard never publishes a full chat id.
+      recent_events: (events.results || []).map((row) => ({
+        kind: row.kind,
+        status: row.status,
+        detail: String(row.detail || "").replace(/-?\d{5,}/g, (m) => maskChatId(m)),
+        updated_at: Number(row.updated_at) || 0,
+      })),
+    }, 200, { "cache-control": "no-store" });
+  } catch (e) {
+    console.error("Telegram bridge state failed:", e);
+    return ctx.json({ error: "telegram bridge state unavailable" }, 500);
+  }
+});
+
 app.get("/dashboard/connections/:id/start", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
@@ -634,6 +716,14 @@ async function _ensureTables(db) {
       "CREATE TABLE IF NOT EXISTS tgacks (id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, data TEXT NOT NULL, chat_id TEXT, message_id TEXT, created_at INTEGER, UNIQUE(target, message_id, data))"
     )
     .run();
+  // Inbound Telegram update ledger. Telegram retries an update when the webhook
+  // answer is slow, so the same update must never run a command twice.
+  await db
+    .prepare(
+      "CREATE TABLE IF NOT EXISTS telegram_updates (dedup_key TEXT PRIMARY KEY, update_id INTEGER, kind TEXT NOT NULL, chat_id TEXT, received_at INTEGER NOT NULL, duplicates INTEGER NOT NULL DEFAULT 0)"
+    )
+    .run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_telegram_updates_received ON telegram_updates(received_at DESC)").run();
   await db
     .prepare(
       "CREATE TABLE IF NOT EXISTS jobs (job_id TEXT PRIMARY KEY, service TEXT, kind TEXT, status TEXT, detail TEXT, url TEXT, created_at INTEGER, updated_at INTEGER)"
@@ -775,6 +865,52 @@ function telegramProductionError(env) {
   if (!production) return null;
   const required = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "TELEGRAM_CHAT_ID"];
   return required.filter((k) => !String((env && env[k]) || "").trim());
+}
+
+function timingSafeStringEqual(a, b) {
+  const left = String(a || "");
+  const right = String(b || "");
+  let diff = left.length ^ right.length;
+  const size = Math.max(left.length, right.length);
+  for (let i = 0; i < size; i++) {
+    diff |= (left.charCodeAt(i) || 0) ^ (right.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+// Telegram retries an update when it does not receive an answer quickly, so the
+// webhook must recognise the same update before it runs any side effect.
+function telegramUpdateKey(update) {
+  // Telegram always sends update_id and repeats it on a retry. Callback ids are
+  // the stable fallback for an internal replay. Without either there is no
+  // identifier to dedupe, so the update is handled once per request.
+  if (update && update.update_id !== undefined && update.update_id !== null) {
+    return `u:${String(update.update_id)}`;
+  }
+  if (update && update.callback_query && update.callback_query.id) {
+    return `cb:${String(update.callback_query.id)}`;
+  }
+  return "";
+}
+
+async function recordTelegramUpdate(db, { update, raw, kind, chatId }) {
+  const key = telegramUpdateKey(update, raw);
+  if (!key) return { stored: true, key: "" };
+  const updateId = update && Number.isFinite(Number(update.update_id)) ? Number(update.update_id) : null;
+  const res = await db.prepare(
+    "INSERT OR IGNORE INTO telegram_updates (dedup_key, update_id, kind, chat_id, received_at, duplicates) VALUES (?,?,?,?,?,0)"
+  ).bind(key, updateId, String(kind || "other"), String(chatId === undefined || chatId === null ? "" : chatId), Math.floor(Date.now() / 1000)).run();
+  const stored = Number((res.meta && res.meta.changes) || 0) > 0;
+  if (!stored) {
+    await db.prepare("UPDATE telegram_updates SET duplicates = duplicates + 1 WHERE dedup_key = ?").bind(key).run();
+  }
+  return { stored, key };
+}
+
+function maskChatId(value) {
+  const text = String(value === undefined || value === null ? "" : value);
+  if (!text) return "";
+  return text.length <= 3 ? "***" : "***" + text.slice(-3);
 }
 
 async function verifySignature(rawBody, header, secret) {
@@ -2755,10 +2891,14 @@ const telegramHandler = async (ctx) => {
     }
     const ws = String(ctx.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
     if (!ws) return ctx.json({ error: "telegram webhook authentication is not configured" }, 503);
-    if (ctx.req.header("x-telegram-bot-api-secret-token") !== ws) {
+    if (!timingSafeStringEqual(ctx.req.header("x-telegram-bot-api-secret-token") || "", ws)) {
       return ctx.json({ error: "forbidden" }, 403);
     }
-    const update = await ctx.req.json();
+    let raw = "";
+    try { raw = await ctx.req.text(); } catch (e) { raw = ""; }
+    let update = null;
+    try { update = JSON.parse(raw); } catch (e) { update = null; }
+    if (!update || typeof update !== "object") return ctx.json({ error: "invalid update body" }, 400);
     const incomingChat =
       (update.message && update.message.chat && update.message.chat.id) ??
       (update.callback_query && update.callback_query.message &&
@@ -2771,6 +2911,16 @@ const telegramHandler = async (ctx) => {
     }
     const botToken = ctx.env.TELEGRAM_BOT_TOKEN;
     const db = ctx.env.DB;
+    if (db) {
+      try {
+        await ensureTables(db);
+        const kind = update.callback_query ? "callback_query" : update.message ? "message" : "other";
+        const recorded = await recordTelegramUpdate(db, { update, raw, kind, chatId: incomingChat });
+        if (!recorded.stored) return ctx.json({ status: "ok", duplicate: true }, 200);
+      } catch (e) {
+        console.error("Telegram update ledger failed:", e);
+      }
+    }
     const settings = db ? await getSettings(db) : { ...DEFAULT_SETTINGS };
     const echo = ctx.req.query("echo") === "1"; // test mode: no Telegram delivery
 
@@ -2963,8 +3113,9 @@ const telegramHandler = async (ctx) => {
     return ctx.json({ status: "ok", error: String((e && e.message) || e) }, 200);
   }
 };
-app.all("/_telegram", telegramHandler);
-app.all("/telegram", telegramHandler);
+// Only POST carries an update; a browser GET must not reach the handler.
+app.post("/_telegram", telegramHandler);
+app.post("/telegram", telegramHandler);
 
 // ---------------- button-ack relay (icc-engine pulls these each scan) --------
 // Telegram delivers callback queries to this webhook, but icc-engine can only

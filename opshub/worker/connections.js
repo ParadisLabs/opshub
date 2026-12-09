@@ -28,6 +28,52 @@ import {
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 const STATE_BYTES = 32;
+const VERIFY_STALE_S = 30 * 86400;
+const AUTH_FAILURE = /reject|unauthor|invalid|forbidden|401|403|expired|revoked|credential|token/i;
+
+/**
+ * One truthful health label for every card. A configured key, an open docs URL
+ * or a stored token is never enough: only a successful live provider call is
+ * "healthy", and that label goes stale after 30 days.
+ */
+function healthFor(provider, row, { state, missing, encryption, now }) {
+  if (missing.length) {
+    return { status: "missing_credentials", reason: `Add ${missing.join(", ")} to the Worker secrets.` };
+  }
+  if (provider.unavailable) return { status: "unavailable", reason: provider.unavailable };
+  if (provider.mode === "oauth" && !encryption.configured) {
+    return { status: "unavailable", reason: encryption.reason };
+  }
+  const lastVerified = row && row.last_verified_at ? Number(row.last_verified_at) : 0;
+  const errorText = row ? String(row.last_error || "") : "";
+  if (row && row.status === "reauth_required") {
+    return { status: "auth_failure", reason: errorText || "the provider rejected the stored grant" };
+  }
+  if (row && row.status === "error") {
+    return {
+      status: AUTH_FAILURE.test(errorText) ? "auth_failure" : "unavailable",
+      reason: errorText || "the last live verification failed",
+    };
+  }
+  if (row && row.status === "verified") {
+    if (!lastVerified) return { status: "degraded", reason: "verified state has no verification time" };
+    const age = Math.max(0, now - lastVerified);
+    if (age > VERIFY_STALE_S) {
+      return {
+        status: "degraded",
+        reason: `the last live verification was ${Math.floor(age / 86400)} days ago; verify again`,
+      };
+    }
+    return { status: "healthy", reason: "a live provider call succeeded" };
+  }
+  if (row && row.token_ct) {
+    return { status: "degraded", reason: "authorized, but no live provider call has verified it yet" };
+  }
+  if (provider.mode === "oauth") {
+    return { status: "degraded", reason: "app credentials are set; no account is authorized yet" };
+  }
+  return { status: "degraded", reason: "credentials are configured; no live verification has succeeded" };
+}
 
 function randomToken(bytes) {
   let out = "";
@@ -68,7 +114,7 @@ function publicCard(provider, row, env, origin) {
     state = "error";
     reason = row.last_error || "the last verification failed";
   } else if (row && row.token_ct) {
-    state = "connected";
+    state = "authorized";
     reason = row.last_error || "authorized, not verified yet";
   } else if (provider.mode === "oauth") {
     state = "available";
@@ -77,10 +123,17 @@ function publicCard(provider, row, env, origin) {
   }
 
   const expiresAt = row && row.expires_at ? Number(row.expires_at) : null;
+  const health = healthFor(provider, row, { state, missing, encryption, now: nowSec() });
   return {
     ...info,
     state,
     reason,
+    health_status: health.status,
+    health_reason: health.reason,
+    health_checked_at:
+      row && row.last_verified_at ? Number(row.last_verified_at)
+        : row && row.updated_at ? Number(row.updated_at)
+        : null,
     missing_env: missing,
     configured: missing.length === 0,
     account: row ? row.account || "" : "",
@@ -223,12 +276,19 @@ export function createConnections(deps = {}) {
       projects,
       summary: {
         verified: verifiedIds,
-        authorized: cards.filter((c) => c.state === "connected").map((c) => c.id),
+        authorized: cards.filter((c) => ["authorized", "connected"].includes(c.state)).map((c) => c.id),
         blocked: cards.filter((c) => ["blocked", "reauth_required", "error"].includes(c.state)).map((c) => c.id),
         not_configured: cards.filter((c) => c.state === "not_configured").map((c) => c.id),
         ready: cards.filter((c) => ["available", "ready"].includes(c.state)).map((c) => c.id),
         projects_ready: projects.filter((p) => p.ready).map((p) => p.id),
         projects_incomplete: projects.filter((p) => !p.ready).map((p) => p.id),
+        health: {
+          healthy: cards.filter((c) => c.health_status === "healthy").map((c) => c.id),
+          degraded: cards.filter((c) => c.health_status === "degraded").map((c) => c.id),
+          missing_credentials: cards.filter((c) => c.health_status === "missing_credentials").map((c) => c.id),
+          auth_failure: cards.filter((c) => c.health_status === "auth_failure").map((c) => c.id),
+          unavailable: cards.filter((c) => c.health_status === "unavailable").map((c) => c.id),
+        },
       },
     };
   }
@@ -373,7 +433,7 @@ export function createConnections(deps = {}) {
 
     await saveRow(env.DB, providerId, {
       mode: "oauth",
-      status: verified.ok ? "verified" : "connected",
+      status: verified.ok ? "verified" : "authorized",
       account: verified.ok ? verified.account || "" : "",
       scopes: provider.scopes,
       grants: tokens.scope ? tokens.scope.split(/[\s,]+/) : provider.scopes,
@@ -486,7 +546,9 @@ export function createConnections(deps = {}) {
       };
     }
 
-    const failedStatus = row && row.token_ct ? "error" : "not_configured";
+    // Credentials are present here (missing secrets returned 409 above), so a
+    // failed live call is an auth or availability fault, never "not configured".
+    const failedStatus = "error";
     await saveRow(env.DB, providerId, {
       mode: provider.mode,
       status: failedStatus,

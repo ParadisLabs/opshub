@@ -387,7 +387,9 @@ describe("dashboard panels", () => {
                           "data-notif-workspace", "/dashboard#", "openHashView",
                           "Search saved deals", "deal-search-run", "/dashboard/deals",
                           "Paper-trade management · PAPER/SHADOW", "paper-create", "Break-even",
-                          "No order was sent", "no seller contact"]) {
+                          "No order was sent", "no seller contact",
+                          "Telegram webhook bridge", "id=\"telegram-bridge\"", "loadTelegramBridge",
+                          "health_status", "health_reason"]) {
       assert.ok(html.includes(marker), "missing marker: " + marker);
     }
     assert.ok(!html.includes("send_live_order"), "dashboard must not offer live-order controls");
