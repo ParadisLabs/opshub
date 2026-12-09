@@ -248,7 +248,11 @@ app.post("/dashboard/command", async (ctx) => {
   await ensureTables(ctx.env.DB);
   try {
     const settings = await getSettings(ctx.env.DB);
-    const result = await handleCommand(command, "dashboard", { env: ctx.env }, settings);
+    // Dashboard and Telegram share owner-scoped reminder/report records.
+    // Pass the real Hono context for commands that need req/json/executionCtx.
+    const ownerChatId = String(ctx.env.TELEGRAM_CHAT_ID || "").split(",")[0].trim();
+    if (!ownerChatId) return ctx.json({ error: "The primary OpsHub owner chat is not configured" }, 503);
+    const result = await handleCommand(command, ownerChatId, ctx, settings);
     return ctx.json({ ok: true, command, result: String(result || "No response").slice(0, 12000), generated_at: nowSec() }, 200, { "cache-control": "no-store" });
   } catch (e) {
     console.error("Dashboard command failed:", e);
