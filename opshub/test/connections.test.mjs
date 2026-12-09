@@ -342,6 +342,98 @@ describe("OAuth authorization", () => {
   });
 });
 
+describe("connection health truthfulness", () => {
+  async function cards(env) {
+    const res = await app.request("/dashboard/connections", { headers: HEADERS }, env);
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+  const card = (data, id) => data.providers.find((p) => p.id === id);
+
+  test("marks a missing secret as missing credentials, not a connection", async () => {
+    const data = await cards(envFor(new DatabaseSync(":memory:")));
+    const groq = card(data, "groq");
+    assert.equal(groq.health_status, "missing_credentials");
+    assert.match(groq.health_reason, /GROQ_API_KEY/);
+    assert.notEqual(groq.state, "verified");
+  });
+
+  test("keeps a configured but unverified provider degraded", async () => {
+    const data = await cards(envFor(new DatabaseSync(":memory:"), { TELEGRAM_BOT_TOKEN: "bot-token-value" }));
+    const telegram = card(data, "telegram");
+    assert.equal(telegram.state, "ready");
+    assert.equal(telegram.health_status, "degraded");
+    assert.match(telegram.health_reason, /no live verification/i);
+  });
+
+  test("marks an app with no authorized account degraded, not connected", async () => {
+    const data = await cards(envFor(new DatabaseSync(":memory:")));
+    const youtube = card(data, "google-youtube");
+    assert.equal(youtube.state, "available");
+    assert.equal(youtube.health_status, "degraded");
+    assert.notEqual(youtube.health_status, "healthy");
+  });
+
+  test("marks a keyless endpoint degraded until a live request succeeds", async () => {
+    const data = await cards(envFor(new DatabaseSync(":memory:")));
+    assert.equal(card(data, "open-meteo").health_status, "degraded");
+  });
+
+  test("is healthy only after a real live call, and goes stale later", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = envFor(sqlite, { TELEGRAM_BOT_TOKEN: "bot-token-value" });
+    await withFetch(
+      async () => json({ ok: true, result: { username: "opshub_bot", id: 1 } }),
+      () => app.request("/dashboard/connections/telegram/verify", { method: "POST", headers: HEADERS }, env),
+    );
+    let data = await cards(env);
+    assert.equal(card(data, "telegram").health_status, "healthy");
+    assert.equal(card(data, "telegram").state, "verified");
+
+    const old = Math.floor(Date.now() / 1000) - 31 * 86400;
+    sqlite.prepare("UPDATE connections SET last_verified_at = ? WHERE provider = 'telegram'").run(old);
+    data = await cards(env);
+    const telegram = card(data, "telegram");
+    assert.equal(telegram.health_status, "degraded");
+    assert.match(telegram.health_reason, /verify again/);
+  });
+
+  test("reports an authentication failure instead of missing credentials", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = envFor(sqlite, { TELEGRAM_BOT_TOKEN: "bot-token-value" });
+    const res = await withFetch(
+      async () => json({ ok: false, description: "Unauthorized" }, 401),
+      () => app.request("/dashboard/connections/telegram/verify", { method: "POST", headers: HEADERS }, env),
+    );
+    assert.equal(res.status, 409);
+    const data = await cards(env);
+    const telegram = card(data, "telegram");
+    assert.equal(telegram.state, "error");
+    assert.equal(telegram.health_status, "auth_failure");
+    assert.match(telegram.health_reason, /Unauthorized/);
+  });
+
+  test("marks a provider with no backing service unavailable", async () => {
+    const data = await cards(envFor(new DatabaseSync(":memory:"), { RENDER_API_KEY: "render-key-value" }));
+    const rwanda = card(data, "rwanda-hosting");
+    assert.equal(rwanda.health_status, "unavailable");
+    assert.match(rwanda.health_reason, /repository/i);
+    assert.ok(!JSON.stringify(data).includes("render-key-value"));
+  });
+
+  test("publishes one health label per provider and consistent summary counts", async () => {
+    const data = await cards(envFor(new DatabaseSync(":memory:"), { TELEGRAM_BOT_TOKEN: "bot-token-value" }));
+    const allowed = new Set(["healthy", "degraded", "missing_credentials", "auth_failure", "unavailable"]);
+    for (const provider of data.providers) {
+      assert.ok(allowed.has(provider.health_status), provider.id + " has no truthful health label");
+      assert.ok(provider.health_reason.length > 0, provider.id + " must explain its health");
+    }
+    const health = data.summary.health;
+    const total = Object.values(health).reduce((n, list) => n + list.length, 0);
+    assert.equal(total, data.providers.length, "every provider appears in exactly one health bucket");
+  });
+});
+
 describe("verification, refresh and disconnect", () => {
   test("verifies with a live provider call and records the timestamp", async () => {
     const sqlite = new DatabaseSync(":memory:");

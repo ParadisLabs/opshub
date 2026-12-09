@@ -337,6 +337,9 @@ jobs:
           require_marker 'id="notif-workspaces"'
           require_marker 'renderNotifWorkspaces'
           require_marker 'unread_by_workspace'
+          require_marker 'id="telegram-bridge"'
+          require_marker 'loadTelegramBridge'
+          require_marker 'healthPill'
           data_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 120 \
             --output /tmp/opshub-dashboard.json --write-out '%{http_code}' \
             -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/data")" || {
@@ -401,6 +404,8 @@ jobs:
         env:
           OPSHUB_BASE_URL: https://opshub.landryparadis012.workers.dev
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set -euo pipefail
           node <<'NODE'
@@ -520,6 +525,83 @@ jobs:
             expect(unknownRead.status === 404, "Unknown notification read returned HTTP " + unknownRead.status);
             console.log("Notification feed verified: " + feed.data.notifications.length +
               " item(s), " + feed.data.unread + " unread across " + Object.keys(counts).length + " workspaces.");
+
+            // ---- Telegram: one registered webhook, authenticated and retry-safe ----
+            const hook = await call("/tg-webhook-info");
+            expect(hook.status === 200, "Telegram webhook info returned HTTP " + hook.status);
+            const hookInfo = hook.data.result || {};
+            expect(hookInfo.url === base + "/telegram",
+              "The registered webhook is not the shared endpoint: " + (hookInfo.url || "(empty)"));
+            const allowedUpdates = Array.isArray(hookInfo.allowed_updates) ? hookInfo.allowed_updates : [];
+            for (const kind of ["message", "callback_query"]) {
+              expect(allowedUpdates.includes(kind), "Webhook allowed_updates is missing " + kind);
+            }
+
+            const telegramSecret = String(process.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
+            const telegramChat = String(process.env.TELEGRAM_CHAT_ID || "").split(",")[0].trim();
+            expect(telegramSecret && telegramChat, "Telegram webhook secrets are not available to this check");
+            const updateId = 900000000 + (Number(process.env.GITHUB_RUN_ID || 0) % 90000000);
+            const probe = {
+              update_id: updateId,
+              message: {
+                message_id: 1,
+                date: Math.floor(Date.now() / 1000),
+                chat: { id: Number(telegramChat), type: "private" },
+                from: { id: Number(telegramChat), is_bot: false, first_name: "Deploy" },
+                text: "/repos",
+              },
+            };
+            async function postTelegram(body, secret) {
+              const res = await fetch(base + "/telegram?echo=1", {
+                method: "POST",
+                headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": secret },
+                body: JSON.stringify(body),
+                signal: AbortSignal.timeout(30000),
+              });
+              const text = await res.text();
+              let data = {};
+              try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { raw: text.slice(0, 200) }; }
+              return { status: res.status, data };
+            }
+            const firstUpdate = await postTelegram(probe, telegramSecret);
+            expect(firstUpdate.status === 200, "Telegram webhook returned HTTP " + firstUpdate.status);
+            expect(String(firstUpdate.data.reply || "").includes("faceless-studio"),
+              "A real signed command did not answer: " + JSON.stringify(firstUpdate.data).slice(0, 200));
+            const replayUpdate = await postTelegram(probe, telegramSecret);
+            expect(replayUpdate.data.duplicate === true, "A repeated update id was not deduplicated");
+            const deniedUpdate = await postTelegram({ ...probe, update_id: updateId + 1 }, "not-the-webhook-secret");
+            expect(deniedUpdate.status === 403, "A wrong webhook secret returned HTTP " + deniedUpdate.status);
+
+            const bridge = await call("/dashboard/telegram");
+            expect(bridge.status === 200, "Telegram bridge state returned HTTP " + bridge.status);
+            expect(bridge.data.bot && bridge.data.bot.single_bot === true, "The bridge must report one shared bot");
+            expect(bridge.data.bot.polling === false, "Legacy getUpdates polling must stay off");
+            expect(bridge.data.webhook && bridge.data.webhook.secret_present === true,
+              "The Telegram webhook secret is not reaching the Worker");
+            expect(bridge.data.inbound && bridge.data.inbound.total > 0, "No inbound update was persisted");
+            const bridgeText = JSON.stringify(bridge.data);
+            expect(!bridgeText.includes(telegramSecret), "The bridge state leaked the webhook secret");
+            expect(!bridgeText.includes(telegramChat), "The bridge state leaked a full chat id");
+            console.log("Telegram webhook verified: one bot, signed commands, duplicate update id suppressed.");
+
+            // ---- Connections Centre: one truthful health label per provider ----
+            const connState = await call("/dashboard/connections");
+            expect(connState.status === 200, "Connections Centre returned HTTP " + connState.status);
+            const healthLabels = new Set(["healthy", "degraded", "missing_credentials", "auth_failure", "unavailable"]);
+            for (const provider of connState.data.providers || []) {
+              expect(healthLabels.has(provider.health_status),
+                "Provider " + provider.id + " has no truthful health label: " + provider.health_status);
+              expect(String(provider.health_reason || "").length > 0,
+                "Provider " + provider.id + " does not explain its health");
+            }
+            const healthSummary = connState.data.summary && connState.data.summary.health;
+            expect(healthSummary, "Connections summary has no health buckets");
+            const healthTotal = Object.values(healthSummary).reduce((n, list) => n + list.length, 0);
+            expect(healthTotal === (connState.data.providers || []).length,
+              "Every provider must appear in exactly one health bucket");
+            const telegramCard = (connState.data.providers || []).find((p) => p.id === "telegram");
+            expect(telegramCard && telegramCard.health_status, "The Telegram connection card is missing");
+            console.log("Connections health: " + Object.entries(healthSummary).map(([k, v]) => k + "=" + v.length).join(", "));
 
             // ---- AI gateway: live request per configured provider ----
             const ai = await call("/dashboard/ai/verify", { method: "POST" });

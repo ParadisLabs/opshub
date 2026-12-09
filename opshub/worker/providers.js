@@ -633,6 +633,7 @@ export const PROVIDERS = [
     permissions: ["Read the Render service list to confirm the demo exists"],
     capabilities: ["hosted demo presence"],
     blocked: "No repository exists for rwanda-crypto-access-platform yet, so no service can be verified.",
+    unavailable: "No repository exists for rwanda-crypto-access-platform yet, so there is no demo service to verify.",
     verify: async ({ env, fetch }) => {
       const res = await httpJson(fetch, "https://api.render.com/v1/services?limit=100", {
         headers: { authorization: `Bearer ${env.RENDER_API_KEY}`, accept: "application/json" },
@@ -746,6 +747,7 @@ export function describeProvider(provider) {
     permissions: provider.permissions || [],
     capabilities: provider.capabilities || [],
     blocked: provider.blocked || "",
+    unavailable: provider.unavailable || "",
     pkce: provider.pkce === true,
     nonce: provider.nonce === true,
     keyless: provider.mode === "public",
