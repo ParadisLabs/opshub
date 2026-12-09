@@ -540,7 +540,8 @@ jobs:
             const telegramSecret = String(process.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
             const telegramChat = String(process.env.TELEGRAM_CHAT_ID || "").split(",")[0].trim();
             expect(telegramSecret && telegramChat, "Telegram webhook secrets are not available to this check");
-            const updateId = 900000000 + (Number(process.env.GITHUB_RUN_ID || 0) % 90000000);
+            const attemptSeed = Number(process.env.GITHUB_RUN_ID || 0) * 10 + Number(process.env.GITHUB_RUN_ATTEMPT || 1);
+            const updateId = 900000000 + (attemptSeed % 90000000);
             const probe = {
               update_id: updateId,
               message: {
