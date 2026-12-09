@@ -233,6 +233,55 @@ app.get("/dashboard", async (ctx) => {
   });
 });
 
+// ---------------- shared Telegram command surface ----------------
+app.post("/dashboard/command", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!sameOriginRequest(ctx)) return ctx.json({ error: "cross-origin request refused" }, 403);
+  if (!ctx.env.DB) return ctx.json({ error: "OpsHub database unavailable" }, 503);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON command request is required" }, 400);
+  }
+  const command = String(body.command || "").trim().slice(0, 500);
+  if (!command) return ctx.json({ error: "Enter a command or request" }, 400);
+  await ensureTables(ctx.env.DB);
+  try {
+    const settings = await getSettings(ctx.env.DB);
+    const result = await handleCommand(command, "dashboard", { env: ctx.env }, settings);
+    return ctx.json({ ok: true, command, result: String(result || "No response").slice(0, 12000), generated_at: nowSec() }, 200, { "cache-control": "no-store" });
+  } catch (e) {
+    console.error("Dashboard command failed:", e);
+    return ctx.json({ error: "Command failed: " + String(e).slice(0, 180) }, 500);
+  }
+});
+
+app.get("/dashboard/headlines", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  try {
+    const h = await getHeadlines(ctx, false);
+    return ctx.json({ generated_at: nowSec(), ...h }, 200, { "cache-control": "no-store" });
+  } catch (e) {
+    return ctx.json({ error: "Headlines unavailable" }, 502);
+  }
+});
+
+app.get("/dashboard/markets/news", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  try {
+    const settings = ctx.env.DB ? await getSettings(ctx.env.DB) : { ...DEFAULT_SETTINGS };
+    const events = await getFF(ctx);
+    const now = nowSec();
+    const upcoming = events.filter((e) => e.ts >= now).slice(0, 16);
+    const released = events.filter((e) => e.ts < now && e.actual).slice(-6);
+    return ctx.json({ generated_at: now, timezone: settings.tz, place: settings.place, upcoming, released }, 200, { "cache-control": "no-store" });
+  } catch (e) {
+    return ctx.json({ error: "Forex calendar unavailable" }, 502);
+  }
+});
+
 // ---------------- weather · independent of telemetry ----------------
 // The weather card must survive a broken GitHub/D1 telemetry path, so it has
 // its own endpoint, its own bounded Open-Meteo call and an explicit offline
