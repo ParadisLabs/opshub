@@ -733,10 +733,12 @@ jobs:
                 expect(detailDeal.usable_comps >= detailDeal.comps_required,
                   "A maximum offer was shown without enough sold comps");
               }
-              // "found" is never a valid target, so this must be refused and
-              // must not change the real deal state.
+              // Pick a target that is neither the current state nor an allowed
+              // edge, so this must be refused and must not change the deal.
+              const invalidTarget = ["won", "contacted", "posted", "taken", "found", "lost"]
+                .find((s) => s !== detailDeal.status && !(detailDeal.next_states || []).includes(s));
               const refused = await call("/dashboard/deals/" + encodeURIComponent(deal.deal_id) + "/status", {
-                method: "POST", body: { to_state: "found" },
+                method: "POST", body: { to_state: invalidTarget },
               });
               expect(refused.status === 409, "An invalid transition returned HTTP " + refused.status + " instead of 409");
               const unchanged = await call("/dashboard/deals/" + encodeURIComponent(deal.deal_id));
