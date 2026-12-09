@@ -340,6 +340,11 @@ jobs:
           require_marker 'id="telegram-bridge"'
           require_marker 'loadTelegramBridge'
           require_marker 'healthPill'
+          require_marker 'id="deal-detail"'
+          require_marker 'id="deal-flag-filter"'
+          require_marker 'renderDealDetail'
+          require_marker 'function openDeal'
+          require_marker 'function dealStatus'
           data_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 120 \
             --output /tmp/opshub-dashboard.json --write-out '%{http_code}' \
             -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/data")" || {
@@ -715,8 +720,30 @@ jobs:
                 method: "POST", body: { decision: "clear" },
               });
               console.log("Business Flip TAKE persisted and was cleared for verification on " + deal.deal_id + ".");
+
+              // ---- Deal detail, comps evidence and transition rules ----
+              const detail = await call("/dashboard/deals/" + encodeURIComponent(deal.deal_id));
+              expect(detail.status === 200, "Deal detail returned HTTP " + detail.status);
+              const detailDeal = detail.data.deal || {};
+              expect(Array.isArray(detailDeal.evidence), "Deal detail has no evidence array");
+              expect(Array.isArray(detailDeal.next_states), "Deal detail has no allowed next states");
+              expect(detail.data.discovery === "disabled", "Deal detail did not keep discovery disabled");
+              expect(detail.data.outreach === "manual", "Deal detail did not keep outreach manual");
+              if (detailDeal.max_offer != null) {
+                expect(detailDeal.usable_comps >= detailDeal.comps_required,
+                  "A maximum offer was shown without enough sold comps");
+              }
+              // "found" is never a valid target, so this must be refused and
+              // must not change the real deal state.
+              const refused = await call("/dashboard/deals/" + encodeURIComponent(deal.deal_id) + "/status", {
+                method: "POST", body: { to_state: "found" },
+              });
+              expect(refused.status === 409, "An invalid transition returned HTTP " + refused.status + " instead of 409");
+              const unchanged = await call("/dashboard/deals/" + encodeURIComponent(deal.deal_id));
+              expect((unchanged.data.deal || {}).status === detailDeal.status, "A refused transition changed the deal state");
+              console.log("Deal detail served with " + detailDeal.usable_comps + " usable sold comp(s); invalid transition refused.");
             } else {
-              warnings.push("No Business Flip deal exists in production, so TAKE/SKIP persistence could not be exercised end to end");
+              warnings.push("No Business Flip deal exists in production, so TAKE/SKIP persistence and deal detail could not be exercised end to end");
             }
 
             // ---- Publishing request owner message ----

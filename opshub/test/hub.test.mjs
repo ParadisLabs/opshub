@@ -266,6 +266,17 @@ describe("telegram button acks -> /acks relay", () => {
 
   test("Business Flip buttons dispatch through the OpsHub bot without a second poller", async () => {
     const { env, sqlite } = makeEnv({ HUB_GITHUB_TOKEN: "test-github-token" });
+    await initTables(env);
+    // A button may only move a deal OpsHub already stores, and only along an
+    // allowed edge. Seed the stored deal first.
+    sqlite.prepare("INSERT INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)").run(
+      "flip-deal-123-found", "flip.deal_found",
+      JSON.stringify({ type: "flip.deal_found", deal_id: "deal-123", title: "PS5", asking: 300, occurred_at: 100 }), 100,
+    );
+    sqlite.prepare("INSERT INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)").run(
+      "flip-deal-123-status", "flip.status_changed",
+      JSON.stringify({ type: "flip.status_changed", deal_id: "deal-123", status: "taken", occurred_at: 101 }), 101,
+    );
     let dispatch = null;
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
