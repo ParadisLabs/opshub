@@ -121,6 +121,27 @@ describe("AI provider gateway", () => {
     } finally { restore(); }
   });
 
+  test("malformed provider responses fail closed instead of returning invented text", async () => {
+    const restore = stubFetch(async (url) => {
+      const target = String(url);
+      if (target.includes("generativelanguage")) {
+        // 200 with a body that has no candidates and no text.
+        return new Response(JSON.stringify({ candidates: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      assert.match(target, /api\.groq\.com/);
+      return new Response("not json at all", { status: 200, headers: { "content-type": "text/plain" } });
+    });
+    try {
+      const result = await complete({ GEMINI_API_KEY: "g-key", GROQ_API_KEY: "q-key" }, {
+        messages: [{ role: "user", content: "hello" }], maxTokens: 10,
+      });
+      assert.equal(result.ok, false);
+      assert.equal(result.text, undefined, "no text may be fabricated from a malformed response");
+      assert.equal(result.attempts.length, 2, "both configured providers should be attempted exactly once");
+      assert.match(String(result.error), /failed/i);
+    } finally { restore(); }
+  });
+
   test("verifyProviders records real outcomes and never returns key material", async () => {
     const sqlite = new DatabaseSync(":memory:");
     const db = d1(sqlite);

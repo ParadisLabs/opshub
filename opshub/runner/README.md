@@ -71,10 +71,13 @@ docker run -d --name browser-runner \
 
 ### Locked-down machine (no root)
 
-`./runner/setup-local.sh` downloads Chromium and the shared libraries it needs
-into the repository and writes a `fonts.conf`. Without fontconfig Chromium
-aborts with `SkFontMgr_FontConfigInterface ... Not implemented` as soon as a
-page needs text layout — that failure is what this script prevents.
+`./runner/setup-local.sh` extracts the staged Debian packages in `../.debs` into
+`../.libs/extracted`, then runs the acceptance suite. `server.mjs` calls
+`lib-path.mjs` at startup, which adds the extracted library directories to
+`LD_LIBRARY_PATH` and writes a minimal `fonts.conf` for the extracted fonts.
+Both are inherited by the Chromium child process, so no manual `export` is
+needed. Without that fontconfig file Chromium's renderer traps (SIGTRAP) as soon
+as a page contains a text input — the failure the acceptance test now catches.
 
 ## Wire OpsHub to it
 

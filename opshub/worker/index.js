@@ -79,6 +79,21 @@ import {
   OUTCOME_RULES,
 } from "./signal_outcomes.js";
 import { connections } from "./connections.js";
+import { listDeals } from "./deals.js";
+import {
+  ensureNotificationTables,
+  listNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  syncNotifications,
+} from "./notifications.js";
+import {
+  applyPaperAction,
+  createPaperTrade,
+  ensurePaperTradeTables,
+  getPaperTrade,
+  listPaperTrades,
+} from "./paper_trades.js";
 import {
   ensureSocialTables,
   listAccounts as listSocialAccounts,
@@ -651,6 +666,9 @@ async function _ensureTables(db) {
   // Signal outcomes, outcome history and imported fills: additive tables, so a
   // database that predates them simply starts empty.
   await ensureOutcomeTables(db);
+  // Operator notification ledger and the separate paper-trade management plan.
+  await ensureNotificationTables(db);
+  await ensurePaperTradeTables(db);
   for (const [column, type] of [["owner_message", "TEXT"], ["decided_by", "TEXT"], ["decided_at", "INTEGER"]]) {
     const info = await db.prepare("PRAGMA table_info(platform_posts)").all();
     if (!(info.results || []).some((row) => row.name === column)) {
@@ -3476,6 +3494,125 @@ app.get("/dashboard/data", async (ctx) => {
   } catch (e) {
     console.error("Dashboard snapshot failed:", e);
     return ctx.json({ error: "dashboard snapshot unavailable" }, 500);
+  }
+});
+
+// ---------------- notification feed ----------------
+// Every entry is derived from a persisted record by syncNotifications; the
+// endpoints below only read or change read state. Nothing is fabricated here.
+app.get("/dashboard/notifications", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    await ensureTables(ctx.env.DB);
+    const synced = await syncNotifications(ctx.env.DB);
+    const view = await listNotifications(ctx.env.DB, {
+      unreadOnly: ctx.req.query("unread") === "1",
+      limit: Number(ctx.req.query("limit")) || 50,
+    });
+    return ctx.json({ generated_at: nowSec(), ...view, synced }, 200, { "cache-control": "no-store" });
+  } catch (e) {
+    console.error("Notifications failed:", e);
+    return ctx.json({ error: "notification feed unavailable" }, 500);
+  }
+});
+
+app.post("/dashboard/notifications/read-all", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const result = await markAllNotificationsRead(ctx.env.DB);
+  const view = await listNotifications(ctx.env.DB, { limit: 50 });
+  return ctx.json({ ok: true, changed: result.changed, unread: view.unread });
+});
+
+app.post("/dashboard/notifications/:id/read", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const result = await markNotificationRead(ctx.env.DB, ctx.req.param("id"));
+  if (!result.found) return ctx.json({ error: "Unknown notification" }, 404);
+  return ctx.json({ ok: true, changed: result.changed, notification: result.notification });
+});
+
+// ---------------- saved-deal search ----------------
+// Reads the persisted flip.* event stream only. No discovery is triggered.
+app.get("/dashboard/deals", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const view = await listDeals(ctx.env.DB, {
+    q: String(ctx.req.query("q") || "").slice(0, 120),
+    state: String(ctx.req.query("state") || "").slice(0, 40),
+    limit: Number(ctx.req.query("limit")) || 50,
+  });
+  return ctx.json({ generated_at: nowSec(), ...view, discovery: "disabled" }, 200, { "cache-control": "no-store" });
+});
+
+// ---------------- ICC paper-trade management ----------------
+// A separate, versioned ledger. Original signal rows and outcomes are never
+// mutated; every action is authenticated, idempotent and append-only.
+app.get("/dashboard/icc/paper-trades", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const view = await listPaperTrades(ctx.env.DB, {
+    signalId: String(ctx.req.query("signal_id") || ""),
+    status: String(ctx.req.query("status") || ""),
+    limit: Number(ctx.req.query("limit")) || 50,
+  });
+  return ctx.json({ generated_at: nowSec(), ...view }, 200, { "cache-control": "no-store" });
+});
+
+app.get("/dashboard/icc/paper-trades/:id", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const trade = await getPaperTrade(ctx.env.DB, ctx.req.param("id"));
+  if (!trade) return ctx.json({ error: "Unknown paper trade" }, 404);
+  return ctx.json({ trade }, 200, { "cache-control": "no-store" });
+});
+
+app.post("/dashboard/icc/paper-trades", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  try {
+    const result = await createPaperTrade(ctx.env.DB, body);
+    return ctx.json({ ok: true, mode: "paper", ...result }, result.created ? 201 : 200);
+  } catch (e) {
+    if (e && e.status) return ctx.json({ error: e.message }, e.status);
+    console.error("Paper trade create failed:", e);
+    return ctx.json({ error: "paper trade could not be created" }, 500);
+  }
+});
+
+app.post("/dashboard/icc/paper-trades/:id/actions", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  try {
+    const result = await applyPaperAction(ctx.env.DB, ctx.req.param("id"), body);
+    return ctx.json({ ok: true, mode: "paper", ...result });
+  } catch (e) {
+    if (e && e.status) return ctx.json({ error: e.message }, e.status);
+    console.error("Paper action failed:", e);
+    return ctx.json({ error: "paper trade action failed" }, 500);
   }
 });
 

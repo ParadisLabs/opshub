@@ -26,6 +26,15 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
+import { ensureChromiumLibraryPath } from "./lib-path.mjs";
+
+// Point Chromium at any locally extracted shared libraries before Playwright
+// spawns it. The child inherits process.env, so this works from a shell, a
+// service manager or the acceptance harness without a manual export.
+const CHROMIUM_LIBS = ensureChromiumLibraryPath();
+if (CHROMIUM_LIBS.applied) {
+  console.log(`[runner] LD_LIBRARY_PATH includes ${CHROMIUM_LIBS.dirs.length} local library dir(s)`);
+}
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -337,7 +346,10 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://runner.local");
   try {
     if (url.pathname === "/health") {
-      return json(res, 200, { ok: true, service: "opshub-browser-runner", sessions: sessions.size, allowLocal: ALLOW_LOCAL });
+      return json(res, 200, {
+        ok: true, service: "opshub-browser-runner", sessions: sessions.size, allowLocal: ALLOW_LOCAL,
+        chromium_libs: { applied: CHROMIUM_LIBS.applied, dirs: CHROMIUM_LIBS.dirs.length },
+      });
     }
     if (!authorized(req)) return json(res, 401, { error: "unauthorized" });
 
