@@ -86,6 +86,26 @@ for (const [name, viewport] of VIEWPORTS) {
     record({ viewport: name, view, ok: panels > 0 && text.trim().length > 20, panels, chars: text.trim().length });
   }
 
+  // The Overview notification feed must render its workspace counters from the
+  // authenticated endpoint, and each counter must open that workspace.
+  if (name === "desktop") {
+    await page.locator('.view-nav [data-view-target="overview"]').click();
+    await page.waitForTimeout(800);
+    const feed = page.locator("#notif-workspaces");
+    const chips = feed.locator("a[data-notif-workspace]");
+    const chipCount = await chips.count();
+    const feedText = String((await feed.textContent()) || "").trim();
+    record({ viewport: name, check: "notif-workspaces", ok: chipCount > 0 || feedText.length > 0, chips: chipCount });
+    if (chipCount > 0) {
+      const href = String((await chips.first().getAttribute("href")) || "");
+      const target = href.split("#")[1] || "";
+      await Promise.all([page.waitForLoadState("domcontentloaded"), chips.first().click()]);
+      await page.waitForTimeout(500);
+      const shown = await page.locator(`[data-view="${target}"]:not([hidden]):not(.wtabs)`).count();
+      record({ viewport: name, check: "notif-chip-opens-workspace", ok: shown > 0, target });
+    }
+  }
+
   // Clicking a project card must open that project's workspace.
   await page.locator('.view-nav [data-view-target="projects"]').click();
   await page.waitForTimeout(200);

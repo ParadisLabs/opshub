@@ -3509,6 +3509,7 @@ app.get("/dashboard/notifications", async (ctx) => {
     const synced = await syncNotifications(ctx.env.DB);
     const view = await listNotifications(ctx.env.DB, {
       unreadOnly: ctx.req.query("unread") === "1",
+      workspace: String(ctx.req.query("workspace") || "").slice(0, 40),
       limit: Number(ctx.req.query("limit")) || 50,
     });
     return ctx.json({ generated_at: nowSec(), ...view, synced }, 200, { "cache-control": "no-store" });
@@ -3525,7 +3526,12 @@ app.post("/dashboard/notifications/read-all", async (ctx) => {
   await ensureTables(ctx.env.DB);
   const result = await markAllNotificationsRead(ctx.env.DB);
   const view = await listNotifications(ctx.env.DB, { limit: 50 });
-  return ctx.json({ ok: true, changed: result.changed, unread: view.unread });
+  return ctx.json({
+    ok: true,
+    changed: result.changed,
+    unread: view.unread,
+    unread_by_workspace: view.unread_by_workspace,
+  });
 });
 
 app.post("/dashboard/notifications/:id/read", async (ctx) => {
