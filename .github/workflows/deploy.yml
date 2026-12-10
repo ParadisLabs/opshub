@@ -46,6 +46,8 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PIXABAY_API: ${{ secrets.PIXABAY_API }}
+          # Optional: enables explicit, operator-started Apify searches in Business Flip.
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -165,7 +167,7 @@ jobs:
             "DASHBOARD_PASSWORD", "CONNECTIONS_ENCRYPTION_KEY", "GROQ_API_KEY",
             "GEMINI_API_KEY", "PIXABAY_API", "TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET",
             "TELEGRAM_CHAT_ID", "HUB_URL", "HUB_WEBHOOK_SECRET", "HUB_CRON_SECRET",
-            "HUB_GITHUB_TOKEN", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET",
+            "HUB_GITHUB_TOKEN", "APIFY_TOKEN", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET",
             "YOUTUBE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
             "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REFRESH_TOKEN",
             "META_APP_ID", "META_APP_SECRET", "META_ACCESS_TOKEN",
