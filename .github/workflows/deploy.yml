@@ -46,6 +46,8 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PIXABAY_API: ${{ secrets.PIXABAY_API }}
+          # Optional: enables explicit, operator-started Apify searches in Business Flip.
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -165,7 +167,7 @@ jobs:
             "DASHBOARD_PASSWORD", "CONNECTIONS_ENCRYPTION_KEY", "GROQ_API_KEY",
             "GEMINI_API_KEY", "PIXABAY_API", "TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET",
             "TELEGRAM_CHAT_ID", "HUB_URL", "HUB_WEBHOOK_SECRET", "HUB_CRON_SECRET",
-            "HUB_GITHUB_TOKEN", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET",
+            "HUB_GITHUB_TOKEN", "APIFY_TOKEN", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET",
             "YOUTUBE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
             "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REFRESH_TOKEN",
             "META_APP_ID", "META_APP_SECRET", "META_ACCESS_TOKEN",
@@ -341,6 +343,17 @@ jobs:
           require_marker 'loadTelegramBridge'
           require_marker 'healthPill'
           require_marker 'id="deal-detail"'
+          require_marker 'id="newdeal-run"'
+          require_marker 'id="newdeal-query"'
+          require_marker 'id="newdeal-results"'
+          require_marker 'data-flip-tab="new"'
+          require_marker 'function loadDiscovery'
+          require_marker 'function runNewDealSearch'
+          require_marker 'id="icc-signals"'
+          require_marker 'id="icc-detail"'
+          require_marker 'id="icc-chart"'
+          require_marker 'function startTrackingSignal'
+          require_marker 'function loadTrackingInto'
           require_marker 'id="deal-flag-filter"'
           require_marker 'renderDealDetail'
           require_marker 'function openDeal'
@@ -379,6 +392,75 @@ jobs:
           console.log("OpsHub dashboard authentication, HTML, D1-backed snapshot and safety flags passed.");
           NODE
 
+          # Read-only Business Flip and ICC checks. This deliberately does not
+          # POST /dashboard/deals/search, start tracking, or mutate a paper plan.
+          discovery_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 60 \
+            --output /tmp/opshub-deals-discovery.json --write-out '%{http_code}' \
+            -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/deals/discovery")" || {
+            echo "::error::Business Flip discovery status request failed"; exit 1; }
+          if [[ "$discovery_status" != "200" ]]; then
+            echo "::error::Business Flip discovery status returned HTTP $discovery_status."
+            exit 1
+          fi
+          node - /tmp/opshub-deals-discovery.json <<'NODE'
+          const fs = require("node:fs");
+          const data = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const providers = data.providers || [];
+          const apify = providers.find(p => p.id === "apify-facebook-marketplace");
+          const session = providers.find(p => p.id === "facebook-marketplace-session");
+          if (!apify || typeof apify.enabled !== "boolean" || !session || session.enabled !== true) {
+            throw new Error("Business Flip provider catalogue is incomplete or the free session provider is not ready");
+          }
+          if (!apify.enabled) console.log("::warning::Apify manual search is blocked in the Worker. If approved, configure APIFY_TOKEN as an OpsHub repository secret; no paid request was made.");
+          else console.log("Apify manual search credential is present in the Worker; no paid request was made.");
+          console.log("Business Flip discovery status route passed; provider inventory: " + providers.length);
+          NODE
+
+          signals_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 60 \
+            --output /tmp/opshub-icc-signals.json --write-out '%{http_code}' \
+            -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/signals?limit=1")" || {
+            echo "::error::ICC signals read request failed"; exit 1; }
+          if [[ "$signals_status" != "200" ]]; then
+            echo "::error::ICC signals route returned HTTP $signals_status."
+            exit 1
+          fi
+          paper_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 60 \
+            --output /tmp/opshub-icc-paper.json --write-out '%{http_code}' \
+            -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/icc/paper-trades?limit=1")" || {
+            echo "::error::ICC paper-plan read request failed"; exit 1; }
+          if [[ "$paper_status" != "200" ]]; then
+            echo "::error::ICC paper-trades route returned HTTP $paper_status."
+            exit 1
+          fi
+          node - /tmp/opshub-icc-signals.json /tmp/opshub-icc-paper.json <<'NODE'
+          const fs = require("node:fs");
+          const signals = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const paper = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+          if (!Array.isArray(signals.signals) || !Array.isArray(paper.trades)) {
+            throw new Error("ICC read routes returned an invalid response shape");
+          }
+          console.log("ICC signals and paper-plan read routes passed; signals=" + signals.signals.length + ", plans=" + paper.trades.length);
+          NODE
+
+          # A public candle probe is read-only. Provider outages are surfaced as
+          # warnings instead of blocking a safe deployment.
+          candles_status="$(curl --silent --show-error --max-time 30 \
+            --output /tmp/opshub-icc-candles.json --write-out '%{http_code}' \
+            -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/dashboard/icc/candles?symbol=XAUUSD&interval=15m")" || candles_status="000"
+          if [[ "$candles_status" == "200" ]]; then
+            node - /tmp/opshub-icc-candles.json <<'NODE'
+          const fs = require("node:fs");
+          const data = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          if (data.ok === true && Array.isArray(data.bars) && data.bars.length > 0) {
+            console.log("ICC candle provider returned " + data.bars.length + " bars from " + (data.source || "unknown"));
+          } else {
+            console.log("::warning::ICC candle endpoint responded but has no usable bars: " + (data.error || "empty"));
+          }
+          NODE
+          else
+            echo "::warning::ICC candle provider probe returned HTTP $candles_status; charts and paper tracking may be temporarily unavailable."
+          fi
+
           readiness_status="$(curl --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 90 \
             --output /tmp/opshub-api-readiness.json --write-out '%{http_code}' \
             -H "Authorization: Basic $auth" -H "Accept: application/json" "$base/api-readiness")" || {
@@ -400,6 +482,29 @@ jobs:
           }
           console.log("OpsHub API readiness route and provider inventory passed (credential presence only).");
           NODE
+
+      - name: Install Playwright for production dashboard verification
+        working-directory: opshub
+        run: |
+          set -euo pipefail
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Verify dashboard interactions in Chromium
+        working-directory: opshub
+        env:
+          BASE_URL: https://opshub.landryparadis012.workers.dev
+          DASHBOARD_USER: operator
+          DASHBOARD_PASS: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: node scripts/verify-dashboard.mjs
+
+      - name: Upload production dashboard screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opshub-dashboard-${{ github.sha }}
+          path: opshub/artifacts/dashboard/
+          if-no-files-found: ignore
 
       - name: Verify command-centre capabilities in production
         # Real end-to-end acceptance against the deployed Worker: a schedule is

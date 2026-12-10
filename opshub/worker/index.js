@@ -3381,6 +3381,11 @@ app.post("/ingest", async (ctx) => {
       secret,
     });
     if (!checked.ok) return ctx.json({ error: checked.error || "invalid signature" }, 401);
+    // A signed Business Flip probe verifies URL + shared HMAC without writing
+    // an event, creating a job, or invoking any provider.
+    if (body.type === "system.healthcheck" && body.source === "flip" && body.event_id === "flip-webhook-healthcheck") {
+      return ctx.json({ status: "ok", event: body.type, stored: false }, 200);
+    }
     if (!ctx.env.DB) return ctx.json({ status: "ok", event: body.type, stored: false }, 200);
     await ensureTables(ctx.env.DB);
     const ingestLimit = await takeLimit(ctx.env.DB, {

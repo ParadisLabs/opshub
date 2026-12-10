@@ -164,6 +164,25 @@ describe("ingest: HMAC + idempotency + job ledger", () => {
     assert.equal(job.status, "recorded");
   });
 
+  test("signed Business Flip healthcheck verifies the callback without storing an event", async () => {
+    const { env, sqlite } = makeEnv();
+    await initTables(env);
+    const body = {
+      schema_version: 1,
+      event_id: "flip-webhook-healthcheck",
+      type: "system.healthcheck",
+      source: "flip",
+      occurred_at: Math.floor(Date.now() / 1000),
+    };
+    const res = await signedPost("/ingest", body, env);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      status: "ok", event: "system.healthcheck", stored: false,
+    });
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM events").get().n, 0);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM jobs").get().n, 0);
+  });
+
   test("duplicate deliveries are deduplicated (idempotent)", async () => {
     const { env, sqlite } = makeEnv();
     const raw = JSON.stringify({ type: "studio.produce", event_id: "dup-1" });
