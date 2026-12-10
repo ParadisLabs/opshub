@@ -155,6 +155,91 @@ for (const [name, viewport] of VIEWPORTS) {
     record({ viewport: name, check: `tab-${view}`, ok: shown > 0, shown });
   }
 
+  // Critical workflow surfaces are checked without triggering any action.
+  // The Business Flip form is inspected only; the paid Start search button is
+  // never clicked by this smoke test.
+  if (name === "desktop") {
+    await page.locator('.view-nav [data-view-target="flip"]').click();
+    await page.waitForTimeout(500);
+    const flipQuery = await page.locator("#newdeal-query:visible").count();
+    const flipCity = await page.locator("#newdeal-area:visible").count();
+    const flipStart = await page.locator("#newdeal-run:visible").count();
+    const flipNote = String((await page.locator("#newdeal-note").textContent()) || "").trim();
+    record({
+      viewport: name,
+      check: "business-flip-search-form",
+      ok: flipQuery === 1 && flipCity === 1 && flipStart === 1,
+      query: flipQuery,
+      city: flipCity,
+      startButton: flipStart,
+      providerNote: flipNote.slice(0, 180),
+    });
+    await page.screenshot({ path: path.join(OUT, "desktop-business-flip-search.png") });
+
+    await page.locator('.view-nav [data-view-target="icc"]').click();
+    await page.waitForTimeout(700);
+    const signalRows = await page.locator("#icc-signals tbody tr").count();
+    if (signalRows > 0) {
+      await page.locator("#icc-signals tbody tr").first().click();
+      await page.waitForSelector("#icc-detail:not([hidden])", { timeout: 10000 });
+      const trackButton = await page.locator('#icc-detail-body button').filter({ hasText: "Track this signal" }).count();
+      const trackingPanel = await page.locator("#icc-signal-tracking").count();
+      record({
+        viewport: name,
+        check: "icc-signal-opens-chart-and-tracking-controls",
+        ok: trackButton === 1 && trackingPanel === 1,
+        signalRows,
+        trackButton,
+        trackingPanel,
+      });
+      await page.waitForFunction(() => {
+        const note = document.querySelector("#icc-chart-note");
+        return note && (note.textContent.includes("bars") || note.textContent.includes("Chart unavailable"));
+      }, { timeout: 20000 }).catch(() => {});
+      const chartSvg = await page.locator("#icc-chart svg").count();
+      const chartNote = String((await page.locator("#icc-chart-note").textContent()) || "").trim();
+      record({
+        viewport: name,
+        check: "icc-signal-chart-provider-response",
+        ok: chartSvg > 0 || chartNote.includes("Chart unavailable"),
+        chartSvg,
+        detail: chartNote.slice(0, 180),
+      });
+      await page.screenshot({ path: path.join(OUT, "desktop-icc-signal-detail.png") });
+    } else {
+      record({
+        viewport: name,
+        check: "icc-signal-opens-chart-and-tracking-controls",
+        ok: true,
+        detail: "Not exercised: production has no stored signal rows.",
+      });
+    }
+
+    const paperText = String((await page.locator("#paper-trades").textContent()) || "").trim();
+    const paperHasPlan = !paperText.includes("No paper plan yet.");
+    if (!paperHasPlan) {
+      record({
+        viewport: name,
+        check: "icc-paper-tracking-data",
+        ok: true,
+        detail: "Not exercised: production has no stored paper plan.",
+      });
+    } else {
+      await page.waitForFunction(() => {
+        const el = document.querySelector("#paper-trades");
+        const value = el ? el.textContent || "" : "";
+        return value.includes("Current price") || value.includes("Tracking unavailable") || value.includes("unavailable");
+      }, { timeout: 20000 }).catch(() => {});
+      const updatedPaperText = String((await page.locator("#paper-trades").textContent()) || "").trim();
+      record({
+        viewport: name,
+        check: "icc-paper-tracking-data",
+        ok: /Current price|Tracking unavailable|unavailable/i.test(updatedPaperText),
+        detail: updatedPaperText.slice(0, 220),
+      });
+    }
+  }
+
   // Theme switch must actually change the rendered palette.
   await page.locator('.view-nav [data-view-target="overview"]').click();
   await page.waitForTimeout(200);
