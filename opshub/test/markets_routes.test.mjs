@@ -49,7 +49,9 @@ const now = () => Math.floor(Date.now() / 1000);
 describe("Markets calendar route", () => {
   test("serves the cached feed with its real UTC release time", async () => {
     const { sqlite, env } = await setup();
-    const cpi = Date.UTC(2026, 11, 10, 13, 30) / 1000;
+    // One hour from now, so the fixture cannot flip from "upcoming" to "past"
+    // when this suite happens to run after the hard-coded time of day.
+    const cpi = now() + 3600;
     sqlite.prepare("INSERT OR REPLACE INTO kv (k, v) VALUES (?,?)").run("ffcal", JSON.stringify({
       t: now(),
       events: [{ event_id: "cpi", title: "CPI y/y", country: "USD", impact: "High", ts: cpi, time_exact: true, forecast: "3.7%", previous: "3.7%", actual: "", url: "" }],
@@ -59,7 +61,7 @@ describe("Markets calendar route", () => {
     const body = await res.json();
     const event = body.events.find((e) => e.title === "CPI y/y");
     assert.ok(event, "CPI must be in the Markets window");
-    assert.equal(event.time_utc, "2026-12-10T13:30:00.000Z");
+    assert.equal(event.time_utc, new Date(cpi * 1000).toISOString());
     assert.equal(event.status, "upcoming");
     assert.equal(body.source.name, "Forex Factory weekly calendar");
   });

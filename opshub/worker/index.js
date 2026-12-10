@@ -5387,7 +5387,17 @@ app.post("/dashboard/produce", async (ctx) => {
   const studio = canonStudio(body.studio);
   if (!studio || !STUDIO_REPO[studio]) return ctx.json({ error: "Unknown studio" }, 400);
   const topic = String(body.topic || "").trim().slice(0, 300);
-  if (!topic) return ctx.json({ error: "Please provide a production topic" }, 400);
+  // A stored-episode render produces a real MP4 from a committed script. It is
+  // Deep History only, and it never calls an AI writer.
+  const renderStored = body.render_stored === true || String(body.render_stored || "") === "true";
+  const episode = String(body.episode || "").trim().slice(0, 120);
+  if (renderStored && studio !== "deep-history") {
+    return ctx.json({ error: "Stored-episode rendering is only available for Deep History" }, 400);
+  }
+  if (renderStored && !/^ep[0-9]{3}[a-z0-9-]*$/.test(episode)) {
+    return ctx.json({ error: "A stored episode slug is required (for example ep001-a-day-in-the-life-of-a-roman-legionary)" }, 400);
+  }
+  if (!topic && !renderStored) return ctx.json({ error: "Please provide a production topic" }, 400);
   const repo = STUDIO_REPO[studio];
   const target = Object.values(DISPATCH_TARGETS).find((item) => item.repo === repo);
   if (!target) return ctx.json({ error: "Studio dispatch target is unavailable" }, 503);
@@ -5411,15 +5421,25 @@ app.post("/dashboard/produce", async (ctx) => {
   const jobId = studio + "-" + nowSec() + "-" + Math.random().toString(36).slice(2, 8);
   await createProduction(ctx.env.DB, {
     job_id: jobId, studio, topic, status: "dispatched", stage: "research",
-    detail: "Synthetic render test requested from OpsHub dashboard" +
+    detail: (renderStored
+      ? "Stored episode render requested from OpsHub dashboard: " + episode
+      : "Synthetic render test requested from OpsHub dashboard") +
       (warnings.length ? " (" + warnings.join("; ") + ")" : ""),
-    qa: { synthetic: true, publishable: false, approval_required: true },
+    qa: renderStored
+      ? { synthetic: false, publishable: false, approval_required: true, render_stored: true, episode }
+      : { synthetic: true, publishable: false, approval_required: true },
   });
-  const eventType = studio === "deep-history" ? "opshub.synthetic_smoke" : "opshub.synthetic_test";
+  const eventType = renderStored ? "opshub.render_stored"
+    : (studio === "deep-history" ? "opshub.synthetic_smoke" : "opshub.synthetic_test");
   // Order matters: the first nine keys stay top-level, everything else is
   // nested under `meta` to stay inside GitHub's ten-property limit. The studio
   // gate reads client_payload.synthetic, so it must stay at the top level.
-  const payload = {
+  const payload = renderStored ? {
+    schema_version: "1.0", event: eventType, job_id: jobId, studio, topic,
+    episode, synthetic: false, approval_required: true, publishing_enabled: false,
+    meta: { requested_by: "dashboard", language: "en", format: "documentary",
+            production_mode: "stored_render" },
+  } : {
     schema_version: "1.0", event: eventType, job_id: jobId, studio, topic,
     synthetic: true, approval_required: true, publishing_enabled: false,
     requested_by: "dashboard",
@@ -5430,8 +5450,10 @@ app.post("/dashboard/produce", async (ctx) => {
     job_id: "dispatch:" + jobId, service: repo,
     kind: "repository_dispatch", status: result.ok ? "dispatched" : "dispatch_failed",
     detail: result.ok
-      ? "Synthetic video test dispatched; no AI provider calls or public publishing"
-      : "Synthetic video test dispatch failed: " + String(result.error || result.status).slice(0, 120),
+      ? (renderStored
+        ? "Stored episode render dispatched: " + episode
+        : "Synthetic video test dispatched; no AI provider calls or public publishing")
+      : "Studio dispatch failed: " + String(result.error || result.status).slice(0, 120),
   });
   if (!result.ok) {
     await updateProduction(ctx.env.DB, jobId, {
@@ -5443,7 +5465,9 @@ app.post("/dashboard/produce", async (ctx) => {
     ok: true, job_id: jobId, repo, workflow_event: eventType,
     capabilities: capabilities || null,
     warnings,
-    message: "Synthetic render queued. The finished MP4 will be attached to its GitHub Actions run; it will not be published." +
+    message: (renderStored
+      ? "Stored episode render queued. The MP4 and SRT will be attached to its GitHub Actions run; nothing is published."
+      : "Synthetic render queued. The finished MP4 will be attached to its GitHub Actions run; it will not be published.") +
       (warnings.length ? " Unverified providers: " + warnings.join("; ") + "." : ""),
   }, 202);
 });
