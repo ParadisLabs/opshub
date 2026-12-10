@@ -149,6 +149,13 @@ function providerOrder(instrument, interval) {
   return order.filter((name) => !!PROVIDERS[name]);
 }
 
+/** Accept both epoch seconds and milliseconds from a provider. */
+export function barSeconds(stamp) {
+  const n = Number(stamp);
+  if (!Number.isFinite(n)) return null;
+  return Math.floor(n > 1e12 ? n / 1000 : n);
+}
+
 function precisionFor(price) {
   const p = Math.abs(Number(price) || 0);
   if (p >= 1000) return 2;
@@ -192,7 +199,7 @@ export async function probeInstrument(symbol, interval = "15m", opts = {}) {
       interval,
       provider: res.provider,
       bars: bars.length,
-      last_bar_at: Math.floor(Number(last[0]) / 1000),
+      last_bar_at: barSeconds(last[0]),
       price: Number(last[4]),
       precision: precisionFor(last[4]),
       fetched_at: res.fetched_at || Math.floor(Date.now() / 1000),

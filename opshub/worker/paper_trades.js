@@ -65,8 +65,17 @@ function fail(status, error) {
 }
 
 function finite(value) {
+  if (value === null || value === undefined || String(value).trim() === "") return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
+}
+
+/** First value that is genuinely supplied; an empty form field is not a value. */
+function pick(...values) {
+  for (const value of values) {
+    if (value !== null && value !== undefined && String(value).trim() !== "") return value;
+  }
+  return null;
 }
 
 function directionOf(value, signalDirection) {
@@ -195,8 +204,8 @@ export async function createPaperTrade(db, body = {}) {
 
   const direction = directionOf(body.direction, signal.direction);
   if (!direction) throw fail(400, "direction must be long or short");
-  const entry = finite(body.entry ?? signal.entry);
-  const stop = finite(body.stop ?? signal.sl);
+  const entry = finite(pick(body.entry, signal.entry));
+  const stop = finite(pick(body.stop, signal.sl));
   if (entry == null || stop == null || entry === stop) {
     throw fail(400, "entry and stop must be different finite numbers");
   }
@@ -208,7 +217,7 @@ export async function createPaperTrade(db, body = {}) {
 
   const targets = {};
   for (const label of TARGET_LABELS) {
-    const value = finite(body[label] ?? (body.targets && body.targets[label]));
+    const value = finite(pick(body[label], body.targets && body.targets[label]));
     if (value == null) continue;
     if (direction === "long" ? value <= entry : value >= entry) {
       throw fail(400, `${label} must be beyond entry for a ${direction} trade`);
@@ -216,7 +225,7 @@ export async function createPaperTrade(db, body = {}) {
     targets[label] = value;
   }
   if (Object.keys(targets).length === 0) {
-    const tp = finite(body.tp ?? signal.tp);
+    const tp = finite(pick(body.tp, signal.tp));
     if (tp != null && (direction === "long" ? tp > entry : tp < entry)) targets.tp1 = tp;
   }
 

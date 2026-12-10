@@ -79,7 +79,10 @@ import {
   OUTCOME_RULES,
 } from "./signal_outcomes.js";
 import { connections } from "./connections.js";
-import { listDeals, getDeal, getDealState, recordDealTransition, saveSellerDraft, setTransitionDelivery } from "./deals.js";
+import { listDeals, getDeal, getDealState, recordDealTransition, saveSellerDraft, setTransitionDelivery, archiveDeal, discoveryStatus } from "./deals.js";
+import { calendarView, parseForexFactory, parseRssItems } from "./markets.js";
+import { startTracking, trackingSnapshot } from "./tracking.js";
+import { addEpisode, getSeries, listSeries, proposeSeries, saveSeries, seriesProgress } from "./series.js";
 import { DECISION_TO_STATE, isValidDealTransition, normalizeDealState } from "./deal_state.js";
 import {
   ensureNotificationTables,
@@ -803,6 +806,7 @@ async function _ensureTables(db) {
   await db.prepare("CREATE TABLE IF NOT EXISTS deal_transitions (id INTEGER PRIMARY KEY AUTOINCREMENT, deal_id TEXT NOT NULL, from_state TEXT, to_state TEXT NOT NULL, source TEXT NOT NULL, actor TEXT, note TEXT, delivery TEXT NOT NULL DEFAULT 'recorded', event_key TEXT NOT NULL UNIQUE, occurred_at INTEGER NOT NULL)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_deal_transitions_deal ON deal_transitions(deal_id, occurred_at)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS deal_drafts (deal_id TEXT PRIMARY KEY, draft TEXT NOT NULL, updated_by TEXT, updated_at INTEGER NOT NULL)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS deal_archives (deal_id TEXT PRIMARY KEY, archived_by TEXT, reason TEXT, archived_at INTEGER NOT NULL)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS research_jobs (id TEXT PRIMARY KEY, query TEXT NOT NULL, project TEXT NOT NULL, status TEXT NOT NULL, mode TEXT, source_count INTEGER DEFAULT 0, error TEXT, created_at INTEGER NOT NULL, finished_at INTEGER)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS research_sources (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, url TEXT NOT NULL, final_url TEXT, title TEXT, content_type TEXT, excerpt TEXT, characters INTEGER, content_hash TEXT, discovered_by TEXT, retrieved_at INTEGER)").run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_research_sources_job ON research_sources(job_id)").run();
@@ -1211,30 +1215,9 @@ async function weatherTextCmd(ctx, settings) {
 }
 
 // ---------------- Forex Factory calendar ----------------
-function parseFF(xml) {
-  const events = [];
-  const blocks = xml.split("<event>").slice(1);
-  for (const braw of blocks) {
-    const b = braw.split("</event>")[0];
-    const tag = (n) => {
-      const m = b.match(new RegExp(`<${n}>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?</${n}>`));
-      return m ? m[1].trim() : "";
-    };
-    const title = tag("title");
-    const country = tag("country");
-    const date = tag("date");
-    const impact = tag("impact");
-    if (!title || !date) continue;
-    const ts = Date.parse(date);
-    if (!Number.isFinite(ts)) continue;
-    events.push({
-      title, country, impact,
-      ts: Math.floor(ts / 1000),
-      forecast: tag("forecast"), previous: tag("previous"), actual: tag("actual"),
-    });
-  }
-  return events.sort((a, b) => a.ts - b.ts);
-}
+// Delegated to markets.js: date + UTC time must be combined. The whole weekly
+// feed used to land at local midnight because only the date was parsed.
+const parseFF = parseForexFactory;
 
 async function getFF(ctx, force) {
   const db = ctx.env.DB;
@@ -1548,21 +1531,14 @@ async function getHeadlines(ctx, force) {
         headers: { "User-Agent": "OpsHub/3.0 (personal news reader)" },
       });
       const xml = await r.text();
-      const items = [];
-      const chunks = xml.split(/<item[\s>]/).slice(1);
-      for (const c of chunks.slice(0, 4)) {
-        const title = (c.match(/<title[^>]*>([\s\S]*?)<\/title>/) || [])[1];
-        const link = (c.match(/<link[^>]*>([\s\S]*?)<\/link>/) || [])[1];
-        const pub = (c.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/) || [])[1];
-        if (!title) continue;
-        const parsed = pub ? Date.parse(stripXml(pub)) : NaN;
-        items.push({
-          feed: f.name,
-          title: stripXml(title),
-          link: stripXml(link || ""),
-          at: Number.isFinite(parsed) ? parsed : 0,
-        });
-      }
+      const items = parseRssItems(xml, f.name, 4).map((item) => ({
+        feed: item.feed,
+        title: stripXml(item.title),
+        link: stripXml(item.link || ""),
+        at: item.at,
+        image: item.image || "",
+        summary: stripXml(item.summary || "").slice(0, 300),
+      }));
       if (!items.length) throw new Error("empty feed " + f.name);
       return items;
     })
@@ -1575,7 +1551,8 @@ async function getHeadlines(ctx, force) {
       items.push(...r.value);
     }
   });
-  const h = { t: Date.now() / 1000, feeds: okFeeds, items: items.slice(0, 14) };
+  items.sort((a, b) => (b.at || 0) - (a.at || 0));
+  const h = { t: Date.now() / 1000, feeds: okFeeds, items: items.slice(0, 18) };
   try { await kvSet(db, "headlines", h); } catch (e) {}
   return h;
 }
@@ -3790,6 +3767,201 @@ app.post("/dashboard/notifications/:id/read", async (ctx) => {
   return ctx.json({ ok: true, changed: result.changed, notification: result.notification });
 });
 
+// ---------------- Studio series ----------------
+// A proposal is generated from the studio's niche or the operator's topic and
+// reviewed before anything is dispatched. Accepting it never publishes.
+app.get("/dashboard/series", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const studio = canonStudio(ctx.req.query("studio"));
+  const rows = await listSeries(ctx.env.DB, studio || "");
+  const withProgress = await Promise.all(rows.map((s) => seriesProgress(ctx.env.DB, s)));
+  return ctx.json({ series: withProgress, note: "Progress comes from stored production rows. Nothing is published automatically." }, 200, { "cache-control": "no-store" });
+});
+
+app.post("/dashboard/series/propose", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  const studio = canonStudio(body.studio);
+  if (!studio) return ctx.json({ error: "unknown studio" }, 400);
+  const result = await proposeSeries(ctx.env, { studio, topic: body.topic, complete: aiComplete });
+  return ctx.json(result, result.ok ? 200 : result.status || 400);
+});
+
+app.post("/dashboard/series", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  const studio = canonStudio(body.studio);
+  if (!studio) return ctx.json({ error: "unknown studio" }, 400);
+  const result = await saveSeries(ctx.env.DB, {
+    studio, title: body.title, description: body.description, topic: body.topic,
+  });
+  if (!result.ok) return ctx.json(result, result.status || 400);
+  return ctx.json({ ...result, message: result.created ? "Series saved for review." : "This series already exists; the existing one is returned." }, result.created ? 201 : 200);
+});
+
+app.post("/dashboard/series/:id/episodes", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; no episode can be dispatched." }, 423);
+  }
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  const series = await getSeries(ctx.env.DB, ctx.req.param("id"));
+  if (!series) return ctx.json({ error: "Unknown series" }, 404);
+  const token = String(ctx.env.HUB_GITHUB_TOKEN || "");
+  if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN is not configured" }, 503);
+  const repo = STUDIO_REPO[series.studio];
+  const blocked = repo ? await dispatchBlockedByProject(ctx.env.DB, repo).catch(() => null) : null;
+  if (blocked) return ctx.json(blocked, 423);
+  const index = (series.episodes || []).length + 1;
+  const topic = String(body.topic || series.topic || series.title).slice(0, 200);
+  const jobId = "series-" + series.studio + "-" + (series.id.slice(0, 8)) + "-ep" + index + "-" + nowSec();
+  const saved = await addEpisode(ctx.env.DB, series.id, { topic, jobId });
+  if (!saved.ok) return ctx.json(saved, saved.status || 409);
+  await createProduction(ctx.env.DB, {
+    job_id: jobId, studio: series.studio, topic,
+    status: "dispatched", stage: "research",
+    detail: "Series “" + series.title + "” episode " + index + "; dispatch is not a production",
+  });
+  let ok = false;
+  try {
+    ok = await dispatchGitHub(token, repo, "opshub.produce", {
+      schema_version: "1.0", event: "opshub.produce", job_id: jobId, studio: series.studio,
+      topic, language: series.studio === "true-crime" ? "tr" : "en", format: "short",
+      series_id: series.id, series_title: series.title, episode_index: index,
+      requested_by: "dashboard-series", production_mode: "test", approval_required: true,
+    });
+  } catch (_) { ok = false; }
+  await recordJob(ctx.env.DB, {
+    job_id: "series-dispatch:" + jobId, service: repo || "studio",
+    kind: "repository_dispatch", status: ok ? "dispatched" : "dispatch_failed",
+    detail: "Series “" + series.title + "” episode " + index + (ok ? " dispatched" : " dispatch failed"),
+  });
+  const fresh = await getSeries(ctx.env.DB, series.id);
+  return ctx.json({
+    ok, episode: saved.episode, job_id: jobId, series: fresh,
+    publishing_enabled: false,
+    message: ok
+      ? "Episode " + index + " queued in the studio workflow. Publishing stays manual and owner-approved."
+      : "Episode recorded, but the GitHub dispatch failed. No production is claimed.",
+  }, ok ? 202 : 502);
+});
+
+// ---------------- Markets: economic calendar and headlines ----------------
+// The provider has always been available to Telegram. These routes expose the
+// same feed to the Markets workspace, with real times and honest status.
+app.get("/dashboard/markets/calendar", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  let settings;
+  try { settings = await getSettings(ctx.env.DB); } catch (_) { settings = { tz: "Europe/Nicosia", place: "Nicosia" }; }
+  let fetchedAt = null;
+  let cached = false;
+  try {
+    const raw = await kvGet(ctx.env.DB, "ffcal");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      fetchedAt = parsed && parsed.t ? Math.floor(Number(parsed.t)) : null;
+      cached = !!fetchedAt && Date.now() / 1000 - fetchedAt < FF_TTL_S;
+    }
+  } catch (_) { /* no cache yet */ }
+  let events = [];
+  let error = "";
+  try {
+    events = await getFF(ctx, String(ctx.req.query("refresh") || "") === "1");
+  } catch (e) {
+    error = "calendar provider unreachable: " + String(e).slice(0, 120);
+  }
+  if (!fetchedAt && events.length) fetchedAt = nowSec();
+  let signals = [];
+  try { signals = await listSignals(ctx.env.DB, { limit: 100 }); } catch (_) { signals = []; }
+  const symbols = [...new Set(signals.map((s) => String(s.symbol || "").toUpperCase()).filter(Boolean))];
+  const view = calendarView(events, {
+    now: nowSec(),
+    timezone: settings.tz,
+    fetchedAt,
+    cached,
+    days: Number(ctx.req.query("days")) || 3,
+    symbols,
+  });
+  // Conditional watch zones only exist when a stored signal already names the
+  // sensitive instrument. No setup is created because an event is scheduled.
+  const scenarios = view.high_impact.slice(0, 8).map((event) => {
+    const linked = signals.filter((s) => event.watch_symbols.includes(String(s.symbol || "").toUpperCase()));
+    return {
+      event_id: event.event_id,
+      conditional: true,
+      label: "Conditional watch only — not a prediction and not a trade",
+      candidates: linked.map((s) => ({
+        signal_id: s.signal_id, symbol: s.symbol, side: s.side, status: s.status,
+        entry: s.entry, sl: s.sl, tp_price: s.tp_price,
+      })),
+      missing: linked.length ? [] : ["no stored signal for a sensitive instrument"],
+    };
+  });
+  return ctx.json({
+    ...view,
+    error: error || undefined,
+    scenarios,
+    stored_signal_symbols: symbols,
+    note: view.note + " A trade appears only when the existing strategy has already produced a signal; nothing is opened here.",
+  }, 200, { "cache-control": "no-store" });
+});
+
+app.get("/dashboard/markets/headlines", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const force = String(ctx.req.query("refresh") || "") === "1";
+  let snapshot = null;
+  let error = "";
+  try {
+    snapshot = await getHeadlines(ctx, force);
+  } catch (e) {
+    error = "headline feeds unreachable: " + String(e).slice(0, 120);
+  }
+  const seen = new Set();
+  const items = [];
+  for (const item of (snapshot && snapshot.items) || []) {
+    const title = String(item.title || "").trim();
+    if (!title || seen.has(title)) continue;
+    seen.add(title);
+    if (!/^https:\/\//i.test(String(item.link || ""))) continue;
+    items.push({
+      title,
+      link: item.link,
+      feed: item.feed || "RSS",
+      published_at: Number(item.at) || null,
+      image: item.image || "",
+      summary: item.summary || "",
+    });
+    if (items.length >= 12) break;
+  }
+  return ctx.json({
+    generated_at: nowSec(),
+    items,
+    available: items.length > 0,
+    feeds: (snapshot && snapshot.feeds) || [],
+    fetched_at: snapshot && snapshot.t ? Math.floor(Number(snapshot.t)) : null,
+    cached: !force && !!(snapshot && snapshot.t && Date.now() / 1000 - snapshot.t < HEADLINES_TTL_S),
+    source: "free RSS feeds (BBC, ForexLive, Al Jazeera, DW, CNN)",
+    error: error || undefined,
+    note: "Headlines and images come from the feeds themselves. A card without a feed image shows a text fallback; no picture is invented.",
+  }, 200, { "cache-control": "no-store" });
+});
+
 // ---------------- saved-deal search ----------------
 // Reads the persisted flip.* event stream only. No discovery is triggered.
 app.get("/dashboard/deals", async (ctx) => {
@@ -3804,7 +3976,52 @@ app.get("/dashboard/deals", async (ctx) => {
     flag: String(ctx.req.query("flag") || "").slice(0, 40),
     limit: Number(ctx.req.query("limit")) || 50,
   });
-  return ctx.json({ generated_at: nowSec(), ...view, discovery: "disabled" }, 200, { "cache-control": "no-store" });
+  return ctx.json({ generated_at: nowSec(), ...view, discovery: "disabled", discovery_state: discoveryStatus(ctx.env) }, 200, { "cache-control": "no-store" });
+});
+
+// New Deals is gated on a real, enabled provider. No provider call is made and
+// no marketplace is named as searched while discovery stays disabled.
+app.get("/dashboard/deals/discovery", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  return ctx.json({
+    generated_at: nowSec(),
+    ...discoveryStatus(ctx.env),
+    filters: { query: "", area: "", category: "", max_price: null },
+  }, 200, { "cache-control": "no-store" });
+});
+
+// Delete means archive: the deal leaves the active queue and history keeps it.
+app.post("/dashboard/deals/:id/archive", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; deal changes are blocked." }, 423);
+  }
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  if (body.confirm !== true) {
+    return ctx.json({ error: "Deleting a deal requires explicit confirmation." }, 400);
+  }
+  const result = await archiveDeal(ctx.env.DB, ctx.req.param("id"), {
+    actor: "operator", reason: String(body.reason || "operator deleted deal").slice(0, 300),
+  });
+  if (!result.ok) return ctx.json(result, result.status || 409);
+  if (!result.duplicate) {
+    await recordJob(ctx.env.DB, {
+      job_id: "deal-archive:" + result.deal_id + ":" + nowSec(),
+      service: "flip", kind: "deal_archived", status: "archived",
+      detail: "Operator archived " + result.deal_id + "; listing history kept, no purchase or seller contact",
+    });
+  }
+  return ctx.json({
+    ...result,
+    message: result.duplicate
+      ? "This deal is already archived. Nothing changed."
+      : result.message,
+  });
 });
 
 // Full deal detail: stored sold-comp evidence, recomputed maximum offer, the
@@ -3925,6 +4142,34 @@ app.get("/dashboard/icc/paper-trades/:id", async (ctx) => {
   const trade = await getPaperTrade(ctx.env.DB, ctx.req.param("id"));
   if (!trade) return ctx.json({ error: "Unknown paper trade" }, 404);
   return ctx.json({ trade }, 200, { "cache-control": "no-store" });
+});
+
+// One click from a stored signal: entry, stop and target come from the signal.
+app.post("/dashboard/icc/signals/:id/track", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const result = await startTracking(ctx.env.DB, ctx.req.param("id"));
+  if (!result.ok) return ctx.json({ error: result.error, missing: result.missing, signal_id: result.signal_id }, result.status || 400);
+  if (result.created) {
+    await recordJob(ctx.env.DB, {
+      job_id: "icc-track:" + result.trade.id,
+      service: "icc", kind: "paper_tracking", status: "open",
+      detail: "Paper tracking started from stored signal " + result.trade.signal_id + " (no broker order)",
+    });
+  }
+  return ctx.json({ ok: true, mode: "paper", ...result }, result.created ? 201 : 200);
+});
+
+app.get("/dashboard/icc/paper-trades/:id/tracking", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const result = await trackingSnapshot(ctx.env.DB, ctx.req.param("id"));
+  if (!result.ok) return ctx.json({ error: result.error }, result.status || 404);
+  return ctx.json({ ok: true, ...result }, 200, { "cache-control": "no-store" });
 });
 
 app.post("/dashboard/icc/paper-trades", async (ctx) => {

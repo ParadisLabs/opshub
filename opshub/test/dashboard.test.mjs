@@ -50,7 +50,8 @@ describe("dashboard", () => {
     assert.ok(!html.includes("s3cret-value-must-not-appear"));
     assert.ok(!html.includes("sk-also-must-not-appear"));
     assert.ok(html.includes("requestJson"), "dashboard actions should use the bounded JSON request helper");
-    assert.ok(html.includes("15000"), "dashboard requests should have a timeout");
+    assert.ok(html.includes("REQUEST_TIMEOUT_MS"), "dashboard requests should have a bounded timeout");
+    assert.match(html, /REQUEST_TIMEOUT_MS=(\d+)/, "the request timeout must be a real number");
     assert.ok(html.includes('||"Europe/Nicosia"'), "local clock should render before telemetry is available");
     assert.ok(html.includes('clock();load();setInterval(load,30000)'), "clock should initialize independently of the dashboard API");
     assert.ok(html.includes("function showOfflineState()"), "first-load API failures should populate honest offline states");

@@ -386,6 +386,58 @@ operator's editable owner message, status, who decided and when.
   public posting or Direct Post remains disabled until a publisher adapter is
   configured and separately enabled.
 
+## Stabilisation pass (dashboard workspaces)
+
+### Markets calendar and headlines
+
+The Forex Factory weekly XML keeps the date and the time in separate fields and
+its times are UTC. The parser now combines them, so an intraday release such as
+CPI at 13:30 UTC appears at the saved local time instead of local midnight.
+
+- `GET /dashboard/markets/calendar` returns high-impact events, `upcoming` /
+  `released` / `awaiting_actual` status, forecast and previous values, the
+  provider's actual when it exists, sensitive instruments and conditional watch
+  entries. A watch entry only names a stored signal; no trade is created.
+- `GET /dashboard/markets/headlines` returns feed-supplied headlines, links and
+  thumbnails. A missing feed image is shown as a text fallback.
+- Both responses quote the source and the last successful update.
+
+### ICC tracking from a signal
+
+- `POST /dashboard/icc/signals/:id/track` starts a paper plan from the stored
+  signal's own entry, stop and target. A signal without a stop is refused with
+  the missing field named.
+- `GET /dashboard/icc/paper-trades/:id/tracking` reads the same keyless candle
+  series as the chart and reports price, movement, stop/target distance,
+  unrealised R, freshness and provider errors.
+- Provider bar timestamps may be seconds or milliseconds; both are normalised,
+  so a fresh candle is never shown as 1970 or as stale.
+
+### Business Flip views
+
+- `New Deals`, `Saved Deals` and `History` are separate panels.
+- Discovery is gated on a real provider. This build has no enabled free
+  marketplace provider, so `GET /dashboard/deals/discovery` returns
+  `searched: false` and no marketplace is named as searched.
+- `POST /dashboard/deals/:id/archive` (with `{"confirm":true}`) records a
+  delete in `deal_archives`, removes the deal from the active queue and keeps
+  its listing and transition history. Repeated presses are duplicates.
+
+### Studio series
+
+- `POST /dashboard/series/propose` proposes a title, description and topic from
+  the studio niche (or the operator topic) for review. It saves nothing.
+- `POST /dashboard/series` stores the reviewed series once; an existing title is
+  returned instead of duplicated.
+- `POST /dashboard/series/:id/episodes` dispatches one episode through the
+  existing studio workflow. Publishing stays manual and owner-approved.
+
+### Phone layout
+
+The navigation becomes a fixed bottom bar, wide tables become stacked cards and
+control rows wrap. Overview, Projects, Research, Markets, Deals, Connections,
+Activity and Settings have no horizontal page overflow at 390 px.
+
 ## Stability posture
 
 > "a broken hub cannot kill a render" — the studios say. The hub is designed so that:
