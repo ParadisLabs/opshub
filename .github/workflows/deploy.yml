@@ -483,6 +483,29 @@ jobs:
           console.log("OpsHub API readiness route and provider inventory passed (credential presence only).");
           NODE
 
+      - name: Install Playwright for production dashboard verification
+        working-directory: opshub
+        run: |
+          set -euo pipefail
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Verify dashboard interactions in Chromium
+        working-directory: opshub
+        env:
+          BASE_URL: https://opshub.landryparadis012.workers.dev
+          DASHBOARD_USER: operator
+          DASHBOARD_PASS: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: node scripts/verify-dashboard.mjs
+
+      - name: Upload production dashboard screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opshub-dashboard-${{ github.sha }}
+          path: opshub/artifacts/dashboard/
+          if-no-files-found: ignore
+
       - name: Verify command-centre capabilities in production
         # Real end-to-end acceptance against the deployed Worker: a schedule is
         # created, read back, paused, resumed, executed and deleted; the AI
