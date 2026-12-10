@@ -22,7 +22,7 @@ test("production acceptance probes Business Flip and ICC read routes without pai
   assert.match(workflow, /\$base\/dashboard\/signals\?limit=1/);
   assert.match(workflow, /\$base\/dashboard\/icc\/paper-trades\?limit=1/);
   assert.match(workflow, /\$base\/dashboard\/icc\/candles\?symbol=XAUUSD/);
-  assert.doesNotMatch(workflow, /curl[^\\n]*dashboard\\/deals\\/search/);
+  assert.equal(workflow.split("\n").some(line => line.includes("curl") && line.includes("/dashboard/deals/search")), false);
 });
 
 test("production deployment runs real Chromium UI smoke checks", () => {
