@@ -110,6 +110,20 @@ async function rebuildDeals(db) {
     });
   }
 
+  // An archive is a separate audit row. It never deletes the imported listing
+  // event, so history stays truthful while the deal leaves the active queue.
+  const archiveRows = await safeAll(db, "SELECT deal_id, archived_by, reason, archived_at FROM deal_archives");
+  const archiveMap = new Map();
+  for (const row of archiveRows) archiveMap.set(String(row.deal_id), row);
+  for (const [id, row] of archiveMap) {
+    const current = dealMap.get(id);
+    if (!current) continue;
+    current.archived = true;
+    current.archived_at = Number(row.archived_at || 0);
+    current.archived_by = String(row.archived_by || "operator");
+    current.archive_reason = String(row.reason || "");
+  }
+
   const decisions = await safeAll(db, "SELECT deal_id, decision, operator, note, decided_at FROM deal_decisions");
   const decisionMap = new Map();
   for (const row of decisions) decisionMap.set(String(row.deal_id), row);
@@ -164,6 +178,10 @@ function decorate(deal, decisionMap, draftMap, today) {
     decided_by: decision ? decision.operator : null,
     decision_note: decision ? decision.note : null,
     terminal: TERMINAL_STATES.includes(normalizeDealState(deal.status)),
+    archived: deal.archived === true,
+    archived_at: deal.archived_at || null,
+    archived_by: deal.archived_by || "",
+    archive_reason: deal.archive_reason || "",
   };
 }
 
@@ -171,9 +189,13 @@ function decorate(deal, decisionMap, draftMap, today) {
  * Saved-deal search. Filters are applied to the rebuilt state, never to raw SQL,
  * so an event can never be filtered out before its latest state is known.
  */
-export async function listDeals(db, { q = "", state = "", watch = "", flag = "", limit = 50, today = null } = {}) {
+export async function listDeals(db, { q = "", state = "", watch = "", flag = "", limit = 50, today = null, includeArchived = false } = {}) {
   const { dealMap, decisionMap, draftMap } = await rebuildDeals(db);
   let deals = [...dealMap.values()].map((d) => decorate(d, decisionMap, draftMap, today));
+  const rawStateFilter = String(state || "").trim().toLowerCase();
+  if (!includeArchived && !["archived", "history", "all"].includes(rawStateFilter)) {
+    deals = deals.filter((deal) => !deal.archived);
+  }
 
   const needle = String(q || "").trim().toLowerCase();
   if (needle) {
@@ -188,7 +210,13 @@ export async function listDeals(db, { q = "", state = "", watch = "", flag = "",
   const rawState = String(state || "").trim().toLowerCase();
   if (state) {
     deals = deals.filter((deal) => {
-      if (wantedState === "active") return !TERMINAL_STATES.includes(deal.status);
+      if (rawState === "history") {
+        return TERMINAL_STATES.includes(deal.status) || deal.archived === true;
+      }
+      if (rawState === "archived") return deal.archived === true;
+      if (rawState === "active" || wantedState === "active") {
+        return !TERMINAL_STATES.includes(deal.status) && deal.archived !== true;
+      }
       if (wantedState === "decided") return !!deal.decision;
       if (wantedState === "attention") return (deal.evidence_flags || []).length > 0;
       return deal.status === wantedState || deal.decision === rawState || deal.decision === wantedState;
@@ -197,11 +225,14 @@ export async function listDeals(db, { q = "", state = "", watch = "", flag = "",
   deals.sort((a, b) => b.updated_at - a.updated_at);
   const total = deals.length;
   const capped = Math.max(1, Math.min(MAX_DEALS, Number(limit) || 50));
+  const all = [...dealMap.values()].map((d) => decorate(d, decisionMap, draftMap, today));
   const summary = {
     total,
-    active: deals.filter((d) => !TERMINAL_STATES.includes(d.status)).length,
-    without_evidence: deals.filter((d) => !d.usable_comps).length,
-    stale_evidence: deals.filter((d) => d.stale_comps > 0).length,
+    active: all.filter((d) => !TERMINAL_STATES.includes(d.status) && !d.archived).length,
+    history: all.filter((d) => TERMINAL_STATES.includes(d.status) || d.archived).length,
+    archived: all.filter((d) => d.archived).length,
+    without_evidence: all.filter((d) => !d.usable_comps).length,
+    stale_evidence: all.filter((d) => d.stale_comps > 0).length,
   };
   return {
     deals: deals.slice(0, capped),
@@ -291,3 +322,45 @@ export async function saveSellerDraft(db, dealId, draft, actor = "operator") {
 }
 
 export const DEAL_STATE_VALUES = DEAL_STATES;
+
+/**
+ * Archive (operator "delete") one deal. The imported event stream and the
+ * transition history stay intact; a separate row records who removed it, when
+ * and why. A second press is a duplicate, not an error.
+ */
+export async function archiveDeal(db, dealId, { actor = "operator", reason = "" } = {}) {
+  const id = String(dealId || "").trim();
+  if (!id) return { ok: false, status: 400, error: "deal id is required" };
+  const deal = await getDealState(db, id);
+  if (!deal) return { ok: false, status: 404, error: "Unknown deal" };
+  const now = Math.floor(Date.now() / 1000);
+  const result = await db.prepare(
+    "INSERT OR IGNORE INTO deal_archives (deal_id, archived_by, reason, archived_at) VALUES (?,?,?,?)",
+  ).bind(id, String(actor || "operator").slice(0, 80), String(reason || "").slice(0, 300), now).run();
+  if (!Number(result.meta && result.meta.changes)) {
+    return { ok: true, duplicate: true, deal_id: id, archived: true, status: deal.status };
+  }
+  return {
+    ok: true, duplicate: false, deal_id: id, archived: true, archived_at: now,
+    status: deal.status,
+    message: "Deal archived and removed from the active queue. Its listing record and history are kept.",
+  };
+}
+
+/** Honest discovery state: no paid provider is enabled by this build. */
+export function discoveryStatus(env = {}) {
+  const configured = !!String(env.APIFY_TOKEN || "").trim();
+  return {
+    searched: false,
+    enabled: false,
+    providers: [{
+      id: "apify-facebook-marketplace",
+      name: "Facebook Marketplace (Apify actor)",
+      credential_present: configured,
+      state: "disabled",
+      paid: true,
+      reason: "Paid marketplace discovery is disabled to keep recurring spend at zero. No marketplace was searched.",
+    }],
+    note: "New Deals needs an enabled marketplace provider. Until one is enabled, only saved deals are shown; OpsHub will not claim a search happened.",
+  };
+}
