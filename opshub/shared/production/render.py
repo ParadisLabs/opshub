@@ -365,7 +365,10 @@ def validate(video: str, *, width: int, height: int, min_seconds: float,
         report["audio_duration"] = round(float(a.get("duration", 0) or 0), 3)
 
     def check(name: str, ok: bool, detail: str = "") -> None:
-        report["checks"].append({"name": name, "ok": bool(ok), "detail": detail})
+        # A passed check must not carry its failure message: operators read these
+        # details, and "no video stream: ok" was misleading.
+        ok = bool(ok)
+        report["checks"].append({"name": name, "ok": ok, "detail": "" if ok else detail})
         if not ok:
             report["errors"].append(detail or name)
 
