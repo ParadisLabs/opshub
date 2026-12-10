@@ -80,6 +80,19 @@ import {
 } from "./signal_outcomes.js";
 import { connections } from "./connections.js";
 import { listDeals, getDeal, getDealState, recordDealTransition, saveSellerDraft, setTransitionDelivery, archiveDeal, discoveryStatus } from "./deals.js";
+import {
+  CATEGORIES as FLIP_CATEGORIES,
+  PROVIDER_APIFY,
+  PROVIDER_SESSION,
+  createSearch as createFlipSearch,
+  ensureFlipSearchTables,
+  finishSearch as finishFlipSearch,
+  importListing,
+  listSearches as listFlipSearches,
+  markSearchDispatched,
+  marketplaceSearchUrl,
+  normalizeSearchRequest,
+} from "./flip_search.js";
 import { calendarView, parseForexFactory, parseRssItems } from "./markets.js";
 import { startTracking, trackingSnapshot } from "./tracking.js";
 import { addEpisode, getSeries, listSeries, proposeSeries, saveSeries, seriesProgress } from "./series.js";
@@ -3377,6 +3390,18 @@ app.post("/ingest", async (ctx) => {
       return ctx.json(rateLimitBody(ingestLimit, "ingest"), 429, { "retry-after": String(ingestLimit.retry_after_s) });
     }
     const r = await storeEvent(ctx.env.DB, body);
+    // A manual search is only marked finished when the engine reports what the
+    // provider really returned. A failed search stays retryable.
+    if (body.type === "flip.search_completed" && body.search_id) {
+      try {
+        await finishFlipSearch(ctx.env.DB, body.search_id, {
+          status: String(body.status || "completed").slice(0, 40),
+          results: Number(body.results) || 0,
+          error: String(body.error || ""),
+          retryable: body.retryable === true || body.status !== "completed",
+        });
+      } catch (_) { /* the stored event still keeps the raw receipt */ }
+    }
     // A signal is a first-class record, not just an audit row: it is stored in
     // its own table so the dashboard can list, filter and chart it even when the
     // engine's ephemeral runner is gone.
@@ -3979,16 +4004,166 @@ app.get("/dashboard/deals", async (ctx) => {
   return ctx.json({ generated_at: nowSec(), ...view, discovery: "disabled", discovery_state: discoveryStatus(ctx.env) }, 200, { "cache-control": "no-store" });
 });
 
-// New Deals is gated on a real, enabled provider. No provider call is made and
-// no marketplace is named as searched while discovery stays disabled.
+// New Deals: provider status plus the stored search history. Reading this makes
+// no provider call and names no marketplace as searched.
 app.get("/dashboard/deals/discovery", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureFlipSearchTables(ctx.env.DB);
+  const searches = await listFlipSearches(ctx.env.DB, 12);
   return ctx.json({
     generated_at: nowSec(),
     ...discoveryStatus(ctx.env),
-    filters: { query: "", area: "", category: "", max_price: null },
+    searches,
+    last_search: searches[0] || null,
+    categories: FLIP_CATEGORIES,
+    filters: { query: "", area: "", category: "", min_price: null, max_price: null, results_cap: 12 },
+    note: "No search runs by itself. Start search sends one manual request to the engine; the " +
+      "Marketplace session opens the search in your browser and imports only what you pick.",
   }, 200, { "cache-control": "no-store" });
+});
+
+// One explicit operator search. OpsHub validates it, records it and dispatches
+// it. Only the engine calls the provider, and an engine failure is reported as
+// a failure, never as an empty result set.
+app.post("/dashboard/deals/search", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureFlipSearchTables(ctx.env.DB);
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; no search can start." }, 423);
+  }
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON search request is required" }, 400);
+  }
+  const checked = normalizeSearchRequest(body);
+  if (!checked.ok) return ctx.json({ ok: false, errors: checked.errors, error: checked.errors.join("; ") }, 400);
+  const request = checked.request;
+
+  if (request.provider === PROVIDER_SESSION) {
+    const url = marketplaceSearchUrl(request);
+    const search = await createFlipSearch(ctx.env.DB, request, {
+      status: "session_opened", searchUrl: url, retryable: true, finished: true,
+    });
+    return ctx.json({
+      ok: true, searched: false, provider_called: false, provider: PROVIDER_SESSION,
+      url, search,
+      limitations: [
+        "Automated collection from Facebook Marketplace needs Meta's express written permission.",
+        "OpsHub does not scrape a logged-in session, read cookies or solve CAPTCHAs.",
+        "OpsHub never asks for your Facebook password.",
+      ],
+      message: "Open the Marketplace search in your own browser. Import a listing here to evaluate it; nothing is collected automatically.",
+    }, 200, { "cache-control": "no-store" });
+  }
+
+  if (!String(ctx.env.APIFY_TOKEN || "").trim()) {
+    const search = await createFlipSearch(ctx.env.DB, request, {
+      status: "blocked", retryable: false, finished: true,
+      error: "APIFY_TOKEN is not configured, so no paid request was made.",
+      ownerAction: "Set the APIFY_TOKEN secret to allow paid manual searches.",
+    });
+    return ctx.json({
+      ok: false, searched: false, provider_called: false, provider: PROVIDER_APIFY, search,
+      error: search.error, owner_action: search.owner_action,
+    }, 200, { "cache-control": "no-store" });
+  }
+
+  const dispatchToken = String(ctx.env.HUB_GITHUB_TOKEN || "");
+  const search = await createFlipSearch(ctx.env.DB, request, {
+    status: "dispatching", retryable: true, providerCalled: false,
+  });
+  if (!dispatchToken) {
+    const failed = await finishFlipSearch(ctx.env.DB, search.id, {
+      status: "dispatch_failed", retryable: true, providerCalled: false,
+      error: "HUB_GITHUB_TOKEN is not configured, so the engine was not started.",
+    });
+    return ctx.json({
+      ok: false, searched: false, provider_called: false, search: failed || search,
+      error: "HUB_GITHUB_TOKEN is not configured, so the engine was not started.",
+    }, 503, { "cache-control": "no-store" });
+  }
+  const blocked = await dispatchBlockedByProject(ctx.env.DB, "business-flip-").catch(() => null);
+  if (blocked) {
+    const failed = await finishFlipSearch(ctx.env.DB, search.id, {
+      status: "blocked", retryable: true, providerCalled: false,
+      error: "The business-flip- project is stopped, so no search was dispatched.",
+    });
+    return ctx.json({ ok: false, searched: false, search: failed || search, ...blocked }, 423);
+  }
+  let ok = false;
+  try {
+    ok = await dispatchGitHub(dispatchToken, "business-flip-", "opshub.flip", {
+      schema_version: 1,
+      action: "search",
+      search_id: search.id,
+      query: request.query,
+      city: request.city,
+      area: request.area,
+      category: request.category,
+      min_price: request.min_price,
+      max_price: request.max_price,
+      filters: request.filters,
+      results_cap: request.results_cap,
+      requested_by: "dashboard",
+      approval_required: true,
+    });
+  } catch (_) { ok = false; }
+  if (!ok) {
+    const failed = await finishFlipSearch(ctx.env.DB, search.id, {
+      status: "dispatch_failed", retryable: true, providerCalled: false,
+      error: "The GitHub dispatch failed, so the engine never ran.",
+    });
+    await recordJob(ctx.env.DB, {
+      job_id: "flip-search:" + search.id, service: "flip", kind: "search_dispatch",
+      status: "dispatch_failed", detail: "Manual search " + search.id + " was not dispatched",
+    });
+    return ctx.json({
+      ok: false, searched: false, provider_called: false, search: failed || search,
+      error: "The GitHub dispatch failed, so the engine never ran.",
+    }, 502, { "cache-control": "no-store" });
+  }
+  const dispatched = await markSearchDispatched(ctx.env.DB, search.id);
+  await recordJob(ctx.env.DB, {
+    job_id: "flip-search:" + search.id, service: "flip", kind: "search_dispatch",
+    status: "dispatched",
+    detail: "Manual search for '" + request.query + "' in " + request.city + " dispatched; provider call happens in the engine",
+  });
+  return ctx.json({
+    ok: true, searched: false, provider_called: false, dispatched: true, provider: PROVIDER_APIFY,
+    search: dispatched || search, search_id: search.id,
+    message: "Search dispatched. The engine makes the Apify request within the monthly cap and reports back; results are not claimed until they arrive.",
+  }, 202, { "cache-control": "no-store" });
+});
+
+// Import one listing the operator selected in their own browser. It is stored
+// with its original URL and provider, and stays unpriced without sold comps.
+app.post("/dashboard/deals/import", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  if (await globalStopEnabled(ctx.env.DB)) {
+    return ctx.json({ error: "Global stop is engaged; no deal can be imported." }, 423);
+  }
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON listing is required" }, 400);
+  }
+  const result = await importListing(ctx.env.DB, body, { actor: "operator" });
+  if (!result.ok) return ctx.json(result, result.status || 400);
+  if (!result.duplicate) {
+    await recordJob(ctx.env.DB, {
+      job_id: "deal-import:" + result.deal_id, service: "flip", kind: "listing_imported",
+      status: "imported",
+      detail: "Operator imported " + result.listing.title.slice(0, 60) + " from " +
+        result.listing.provider + "; no scrape, purchase or seller contact",
+    });
+  }
+  return ctx.json({ ...result, discovery: "operator import" }, result.duplicate ? 200 : 201, { "cache-control": "no-store" });
 });
 
 // Delete means archive: the deal leaves the active queue and history keeps it.

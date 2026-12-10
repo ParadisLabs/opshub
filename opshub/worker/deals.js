@@ -11,6 +11,7 @@ import {
   DEAL_STATES, TERMINAL_STATES, assessComps, isValidDealTransition,
   nextStates, normalizeDealState, riskFlags, sellerMessageDraft,
 } from "./deal_state.js";
+import { providerCatalogue } from "./flip_search.js";
 
 const MAX_DEALS = 200;
 const EVENT_SCAN = 2000;
@@ -76,6 +77,11 @@ async function rebuildDeals(db) {
       seller_profile: event.seller_profile || current.seller_profile || "",
       engine_seller_draft: event.seller_message || event.seller_draft || current.engine_seller_draft || "",
       watch_id: event.watch_id || current.watch_id || "",
+      origin: event.source || current.origin || "",
+      provider: event.provider || current.provider || "",
+      imported_by: event.imported_by || current.imported_by || "",
+      imported_at: event.imported_at || current.imported_at || null,
+      search_id: event.search_id || current.search_id || "",
       status: state,
       updated_at: at,
       last_event_type: event.type || "",
@@ -178,6 +184,12 @@ function decorate(deal, decisionMap, draftMap, today) {
     decided_by: decision ? decision.operator : null,
     decision_note: decision ? decision.note : null,
     terminal: TERMINAL_STATES.includes(normalizeDealState(deal.status)),
+    // Provenance is stored with the listing event, never guessed afterwards.
+    origin: deal.origin === "operator-import" ? "operator_import" : (deal.origin || "engine"),
+    provider: deal.provider || "",
+    imported_by: deal.imported_by || "",
+    imported_at: deal.imported_at || null,
+    search_id: deal.search_id || "",
     archived: deal.archived === true,
     archived_at: deal.archived_at || null,
     archived_by: deal.archived_by || "",
@@ -347,20 +359,16 @@ export async function archiveDeal(db, dealId, { actor = "operator", reason = "" 
   };
 }
 
-/** Honest discovery state: no paid provider is enabled by this build. */
+/**
+ * Honest discovery state. A search happens only on an explicit operator action;
+ * a listing can always be imported from the operator's own browser session.
+ */
 export function discoveryStatus(env = {}) {
-  const configured = !!String(env.APIFY_TOKEN || "").trim();
+  const providers = providerCatalogue(env).map((p) => ({ ...p, state: p.enabled ? "ready" : "blocked" }));
   return {
     searched: false,
-    enabled: false,
-    providers: [{
-      id: "apify-facebook-marketplace",
-      name: "Facebook Marketplace (Apify actor)",
-      credential_present: configured,
-      state: "disabled",
-      paid: true,
-      reason: "Paid marketplace discovery is disabled to keep recurring spend at zero. No marketplace was searched.",
-    }],
-    note: "New Deals needs an enabled marketplace provider. Until one is enabled, only saved deals are shown; OpsHub will not claim a search happened.",
+    enabled: providers.some((p) => p.enabled),
+    providers,
+    note: "No search runs by itself. A manual search names its provider, and an imported listing stays unpriced until fresh sold comps exist.",
   };
 }

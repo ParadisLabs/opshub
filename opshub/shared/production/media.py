@@ -82,7 +82,10 @@ def validate_video(path: str, *, expected_width: Optional[int] = None,
     checks = report["checks"]
 
     def check(name: str, ok: bool, detail: str = "") -> None:
-        checks.append({"name": name, "ok": bool(ok), "detail": detail})
+        # Keep failure text on failures only, so QA output cannot say
+        # "no video stream" next to ok=true.
+        ok = bool(ok)
+        checks.append({"name": name, "ok": ok, "detail": "" if ok else detail})
         if not ok:
             report["errors"].append(detail or name)
 

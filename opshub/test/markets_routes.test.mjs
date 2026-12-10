@@ -88,14 +88,18 @@ describe("headline route", () => {
 });
 
 describe("deal discovery gate and archive", () => {
-  test("discovery reports disabled and never claims a search", async () => {
+  test("discovery never claims a search and names each provider", async () => {
     const { env } = await setup();
     const res = await app.request("/dashboard/deals/discovery", { headers: AUTH }, env);
     const body = await res.json();
     assert.equal(res.status, 200);
     assert.equal(body.searched, false);
-    assert.equal(body.enabled, false);
-    assert.equal(body.providers[0].state, "disabled");
+    assert.equal(body.searches.length, 0);
+    const apify = body.providers.find((p) => p.id === "apify-facebook-marketplace");
+    assert.equal(apify.enabled, false);
+    assert.equal(apify.state, "blocked");
+    const session = body.providers.find((p) => p.id === "facebook-marketplace-session");
+    assert.equal(session.enabled, true);
   });
 
   test("archive requires confirmation, hides the deal and keeps it in history", async () => {
