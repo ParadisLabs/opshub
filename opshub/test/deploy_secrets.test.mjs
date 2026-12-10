@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-const workflowPath = fileURLToPath(new URL("../.github/workflows/deploy.yml", import.meta.url));
+const workflowPath = fileURLToPath(new URL("../../.github/workflows/deploy.yml", import.meta.url));
 const workflow = readFileSync(workflowPath, "utf8");
 
 test("optional Apify token is forwarded to the OpsHub Worker", () => {
