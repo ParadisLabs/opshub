@@ -16,3 +16,11 @@ test("Apify remains optional and is not a deployment preflight requirement", () 
   assert.ok(requiredLoop, "required-secret preflight loop exists");
   assert.doesNotMatch(requiredLoop[1], /APIFY_TOKEN/);
 });
+
+test("production acceptance probes Business Flip and ICC read routes without paid discovery", () => {
+  assert.match(workflow, /\$base\/dashboard\/deals\/discovery/);
+  assert.match(workflow, /\$base\/dashboard\/signals\?limit=1/);
+  assert.match(workflow, /\$base\/dashboard\/icc\/paper-trades\?limit=1/);
+  assert.match(workflow, /\$base\/dashboard\/icc\/candles\?symbol=XAUUSD/);
+  assert.doesNotMatch(workflow, /curl[^\\n]*dashboard\\/deals\\/search/);
+});
