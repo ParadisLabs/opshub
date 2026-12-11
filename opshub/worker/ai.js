@@ -31,7 +31,11 @@ export const AI_PROVIDERS = {
     id: "groq",
     label: "Groq",
     keyEnv: "GROQ_API_KEY",
-    models: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+    // Model access is per account: the llama-3.x ids answer 404 with "does not
+    // exist or you do not have access" on accounts that only hold the open
+    // models, so the open ids go first and the llama ids stay as a last resort.
+    // A 404 on one model is not a provider failure; the next model is tried.
+    models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
     kind: "openai",
     // Groq keys are issued as gsk_…, so a stored value without that prefix is
     // the wrong value rather than a revoked key. Only the boolean is reported.
