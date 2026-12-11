@@ -185,6 +185,9 @@ jobs:
       - name: Install Chromium
         run: |
           set -euo pipefail
+          # Install where the render script lives: an ESM import in /tmp cannot
+          # resolve a package installed in the repository directory.
+          mkdir -p /tmp/pw && cd /tmp/pw
           npm init -y >/dev/null 2>&1
           npm i --no-save playwright@1.49.0
           npx playwright install --with-deps chromium
@@ -197,7 +200,7 @@ jobs:
           set -euo pipefail
           BASE="${HUB_URL:-}"; BASE="${BASE%/}"
           case "$BASE" in http://*|https://*) ;; *) echo "::warning::HUB_URL is not a usable origin; using $DEFAULT_HUB_URL"; BASE="$DEFAULT_HUB_URL" ;; esac
-          cat > /tmp/shot.mjs <<'JS'
+          cat > /tmp/pw/shot.mjs <<'JS'
           import { chromium } from "playwright";
           const raw = process.env.HUB_URL || "";
           const base = /^https?:\/\//.test(raw) ? raw.replace(/\/$/, "") : process.env.DEFAULT_HUB_URL;
@@ -234,7 +237,7 @@ jobs:
           console.log(JSON.stringify({ rows, summary, performance, globeLegend, globeStatus, globeDetail, consoleErrors: errors.slice(0, 5) }, null, 2));
           await browser.close();
           JS
-          node /tmp/shot.mjs
+          cd /tmp/pw && node /tmp/pw/shot.mjs
           ls -l /tmp/markets-desktop.png /tmp/markets-mobile.png
       - uses: actions/upload-artifact@v4
         with:
