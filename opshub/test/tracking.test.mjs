@@ -9,7 +9,7 @@
 import { test, describe } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { assessTracking, trackingLevels, startTracking } from "../worker/tracking.js";
+import { assessTracking, autoResolvePaperTrades, resolvePlanFromBars, trackingLevels, startTracking } from "../worker/tracking.js";
 import { SIGNAL_DDL } from "../worker/signals.js";
 import { PAPER_TRADE_DDL } from "../worker/paper_trades.js";
 
@@ -162,5 +162,68 @@ describe("tracking assessment", () => {
   test("a closed plan stays closed", () => {
     const result = assessTracking(trade({ status: "closed" }), candles(2010, now), { now });
     assert.equal(result.status, "closed");
+  });
+});
+
+describe("automatic paper-plan resolution from provider candles", () => {
+  const createdAt = 1_800_000_000;
+  const plan = trade({ created_at: createdAt });
+
+  test("bars that opened before the plan cannot resolve it", () => {
+    const bars = [[createdAt - 1800, 2009, 2030, 1990, 2025]];
+    assert.equal(resolvePlanFromBars(plan, bars), null);
+  });
+
+  test("a candle that touches the stop closes the plan at the stop", () => {
+    const hit = resolvePlanFromBars(plan, [[createdAt + 900, 2000, 2002, 1994, 1996]]);
+    assert.equal(hit.outcome, "stop");
+    assert.equal(hit.price, 1995);
+  });
+
+  test("a candle that reaches the final target closes the plan at the target", () => {
+    const hit = resolvePlanFromBars(plan, [[createdAt + 900, 2000, 2025, 1999, 2024]]);
+    assert.equal(hit.outcome, "target");
+    assert.equal(hit.price, 2020);
+  });
+
+  test("one candle touching both stop and target resolves as the stop", () => {
+    const hit = resolvePlanFromBars(plan, [[createdAt + 900, 2000, 2030, 1990, 2000]]);
+    assert.equal(hit.outcome, "stop");
+  });
+
+  test("a provider failure leaves the plan open", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    await seedSignal(db);
+    const created = await startTracking(db, "sig-1");
+    assert.equal(created.ok, true);
+    const result = await autoResolvePaperTrades(db, {
+      fetchCandles: async () => ({ ok: false, error: "provider_http_429" }),
+    });
+    assert.equal(result.resolved.length, 0);
+    assert.equal(result.skipped[0].reason, "provider_http_429");
+    const row = sqlite.prepare("SELECT status FROM icc_paper_trades WHERE id = ?").get(created.trade.id);
+    assert.equal(row.status, "open");
+    sqlite.close();
+  });
+
+  test("a touched stop closes the stored plan once and records realized R", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    await seedSignal(db);
+    const created = await startTracking(db, "sig-1");
+    const fetched = async () => ({
+      ok: true, source: "test", fetched_at: createdAt + 1800,
+      bars: [[createdAt + 900, 100, 101, 94, 96]],
+    });
+    const first = await autoResolvePaperTrades(db, { fetchCandles: fetched });
+    assert.equal(first.resolved.length, 1);
+    assert.equal(first.resolved[0].outcome, "stop");
+    assert.equal(first.resolved[0].realized_r, -1);
+    const row = sqlite.prepare("SELECT status FROM icc_paper_trades WHERE id = ?").get(created.trade.id);
+    assert.equal(row.status, "closed");
+    const second = await autoResolvePaperTrades(db, { fetchCandles: fetched });
+    assert.equal(second.checked, 0);
+    sqlite.close();
   });
 });

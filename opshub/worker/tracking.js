@@ -7,7 +7,7 @@
  * failure. These are paper/shadow records: no broker order exists.
  */
 
-import { createPaperTrade, getPaperTrade, rMultiple } from "./paper_trades.js";
+import { applyPaperAction, createPaperTrade, getPaperTrade, rMultiple } from "./paper_trades.js";
 import { fetchCandles } from "./signals.js";
 
 const INTERVAL_SECONDS = { "15m": 900, "60m": 3600, "1d": 86400 };
@@ -152,6 +152,96 @@ export function assessTracking(trade, candlePayload, { now = Math.floor(Date.now
       ? "The newest candle is " + Math.floor(age / 60) + " minutes old; the plan is shown with that delay."
       : "Live keyless provider candle. Paper/shadow tracking only; no order is sent.",
   };
+}
+
+/**
+ * Decide whether the stored plan was already resolved by provider candles.
+ * Only bars that opened AFTER the plan was created are eligible. When one bar
+ * touches both the stop and a target, the STOP wins (conservative), the same
+ * rule the hypothetical outcome engine uses. Returns null when nothing is
+ * proven.
+ */
+export function resolvePlanFromBars(trade, bars) {
+  const open = (bars || []).filter((bar) => {
+    const ts = Number(bar[0]);
+    return Number.isFinite(ts) && ts > Number(trade.created_at || 0);
+  });
+  if (!open.length) return null;
+  const direction = trade.direction === "short" ? "short" : "long";
+  const stop = Number(trade.stop);
+  const targets = Object.entries(trade.targets || {})
+    .map(([, value]) => Number(value))
+    .filter((value) => Number.isFinite(value) && value > 0);
+  const finalTarget = targets.length
+    ? (direction === "long" ? Math.max(...targets) : Math.min(...targets))
+    : null;
+  for (const bar of open) {
+    const high = Number(bar[2]);
+    const low = Number(bar[3]);
+    const at = Math.floor(Number(bar[0]));
+    if (!Number.isFinite(high) || !Number.isFinite(low)) continue;
+    const stopHit = direction === "long" ? low <= stop : high >= stop;
+    const targetHit = finalTarget != null && (direction === "long" ? high >= finalTarget : low <= finalTarget);
+    if (stopHit) {
+      return { action: "close", price: stop, reason: "auto: provider candle touched the plan stop", at, outcome: "stop" };
+    }
+    if (targetHit) {
+      return { action: "close", price: finalTarget, reason: "auto: provider candle reached the final target", at, outcome: "target" };
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolve open paper plans from real provider candles and append the close to
+ * the append-only ledger. A provider failure or a stale series is reported as
+ * skipped; nothing is closed on a guess.
+ */
+export async function autoResolvePaperTrades(db, { fetchCandles: candleFetch = fetchCandles } = {}, { limit = 5 } = {}) {
+  const rows = await db.prepare(
+    "SELECT * FROM icc_paper_trades WHERE status = 'open' ORDER BY updated_at ASC LIMIT ?"
+  ).bind(Math.max(1, Math.min(20, Number(limit) || 5))).all();
+  const trades = rows.results || [];
+  const resolved = [];
+  const skipped = [];
+  for (const row of trades) {
+    const trade = await getPaperTrade(db, row.id);
+    if (!trade) continue;
+    const interval = ["15m", "60m", "1d"].includes(trade.timeframe) ? trade.timeframe : "15m";
+    let payload;
+    try {
+      payload = await candleFetch(trade.symbol, interval);
+    } catch (e) {
+      skipped.push({ trade_id: trade.id, reason: "provider_unreachable" });
+      continue;
+    }
+    if (!payload || !payload.ok || !Array.isArray(payload.bars) || !payload.bars.length) {
+      skipped.push({ trade_id: trade.id, reason: (payload && payload.error) || "provider_unavailable" });
+      continue;
+    }
+    const hit = resolvePlanFromBars(trade, payload.bars);
+    if (!hit) {
+      skipped.push({ trade_id: trade.id, reason: "no_resolution" });
+      continue;
+    }
+    try {
+      const result = await applyPaperAction(db, trade.id, {
+        action: "close",
+        price: hit.price,
+        reason: hit.reason,
+        action_id: "auto:close:" + trade.id + ":" + hit.at,
+      });
+      resolved.push({
+        trade_id: trade.id, signal_id: trade.signal_id, symbol: trade.symbol,
+        outcome: hit.outcome, price: hit.price, at: hit.at,
+        duplicate: !!result.duplicate, realized_r: result.trade ? result.trade.realized_r : null,
+        provider: payload.source || "unknown",
+      });
+    } catch (e) {
+      skipped.push({ trade_id: trade.id, reason: String(e.message || e).slice(0, 120) });
+    }
+  }
+  return { checked: trades.length, resolved, skipped };
 }
 
 export async function trackingSnapshot(db, tradeId, opts = {}) {

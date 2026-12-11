@@ -291,6 +291,62 @@ export function summariseSignals(rows) {
 const candleCache = new Map(); // key → {at, payload}
 const CANDLE_TTL_MS = 120000;
 
+// Second keyless sources for the same instrument. They are tried only after
+// Yahoo fails, and every payload names the provider that actually served it.
+const BINANCE_SYMBOLS = { "BTC-USD": "BTCUSDT", "ETH-USD": "ETHUSDT" };
+const STOOQ_SYMBOLS = {
+  "GC=F": "xauusd", "GBPUSD=X": "gbpusd", "^DJI": "^dji",
+  "NQ=F": "^ndx", "CL=F": "cl.f", "BTC-USD": "btcusd",
+};
+
+function barsFromRows(rows) {
+  const bars = [];
+  for (const row of rows) {
+    const ts = Number(row[0]);
+    const o = Number(row[1]);
+    const h = Number(row[2]);
+    const l = Number(row[3]);
+    const c = Number(row[4]);
+    if (![ts, o, h, l, c].every(Number.isFinite)) continue;
+    if (!(o > 0 && h > 0 && l > 0 && c > 0) || h < l) continue;
+    bars.push([ts > 1e12 ? Math.floor(ts / 1000) : ts, o, h, l, c]);
+  }
+  return bars.sort((a, b) => a[0] - b[0]);
+}
+
+async function binanceBars(symbol, interval, fetchImpl) {
+  const pair = BINANCE_SYMBOLS[yahooCode(symbol)];
+  if (!pair) return null;
+  const binanceInterval = interval === "60m" ? "1h" : interval;
+  const url = `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${binanceInterval}&limit=180`;
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) return null;
+  const rows = await res.json();
+  if (!Array.isArray(rows)) return null;
+  const bars = barsFromRows(rows);
+  return bars.length ? bars : null;
+}
+
+async function stooqBars(symbol, fetchImpl) {
+  const code = STOOQ_SYMBOLS[yahooCode(symbol)];
+  if (!code) return null;
+  const url = `https://stooq.com/q/d/l/?s=${encodeURIComponent(code)}&i=d`;
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) return null;
+  const text = await res.text();
+  const lines = text.trim().split("\n");
+  if (lines.length < 2 || !/^date,/i.test(lines[0])) return null;
+  const rows = [];
+  for (const line of lines.slice(1)) {
+    const parts = line.split(",");
+    if (parts.length < 5) continue;
+    const ts = Math.floor(Date.parse(parts[0] + "T00:00:00Z") / 1000);
+    rows.push([ts, parts[1], parts[2], parts[3], parts[4]]);
+  }
+  const bars = barsFromRows(rows);
+  return bars.length ? bars.slice(-180) : null;
+}
+
 export function yahooCode(symbol) {
   return SIGNAL_SYMBOLS[String(symbol || "").toUpperCase()] || null;
 }
@@ -317,40 +373,63 @@ export async function fetchCandles(symbol, interval = "15m", opts = {}) {
 
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(code)}` +
     `?interval=${encodeURIComponent(tf.interval)}&range=${encodeURIComponent(tf.range)}`;
-  let json;
+  let json = null;
+  let yahooStatus = 0;
   try {
     const res = await fetchImpl(url, {
       headers: { "User-Agent": "Mozilla/5.0 (compatible; OpsHub/3)", Accept: "*/*" },
       signal: AbortSignal.timeout(8000),
     });
-    if (!res.ok) return { ok: false, error: "provider_http_" + res.status, symbol, code };
-    json = await res.json();
-  } catch (e) {
-    return { ok: false, error: "provider_unreachable", detail: String(e).slice(0, 120), symbol, code };
+    if (!res.ok) yahooStatus = res.status;
+    else json = await res.json();
+  } catch (_) {
+    yahooStatus = 0;
   }
 
+  let bars = [];
   const result = json && json.chart && json.chart.result && json.chart.result[0];
   const quote = result && result.indicators && result.indicators.quote && result.indicators.quote[0];
-  if (!result || !quote) return { ok: false, error: "provider_empty", symbol, code };
-
-  const bars = [];
-  const stamps = result.timestamp || [];
-  for (let i = 0; i < stamps.length; i++) {
-    const o = quote.open && quote.open[i];
-    const h = quote.high && quote.high[i];
-    const l = quote.low && quote.low[i];
-    const c = quote.close && quote.close[i];
-    if ([o, h, l, c].some((v) => v === null || v === undefined)) continue;
-    bars.push([Number(stamps[i]), Number(o), Number(h), Number(l), Number(c)]);
+  if (result && quote) {
+    const stamps = result.timestamp || [];
+    for (let i = 0; i < stamps.length; i++) {
+      const o = quote.open && quote.open[i];
+      const h = quote.high && quote.high[i];
+      const l = quote.low && quote.low[i];
+      const c = quote.close && quote.close[i];
+      if ([o, h, l, c].some((v) => v === null || v === undefined)) continue;
+      bars.push([Number(stamps[i]), Number(o), Number(h), Number(l), Number(c)]);
+    }
   }
-  if (!bars.length) return { ok: false, error: "no_bars", symbol, code };
+
+  let source = "yahoo:chart";
+  if (!bars.length) {
+    // A second keyless provider for the same instrument. If both fail the
+    // dashboard shows the failure, never a filled-in price.
+    try {
+      bars = (await binanceBars(symbol, interval, fetchImpl)) || [];
+      if (bars.length) source = "binance:klines";
+    } catch (_) { bars = []; }
+  }
+  if (!bars.length && interval === "1d") {
+    try {
+      bars = (await stooqBars(symbol, fetchImpl)) || [];
+      if (bars.length) source = "stooq:daily";
+    } catch (_) { bars = []; }
+  }
+  if (!bars.length) {
+    return {
+      ok: false,
+      error: yahooStatus ? "provider_http_" + yahooStatus : "provider_unreachable",
+      symbol, code,
+    };
+  }
 
   const payload = {
     ok: true,
     symbol: String(symbol).toUpperCase(),
     code,
     interval,
-    source: "yahoo:chart",
+    source,
     fetched_at: Math.floor(Date.now() / 1000),
     bars: bars.slice(-limit),
     cached: false,
