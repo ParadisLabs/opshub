@@ -123,11 +123,19 @@ async function callGemini(env, provider, model, messages, opts) {
 async function callOpenAiCompatible(env, provider, model, messages, opts) {
   const key = String(env[provider.keyEnv] || "").trim();
   const started = Date.now();
+  const body = { model, messages, max_tokens: opts.maxTokens, temperature: opts.temperature };
+  // The open gpt-oss ids are reasoning models: they spend the token budget on
+  // reasoning first and answer with an empty completion when the budget is
+  // small. Keep enough room for the answer and ask for low reasoning effort.
+  if (/^openai\/gpt-oss/.test(model)) {
+    body.reasoning_effort = "low";
+    body.max_tokens = Math.max(Number(opts.maxTokens) || 0, 800);
+  }
   const res = await withTimeout(
     (signal) => fetch(opts.baseUrl || "https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer " + key },
-      body: JSON.stringify({ model, messages, max_tokens: opts.maxTokens, temperature: opts.temperature }),
+      body: JSON.stringify(body),
       signal,
     }),
     opts.timeoutMs,
