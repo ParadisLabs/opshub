@@ -3287,7 +3287,7 @@ app.post("/sweep", async (ctx) => {
     try {
       const token = ctx.env.HUB_GITHUB_TOKEN;
       if (token) {
-        const j = await ghGet("/repos/landryparadis012-git/icc-engine/actions/runs?per_page=3", token);
+        const j = await ghGet("/repos/ParadisLabs/icc-engine/actions/runs?per_page=3", token);
         const runs = j.workflow_runs || [];
         const active = runs.some((r) => r.status === "queued" || r.status === "in_progress");
         const last = runs[0] ? Date.parse(runs[0].created_at) : 0;
