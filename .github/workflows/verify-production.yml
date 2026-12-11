@@ -137,6 +137,44 @@ jobs:
             || { echo "::error::an available instrument has no provider attribution"; exit 1; }
           echo "OK: every available instrument names its provider and last bar"
 
+      - name: God's Eye View layers in production
+        env:
+          HUB_URL: ${{ secrets.HUB_URL }}
+          DEFAULT_HUB_URL: https://opshub.landryparadis012.workers.dev
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BASE="${HUB_URL:-}"; BASE="${BASE%/}"
+          case "$BASE" in http://*|https://*) ;; *) echo "::warning::HUB_URL is not a usable origin; using $DEFAULT_HUB_URL"; BASE="$DEFAULT_HUB_URL" ;; esac
+          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/layers.json -w "%{http_code}" "$BASE/dashboard/globe/layers")
+          echo "GET /dashboard/globe/layers -> $code"
+          test "$code" = "200" || { cat /tmp/layers.json; exit 1; }
+          jq -r '.layers[] | "\(.id)\t\(.provider)\tconfigured=\(.configured)"' /tmp/layers.json
+          for layer in quakes satellites; do
+            code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/layer-$layer.json -w "%{http_code}" "$BASE/dashboard/globe/data?layer=$layer")
+            echo "GET /dashboard/globe/data?layer=$layer -> $code"
+            jq -r '"state=\(.state) count=\(.count) source=\(.source_url)"' /tmp/layer-$layer.json
+          done
+          quakes=$(jq -r '.state' /tmp/layer-quakes.json)
+          test "$quakes" = "live" || { echo "::error::the earthquake layer is $quakes in production"; exit 1; }
+          count=$(jq '.count' /tmp/layer-quakes.json)
+          test "$count" -gt 0 || { echo "::error::the earthquake layer returned no records"; exit 1; }
+          echo "OK: God's Eye View serves $count real earthquake records from USGS"
+
+      - name: Paper-trade ledger in production
+        env:
+          HUB_URL: ${{ secrets.HUB_URL }}
+          DEFAULT_HUB_URL: https://opshub.landryparadis012.workers.dev
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BASE="${HUB_URL:-}"; BASE="${BASE%/}"
+          case "$BASE" in http://*|https://*) ;; *) echo "::warning::HUB_URL is not a usable origin; using $DEFAULT_HUB_URL"; BASE="$DEFAULT_HUB_URL" ;; esac
+          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/paper.json -w "%{http_code}" "$BASE/dashboard/icc/paper-trades?limit=50")
+          echo "GET /dashboard/icc/paper-trades -> $code"
+          test "$code" = "200" || { cat /tmp/paper.json; exit 1; }
+          jq -r '"mode=\(.mode) trades=\(.trades | length) open=\([.trades[] | select(.status == \"open\")] | length)"' /tmp/paper.json
+
   visual:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -185,7 +223,17 @@ jobs:
           await page.setViewportSize({ width: 420, height: 900 });
           await page.waitForTimeout(1500);
           await page.screenshot({ path: "/tmp/markets-mobile.png", fullPage: true });
-          console.log(JSON.stringify({ rows, summary, performance, consoleErrors: errors.slice(0, 5) }, null, 2));
+          await page.setViewportSize({ width: 1440, height: 1200 });
+          await page.click(".view-nav [data-view-target='globe']");
+          await page.waitForTimeout(8000);
+          const globeLegend = await page.locator("#globe-legend").innerText().catch(() => "");
+          const globeStatus = await page.locator("#globe-status").innerText().catch(() => "");
+          const globeDetail = await page.locator("#globe-detail").innerText().catch(() => "");
+          await page.screenshot({ path: "/tmp/globe-desktop.png", fullPage: true });
+          await page.setViewportSize({ width: 420, height: 900 });
+          await page.waitForTimeout(1500);
+          await page.screenshot({ path: "/tmp/globe-mobile.png", fullPage: true });
+          console.log(JSON.stringify({ rows, summary, performance, globeLegend, globeStatus, globeDetail, consoleErrors: errors.slice(0, 5) }, null, 2));
           await browser.close();
           JS
           node /tmp/shot.mjs
@@ -196,4 +244,6 @@ jobs:
           path: |
             /tmp/markets-desktop.png
             /tmp/markets-mobile.png
+            /tmp/globe-desktop.png
+            /tmp/globe-mobile.png
           if-no-files-found: error
