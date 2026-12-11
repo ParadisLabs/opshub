@@ -173,7 +173,7 @@ jobs:
           code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/paper.json -w "%{http_code}" "$BASE/dashboard/icc/paper-trades?limit=50")
           echo "GET /dashboard/icc/paper-trades -> $code"
           test "$code" = "200" || { cat /tmp/paper.json; exit 1; }
-          jq -r '"mode=\(.mode) trades=\(.trades | length) open=\([.trades[] | select(.status == \"open\")] | length)"' /tmp/paper.json
+          jq -r '"mode=\(.mode) trades=\(.trades | length) open=\([.trades[] | select(.status == "open")] | length)"' /tmp/paper.json
 
   visual:
     runs-on: ubuntu-latest
@@ -185,8 +185,6 @@ jobs:
       - name: Install Chromium
         run: |
           set -euo pipefail
-          BASE="${HUB_URL:-}"; BASE="${BASE%/}"
-          case "$BASE" in http://*|https://*) ;; *) echo "::warning::HUB_URL is not a usable origin; using $DEFAULT_HUB_URL"; BASE="$DEFAULT_HUB_URL" ;; esac
           npm init -y >/dev/null 2>&1
           npm i --no-save playwright@1.49.0
           npx playwright install --with-deps chromium
