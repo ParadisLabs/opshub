@@ -9,7 +9,7 @@ Status values: VALID (the provider answered a real request), PRESENT (the name r
 
 | Status | Count |
 | --- | --- |
-| MISSING | 7 |
+| MISSING | 10 |
 | NOT REQUIRED | 5 |
 | PRESENT | 9 |
 | VALID | 6 |
@@ -18,6 +18,7 @@ Status values: VALID (the provider answered a real request), PRESENT (the name r
 
 | Name | Provider | Scope | Consumers | Status | Evidence |
 | --- | --- | --- | --- | --- | --- |
+| `AISSTREAM_API_KEY` | AISStream | not configured | opshub | MISSING | God's Eye View reports the vessels layer as not_configured; no vessel marker is drawn |
 | `APIFY_TOKEN` | Apify | repository | business-flip- | PRESENT | Repository secret only; discovery reports searched:true when an operator triggers it |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare | organization | opshub, faceless-studio, faceless-turkce-studio, deep-history-studio | VALID | Deploy workflow completed and the Worker serves the current version |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare | organization | opshub, faceless-studio, faceless-turkce-studio, deep-history-studio | VALID | Deploy workflow completed successfully |
@@ -26,6 +27,7 @@ Status values: VALID (the provider answered a real request), PRESENT (the name r
 | `DASHBOARD_PASSWORD` | OpsHub | repository | opshub | MISSING | Absent from the organization. The OpsHub repository holds its own copy, which the token cannot read |
 | `EBAY_CLIENT_ID` | eBay | not configured | business-flip- | MISSING | Not set. Flip discovery falls back to Apify and the free sources it already ships |
 | `EBAY_CLIENT_SECRET` | eBay | not configured | business-flip- | MISSING | Not set; paired with EBAY_CLIENT_ID |
+| `FIRMS_MAP_KEY` | NASA FIRMS | not configured | opshub | MISSING | God's Eye View reports the fires layer as not_configured; no fire marker is drawn |
 | `GEMINI_API_KEY` | Google AI | organization | opshub, icc-engine, business-flip-, faceless-studio, faceless-turkce-studio, deep-history-studio | VALID | models list returned 200 in all six repositories |
 | `GITHUB_TOKEN` | GitHub | not configured | deep-history-studio | NOT REQUIRED | Actions provides it per run; it is not a stored secret |
 | `GROQ_API_KEY` | Groq | organization | opshub, icc-engine, business-flip-, faceless-studio, faceless-turkce-studio, deep-history-studio | VALID | GET /openai/v1/models returned 200 in all six repositories after the stale repository duplicates were removed |
@@ -44,6 +46,7 @@ Status values: VALID (the provider answered a real request), PRESENT (the name r
 | `TELEGRAM_CHAT_ID` | Telegram | organization | opshub, icc-engine, business-flip-, faceless-studio, faceless-turkce-studio, deep-history-studio | PRESENT | Resolves in every repository; delivery is proven by the studio and engine runs that posted a render or scan summary |
 | `TELEGRAM_WEBHOOK_SECRET` | Telegram | organization | opshub, faceless-studio, faceless-turkce-studio, deep-history-studio, business-flip- | PRESENT | Resolves in every repository |
 | `TIKTOK_CLIENT_KEY` | TikTok | not configured | opshub | NOT REQUIRED | Publishing stays disabled in code |
+| `TWELVEDATA_API_KEY` | Twelve Data | organization | icc-engine | MISSING | Absent in icc-engine repository secrets; provider is skipped and the engine reports the degraded state |
 | `YOUTUBE_CLIENT_ID` | Google Cloud OAuth | not configured | opshub | NOT REQUIRED | Publishing stays disabled in code; adding the keys does not enable it |
 
 ## Owner actions
@@ -58,55 +61,15 @@ Status values: VALID (the provider answered a real request), PRESENT (the name r
 - `YOUTUBE_CLIENT_ID`: Provide OAuth values only when publishing is approved
 - `TIKTOK_CLIENT_KEY`: Provide OAuth values only when publishing is approved
 - `META_APP_ID`: Provide OAuth values only when publishing is approved
+- `TWELVEDATA_API_KEY`: Create a free Twelve Data key (800 requests/day) and save it as the organization secret TWELVEDATA_API_KEY
+- `FIRMS_MAP_KEY`: Request a free FIRMS MAP_KEY and set it as a Cloudflare Worker variable (not only a GitHub secret)
+- `AISSTREAM_API_KEY`: Create an AISStream API key and set it as a Cloudflare Worker variable; the WebSocket feed still needs a runtime that keeps a socket open
 
 ## Workflow references with no provider
 
 None. Every `secrets.NAME` reference is in the inventory.
 
-## Repository secrets that shadow a shared secret
-
-- `CLOUDFLARE_ACCOUNT_ID` in opshub (organization value is hidden)
-- `CLOUDFLARE_API_TOKEN` in opshub (organization value is hidden)
-- `CONVEX_DEPLOY_KEY` in opshub (organization value is hidden)
-- `GEMINI_API_KEY` in opshub (organization value is hidden)
-- `GROQ_API_KEY` in opshub (organization value is hidden)
-- `HUB_URL` in opshub (organization value is hidden)
-- `HUB_WEBHOOK_SECRET` in opshub (organization value is hidden)
-- `OPSHUB_GITHUB_TOKEN` in opshub (organization value is hidden)
-- `TELEGRAM_BOT_TOKEN` in opshub (organization value is hidden)
-- `TELEGRAM_CHAT_ID` in opshub (organization value is hidden)
-- `TELEGRAM_WEBHOOK_SECRET` in opshub (organization value is hidden)
-- `HUB_GITHUB_TOKEN` in icc-engine (organization value is hidden)
-- `HUB_URL` in icc-engine (organization value is hidden)
-- `HUB_WEBHOOK_SECRET` in icc-engine (organization value is hidden)
-- `HUB_GITHUB_TOKEN` in business-flip- (organization value is hidden)
-- `HUB_URL` in business-flip- (organization value is hidden)
-- `HUB_WEBHOOK_SECRET` in business-flip- (organization value is hidden)
-- `TELEGRAM_BOT_TOKEN` in business-flip- (organization value is hidden)
-- `TELEGRAM_CHAT_ID` in business-flip- (organization value is hidden)
-- `CLOUDFLARE_ACCOUNT_ID` in faceless-studio (organization value is hidden)
-- `CLOUDFLARE_API_TOKEN` in faceless-studio (organization value is hidden)
-- `GEMINI_API_KEY` in faceless-studio (organization value is hidden)
-- `HUB_GITHUB_TOKEN` in faceless-studio (organization value is hidden)
-- `HUB_URL` in faceless-studio (organization value is hidden)
-- `HUB_WEBHOOK_SECRET` in faceless-studio (organization value is hidden)
-- `OPSHUB_GITHUB_TOKEN` in faceless-studio (organization value is hidden)
-- `CLOUDFLARE_ACCOUNT_ID` in faceless-turkce-studio (organization value is hidden)
-- `CLOUDFLARE_API_TOKEN` in faceless-turkce-studio (organization value is hidden)
-- `GEMINI_API_KEY` in faceless-turkce-studio (organization value is hidden)
-- `HUB_GITHUB_TOKEN` in faceless-turkce-studio (organization value is hidden)
-- `HUB_URL` in faceless-turkce-studio (organization value is hidden)
-- `HUB_WEBHOOK_SECRET` in faceless-turkce-studio (organization value is hidden)
-- `OPSHUB_GITHUB_TOKEN` in faceless-turkce-studio (organization value is hidden)
-- `CLOUDFLARE_ACCOUNT_ID` in deep-history-studio (organization value is hidden)
-- `CLOUDFLARE_API_TOKEN` in deep-history-studio (organization value is hidden)
-- `GEMINI_API_KEY` in deep-history-studio (organization value is hidden)
-- `HUB_GITHUB_TOKEN` in deep-history-studio (organization value is hidden)
-- `HUB_URL` in deep-history-studio (organization value is hidden)
-- `HUB_WEBHOOK_SECRET` in deep-history-studio (organization value is hidden)
-- `OPSHUB_GITHUB_TOKEN` in deep-history-studio (organization value is hidden)
-
 ## Reference count
 
-The workflows in scope reference 27 distinct secret names.
+The workflows in scope reference 28 distinct secret names.
 

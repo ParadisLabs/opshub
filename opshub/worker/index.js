@@ -94,7 +94,9 @@ import {
   normalizeSearchRequest,
 } from "./flip_search.js";
 import { calendarView, parseForexFactory, parseRssItems } from "./markets.js";
-import { startTracking, trackingSnapshot } from "./tracking.js";
+import { autoResolvePaperTrades, startTracking, trackingSnapshot } from "./tracking.js";
+import { layerMeta, loadLayer, parseBounds } from "./geoview.js";
+import { LAND_RINGS } from "./globe/land.js";
 import { addEpisode, getSeries, listSeries, proposeSeries, saveSeries, seriesProgress } from "./series.js";
 import { DECISION_TO_STATE, isValidDealTransition, normalizeDealState } from "./deal_state.js";
 import {
@@ -3354,7 +3356,16 @@ app.post("/sweep", async (ctx) => {
       outcomes = { error: String(e).slice(0, 80) };
     }
 
-    return ctx.json({ status: "ok", global_stop: await globalStopEnabled(ctx.env.DB), due: rows.length, fired, alerts, post, fails: fails.found, icc, scheduled, outcomes });
+    // Open paper plans close only on a real provider candle that touches the
+    // stored stop or final target. A provider outage skips the plan.
+    let paper = { checked: 0, resolved: [], skipped: [] };
+    try {
+      paper = await autoResolvePaperTrades(ctx.env.DB, { fetchCandles }, { limit: 5 });
+    } catch (e) {
+      paper = { checked: 0, resolved: [], skipped: [{ reason: String(e).slice(0, 80) }] };
+    }
+
+    return ctx.json({ status: "ok", global_stop: await globalStopEnabled(ctx.env.DB), due: rows.length, fired, alerts, post, fails: fails.found, icc, scheduled, outcomes, paper });
   } catch (e) {
     console.error("Sweep error:", e);
     return ctx.json({ error: String(e).slice(0, 200) }, 500);
@@ -4342,6 +4353,18 @@ app.post("/dashboard/icc/signals/:id/track", async (ctx) => {
   return ctx.json({ ok: true, mode: "paper", ...result }, result.created ? 201 : 200);
 });
 
+// Resolve open paper plans from provider candles on demand. This never opens a
+// broker position; it appends a close to the paper ledger when the stored stop
+// or final target was truly touched.
+app.post("/dashboard/icc/paper-trades/sync", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureTables(ctx.env.DB);
+  const result = await autoResolvePaperTrades(ctx.env.DB, { fetchCandles }, { limit: 20 });
+  return ctx.json({ ok: true, mode: "paper", ...result }, 200, { "cache-control": "no-store" });
+});
+
 app.get("/dashboard/icc/paper-trades/:id/tracking", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
@@ -5009,6 +5032,45 @@ app.get("/dashboard/icc/candles", async (ctx) => {
   if (!symbol) return ctx.json({ error: "symbol is required" }, 400);
   const result = await fetchCandles(symbol, interval);
   return ctx.json(result, result.ok ? 200 : 502);
+});
+
+// ---------------- God's Eye View (public data globe) ----------------
+// Each layer is proxied here so the browser never needs a third-party origin
+// (the dashboard CSP allows same-origin only). A provider failure is returned
+// as a failed layer, never as an empty map with invented markers.
+app.get("/dashboard/globe/layers", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  return ctx.json(
+    { generated_at: nowSec(), layers: layerMeta(ctx.env) },
+    200,
+    { "cache-control": "no-store" },
+  );
+});
+
+// Coastline geometry for the background canvas. Static public-domain data, so
+// it is cached by the browser and never treated as live information.
+app.get("/dashboard/globe/land", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  return ctx.json(
+    { source: "Natural Earth 1:110m land (public domain)", rings: LAND_RINGS },
+    200,
+    { "cache-control": "private, max-age=86400" },
+  );
+});
+
+app.get("/dashboard/globe/data", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const layer = String(ctx.req.query("layer") || "").toLowerCase();
+  const bounds = parseBounds({
+    south: ctx.req.query("south"), west: ctx.req.query("west"),
+    north: ctx.req.query("north"), east: ctx.req.query("east"),
+  });
+  const result = await loadLayer(layer, { env: ctx.env, bounds });
+  if (!result) return ctx.json({ error: "unknown layer" }, 404);
+  return ctx.json(result, result.ok ? 200 : 502, { "cache-control": "no-store" });
 });
 
 // ---------------- ICC signal outcomes ----------------
