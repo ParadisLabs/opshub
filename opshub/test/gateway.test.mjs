@@ -298,6 +298,15 @@ describe("Business Flip decisions", () => {
     snapshot = await (await app.request("/dashboard/data", { headers: AUTH }, env)).json();
     assert.equal(snapshot.deals[0].decision, "skip");
     assert.equal(snapshot.deals[0].decision_note, "overpriced");
+    // A skipped deal leaves the open pipeline but keeps its record.
+    assert.equal(snapshot.deals[0].skipped, true);
+    assert.equal(snapshot.deals_skipped, 1);
+    const actives = await (await app.request("/dashboard/deals?state=active", { headers: AUTH }, env)).json();
+    assert.equal(actives.total, 0, "a skipped deal is not in the active queue");
+    assert.equal(actives.summary.skipped, 1);
+    const lost = await (await app.request("/dashboard/deals?state=lost", { headers: AUTH }, env)).json();
+    assert.equal(lost.total, 1, "the skipped deal is still readable in history");
+    assert.equal(lost.deals[0].decision, "skip");
 
     const clear = await app.request("/dashboard/deals/deal-1/decision", {
       method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ decision: "clear" }),

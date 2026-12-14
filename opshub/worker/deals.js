@@ -228,8 +228,11 @@ export async function listDeals(db, { q = "", state = "", watch = "", flag = "",
       }
       if (rawState === "archived") return deal.archived === true;
       if (rawState === "active" || wantedState === "active") {
-        return !TERMINAL_STATES.includes(deal.status) && deal.archived !== true;
+        // A skipped deal leaves the active queue; it stays readable in history.
+        return !TERMINAL_STATES.includes(deal.status) && deal.archived !== true && deal.decision !== "skip";
       }
+      // "Lost / skipped" is the shape the dashboard offers for a skipped deal.
+      if (["lost", "skip", "skipped"].includes(rawState)) return deal.decision === "skip" || deal.status === "lost";
       if (wantedState === "decided") return !!deal.decision;
       if (wantedState === "attention") return (deal.evidence_flags || []).length > 0;
       return deal.status === wantedState || deal.decision === rawState || deal.decision === wantedState;
@@ -241,7 +244,8 @@ export async function listDeals(db, { q = "", state = "", watch = "", flag = "",
   const all = [...dealMap.values()].map((d) => decorate(d, decisionMap, draftMap, today));
   const summary = {
     total,
-    active: all.filter((d) => !TERMINAL_STATES.includes(d.status) && !d.archived).length,
+    active: all.filter((d) => !TERMINAL_STATES.includes(d.status) && !d.archived && d.decision !== "skip").length,
+    skipped: all.filter((d) => d.decision === "skip").length,
     history: all.filter((d) => TERMINAL_STATES.includes(d.status) || d.archived).length,
     archived: all.filter((d) => d.archived).length,
     without_evidence: all.filter((d) => !d.usable_comps).length,
