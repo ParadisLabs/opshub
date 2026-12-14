@@ -34,6 +34,56 @@ export const OUTCOME_RULES = {
   minSamplesForStats: 30,
 };
 
+const BASE_MINUTES = { "15m": 15, "60m": 60, "1d": 1440 };
+
+/**
+ * The engine labels a signal with the strategy slot it came from ("H4-slot"),
+ * not with a candle timeframe, so the reader must translate it. A slot maps to
+ * the nearest series the candle provider really serves; `group` says how many
+ * of those base bars make one slot bar.
+ */
+export function slotProfile(timeframe) {
+  const tf = String(timeframe || "").trim();
+  if (BASE_MINUTES[tf]) return { base: tf, minutes: BASE_MINUTES[tf], group: 1 };
+  const m = /^(M|H|D|W)(\d+)-?slot$/i.exec(tf);
+  if (!m) return null;
+  const unit = { M: 1, H: 60, D: 1440, W: 10080 }[m[1].toUpperCase()];
+  const minutes = unit * Number(m[2]);
+  if (!(minutes > 0)) return null;
+  if (minutes >= 1440) return { base: "1d", minutes, group: Math.max(1, Math.round(minutes / 1440)) };
+  if (minutes > 60) return { base: "60m", minutes, group: minutes / 60 };
+  if (minutes > 15) return { base: "15m", minutes, group: minutes / 15 };
+  // Finer than the smallest series the provider serves: nothing to read.
+  return minutes === 15 ? { base: "15m", minutes, group: 1 } : null;
+}
+
+/**
+ * Fold base bars into slot bars on real UTC boundaries: first open, highest
+ * high, lowest low, last close. Prices are never interpolated or invented, and
+ * an incomplete last bucket is kept as it stands.
+ */
+export function aggregateBars(bars, minutes) {
+  const size = Math.max(1, Number(minutes) || 0) * 60;
+  const buckets = new Map();
+  for (const b of Array.isArray(bars) ? bars : []) {
+    if (!Array.isArray(b) || b.length < 5) continue;
+    const ts = Number(b[0]);
+    if (!Number.isFinite(ts)) continue;
+    const key = Math.floor(ts / size) * size;
+    const hit = buckets.get(key);
+    if (!hit) buckets.set(key, { ts: key, o: Number(b[1]), h: Number(b[2]), l: Number(b[3]), c: Number(b[4]) });
+    else {
+      hit.h = Math.max(hit.h, Number(b[2]));
+      hit.l = Math.min(hit.l, Number(b[3]));
+      hit.c = Number(b[4]);
+    }
+  }
+  return [...buckets.values()]
+    .filter((b) => [b.o, b.h, b.l, b.c].every(Number.isFinite) && b.o > 0 && b.c > 0 && b.h >= b.l)
+    .sort((a, b) => a.ts - b.ts)
+    .map((b) => [b.ts, b.o, b.h, b.l, b.c]);
+}
+
 export const TERMINAL_STATES = new Set([
   "target_reached",
   "stop_reached",
@@ -450,7 +500,26 @@ export async function evaluateOpenSignals(db, deps, opts = {}) {
         ? Number(row.entry) + Number(row.direction) * risk * Number(row.tp_r)
         : null);
     const tf = String(row.timeframe || "15m");
-    const series = await fetchCandles(row.symbol, tf, deps);
+    const profile = slotProfile(tf);
+    if (!profile) {
+      failures.push({ signal_id: row.signal_id, symbol: row.symbol, error: "unsupported_interval" });
+      continue;
+    }
+    // A slot wider than the series is folded from real base bars; the entry and
+    // hold windows scale with it so an H4 slot is never judged on 15m rules.
+    const scale = profile.minutes / BASE_MINUTES[profile.base];
+    const rules = scale === 1 ? OUTCOME_RULES : {
+      ...OUTCOME_RULES,
+      entryWindowBars: {
+        ...OUTCOME_RULES.entryWindowBars,
+        [tf]: Math.max(1, Math.round(OUTCOME_RULES.entryWindowBars[profile.base] * scale)),
+      },
+      maxHoldBars: {
+        ...OUTCOME_RULES.maxHoldBars,
+        [tf]: Math.max(1, Math.round(OUTCOME_RULES.maxHoldBars[profile.base] * scale)),
+      },
+    };
+    const series = await fetchCandles(row.symbol, profile.base, deps);
     if (!series || !series.ok) {
       failures.push({
         signal_id: row.signal_id,
@@ -459,19 +528,25 @@ export async function evaluateOpenSignals(db, deps, opts = {}) {
       });
       continue;
     }
+    const bars = profile.group > 1 ? aggregateBars(series.bars, profile.minutes) : series.bars;
     const outcome = evaluateSignal(
       {
         direction: row.direction, entry: row.entry, sl: row.sl, tp_price: tpPrice,
         timeframe: tf, created_at: row.created_at,
       },
-      series.bars
+      bars,
+      { rules }
     );
     const written = await recordOutcome(db, row.signal_id, outcome, {
       provider: series.source || "unknown",
       interval: tf,
-      bar_count: Array.isArray(series.bars) ? series.bars.length : 0,
-      first_bar: Array.isArray(series.bars) && series.bars.length ? series.bars[0][0] : null,
-      last_bar: Array.isArray(series.bars) && series.bars.length ? series.bars[series.bars.length - 1][0] : null,
+      base_interval: profile.base,
+      bar_group: profile.group,
+      // Counted on the bars actually evaluated, so a folded slot reports its
+      // own bar count and not the base series behind it.
+      bar_count: Array.isArray(bars) ? bars.length : 0,
+      first_bar: Array.isArray(bars) && bars.length ? bars[0][0] : null,
+      last_bar: Array.isArray(bars) && bars.length ? bars[bars.length - 1][0] : null,
       fetched_at: series.fetched_at || null,
     });
     evaluated.push({ signal_id: row.signal_id, symbol: row.symbol, ...written, why: outcome.why || null });

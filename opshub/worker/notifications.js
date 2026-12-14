@@ -136,18 +136,27 @@ function normaliseWorkspace(value) {
     : "overview";
 }
 
-export async function upsertNotification(db, n) {
+export async function upsertNotification(db, n, opts = {}) {
   if (!db || !n || !n.dedup_key || !n.type || !n.title) {
     return { stored: false, reason: "dedup_key, type and title are required" };
   }
   const id = String(n.id || crypto.randomUUID());
   const workspace = normaliseWorkspace(n.workspace);
   const link = String(n.link || notificationLink(workspace)).slice(0, 300);
+  // A sync passes the feed it already read. A row whose workspace and link are
+  // unchanged needs no statement at all, so a poll costs one read, not one
+  // write per stored notification.
+  const known = opts.known;
+  const key = String(n.dedup_key).slice(0, 300);
+  if (known && known.has(key)) {
+    const hit = known.get(key);
+    if (hit && hit.workspace === workspace && hit.link === link) return { stored: false, id: hit.id || id };
+  }
   const res = await db.prepare(
     "INSERT OR IGNORE INTO notifications (id, dedup_key, type, severity, source, title, detail, ref, link, workspace, action_required, created_at, read_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)"
   ).bind(
     id,
-    String(n.dedup_key).slice(0, 300),
+    key,
     String(n.type).slice(0, 80),
     String(n.severity || "info").slice(0, 20),
     String(n.source || "hub").slice(0, 80),
@@ -165,8 +174,9 @@ export async function upsertNotification(db, n) {
     // correct workspace and link.
     await db.prepare(
       "UPDATE notifications SET workspace = ?, link = ? WHERE dedup_key = ? AND (workspace <> ? OR link <> ?)"
-    ).bind(workspace, link, String(n.dedup_key).slice(0, 300), workspace, link).run();
+    ).bind(workspace, link, key, workspace, link).run();
   }
+  if (known) known.set(key, { workspace, link, id });
   return { stored, id };
 }
 
@@ -181,13 +191,22 @@ export async function syncNotifications(db) {
   await ensureNotificationTables(db);
   const created = { jobs: 0, productions: 0, icc: 0, flip: 0, connections: 0, ai: 0, safety: 0 };
   const errors = [];
+  // One read of the current feed replaces a write attempt per derived row.
+  const known = new Map();
+  const upsert = (n) => upsertNotification(db, n, { known });
+  try {
+    const existing = await db.prepare("SELECT id, dedup_key, workspace, link FROM notifications").all();
+    for (const row of existing.results || []) {
+      known.set(String(row.dedup_key), { id: row.id, workspace: row.workspace, link: row.link });
+    }
+  } catch (e) { errors.push("known: " + String(e).slice(0, 120)); }
 
   try {
     const rows = await db.prepare(
       "SELECT job_id, service, kind, status, detail, url, updated_at FROM jobs WHERE status IN ('failed','dispatch_failed','failure','timed_out','error') ORDER BY updated_at DESC LIMIT 40"
     ).all();
     for (const row of rows.results || []) {
-      const r = await upsertNotification(db, {
+      const r = await upsert({
         dedup_key: `job:${row.job_id}:${row.status}`,
         type: "job.failed",
         severity: "error",
@@ -210,7 +229,7 @@ export async function syncNotifications(db) {
     for (const row of rows.results || []) {
       const pending = PENDING_STATES.includes(String(row.status));
       const workspace = workspaceForStudio(row.studio);
-      const r = await upsertNotification(db, {
+      const r = await upsert({
         dedup_key: `production:${row.job_id}:${row.status}`,
         type: pending ? "production.awaiting_approval" : "production.failed",
         severity: pending ? "warning" : "error",
@@ -234,7 +253,7 @@ export async function syncNotifications(db) {
     ).all();
     for (const row of rows.results || []) {
       const side = Number(row.direction) >= 0 ? "long" : "short";
-      const r = await upsertNotification(db, {
+      const r = await upsert({
         dedup_key: `icc:signal:${row.signal_id}:${row.revision || 1}`,
         type: "icc.signal_pending",
         severity: "info",
@@ -255,7 +274,7 @@ export async function syncNotifications(db) {
       "SELECT id, signal_id, symbol, direction, status, created_at, updated_at FROM icc_paper_trades WHERE status = 'closed' ORDER BY updated_at DESC LIMIT 20"
     ).all();
     for (const row of rows.results || []) {
-      const r = await upsertNotification(db, {
+      const r = await upsert({
         dedup_key: `icc:paper:${row.id}:closed`,
         type: "icc.paper_closed",
         severity: "info",
@@ -282,7 +301,7 @@ export async function syncNotifications(db) {
       const closed = String(row.type) === "flip.deal_closed";
       const title = event.title || dealId;
       const price = event.asking == null ? "" : ` · asking ${event.currency || ""} ${event.asking}`.trimEnd();
-      const r = await upsertNotification(db, {
+      const r = await upsert({
         dedup_key: `flip:${closed ? "closed" : "found"}:${dealId}`,
         type: closed ? "flip.deal_closed" : "flip.deal_found",
         severity: closed ? "info" : "info",
@@ -305,7 +324,7 @@ export async function syncNotifications(db) {
       "SELECT provider, status, last_error, updated_at FROM connections WHERE status IN ('error','failed','expired','invalid') ORDER BY updated_at DESC LIMIT 20"
     ).all();
     for (const row of rows.results || []) {
-      const r = await upsertNotification(db, {
+      const r = await upsert({
         dedup_key: `connection:${row.provider}:${row.status}`,
         type: "connection.unhealthy",
         severity: "error",
@@ -326,7 +345,7 @@ export async function syncNotifications(db) {
       "SELECT provider, status, model, last_error, checked_at FROM ai_provider_health WHERE status IN ('error','failed','unavailable') OR (last_error IS NOT NULL AND last_error <> '') ORDER BY checked_at DESC LIMIT 10"
     ).all();
     for (const row of rows.results || []) {
-      const r = await upsertNotification(db, {
+      const r = await upsert({
         dedup_key: `ai:${row.provider}:${row.checked_at}`,
         type: "provider.unhealthy",
         severity: "warning",
@@ -345,7 +364,7 @@ export async function syncNotifications(db) {
   try {
     const row = await db.prepare("SELECT v FROM kv WHERE k = 'global_stop'").first();
     if (row && (row.v === "true" || row.v === "1")) {
-      const r = await upsertNotification(db, {
+      const r = await upsert({
         dedup_key: "safety:global_stop",
         type: "safety.global_stop",
         severity: "error",

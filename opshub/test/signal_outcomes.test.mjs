@@ -34,6 +34,10 @@ const {
   parseBrokerExport,
   importTrades,
   ensureOutcomeTables,
+  evaluateOpenSignals,
+  slotProfile,
+  aggregateBars,
+  getOutcome,
   OUTCOME_RULES,
 } = await import("../worker/signal_outcomes.js");
 const { ensureSignalTables } = await import("../worker/signals.js");
@@ -234,6 +238,51 @@ describe("outcome rules read only the future of the signal", () => {
     assert.equal(out.state, "target_reached");
     assert.equal(out.exit_price, 90);
     assert.equal(out.r_multiple, 2);
+  });
+});
+
+describe("a strategy slot is evaluated on real bars", () => {
+  test("an H4 slot reads 60m bars and folds four into one", () => {
+    assert.deepEqual(slotProfile("H4-slot"), { base: "60m", minutes: 240, group: 4 });
+    assert.deepEqual(slotProfile("15m"), { base: "15m", minutes: 15, group: 1 });
+    assert.equal(slotProfile("M5-slot"), null, "finer than any served series");
+  });
+
+  test("bar folding keeps the real open, extremes and close on UTC boundaries", () => {
+    const src = [
+      [3600 * 4, 10, 12, 9, 11],
+      [3600 * 5, 11, 15, 10, 14],
+      [3600 * 6, 14, 14, 8, 9],
+      [3600 * 7, 9, 10, 7, 8],
+    ];
+    const out = aggregateBars(src, 240);
+    assert.equal(out.length, 1);
+    assert.deepEqual(out[0], [3600 * 4, 10, 15, 7, 8]);
+  });
+
+  test("the evaluator asks for the base series and records the fold", async () => {
+    const { env, sqlite } = await makeEnv();
+    addSignal(sqlite, { signal_id: "NAS100|-1|100.00000|" + T0, symbol: "NAS100", timeframe: "H4-slot" });
+    const asked = [];
+    const base = [];
+    for (let i = 1; i <= 8; i += 1) base.push([T0 + i * 3600, 100, 101, 99, 100.5]);
+    const out = await evaluateOpenSignals(env.DB, {
+      fetchCandles: async (symbol, interval) => {
+        asked.push(symbol + " " + interval);
+        return { ok: true, bars: base, source: "test-series", fetched_at: T0 };
+      },
+    }, { limit: 5 });
+    assert.deepEqual(asked, ["NAS100 60m"], "the slot never reaches the provider as H4-slot");
+    assert.equal(out.failures.length, 0);
+    assert.equal(out.evaluated.length, 1);
+    const stored = await getOutcome(env.DB, "NAS100|-1|100.00000|" + T0);
+    const prov = JSON.parse(stored.outcome.provenance);
+    assert.equal(prov.interval, "H4-slot");
+    assert.equal(prov.base_interval, "60m");
+    assert.equal(prov.bar_group, 4);
+    // Eight hour bars cross two aligned 4h boundaries, so three H4 buckets
+    // exist: the fold never moves a bar into the wrong window.
+    assert.equal(prov.bar_count, 3);
   });
 });
 
