@@ -46,8 +46,8 @@
       "free_route": "runs free in GitHub Actions; no account or key",
       "credentials": ["DASHBOARD_PASSWORD (already configured) for the import call"],
       "integrated_in": ".github/workflows/osint-username.yml + opshub/scripts/sherlock_to_osint.py + POST /dashboard/osint/import",
-      "status": "PARTIALLY VERIFIED",
-      "evidence": "Converter tested against a Sherlock-shaped fixture; import endpoint covered by osint.test.mjs. The workflow has not yet been dispatched in production.",
+      "status": "VERIFIED",
+      "evidence": "Run 49359367616 succeeded: the workflow installed Sherlock 0.16.2, scanned public profiles for octocat, converted the CSV and imported 97 findings into the OSINT workspace (status imported). The first two attempts failed on Sherlock's CLI and are fixed.",
       "limitation": "Reports account existence only; sites that answer every URL give false positives, so every finding is stored as a low-reliability self-declared profile. It does not identify a person."
     },
     {
@@ -215,7 +215,7 @@
       "credentials": [],
       "integrated_in": "worker/geoview.js (aircraft fallback when OpenSky fails or is empty)",
       "status": "VERIFIED",
-      "evidence": "Live point query answered with a valid empty result; tests cover fallback mapping and the both-failed state.",
+      "evidence": "In production the aircraft layer returned state=live, provider=adsb.lol, 23 aircraft over the eastern Mediterranean while OpenSky did not answer. Tests cover fallback mapping and the both-failed state.",
       "limitation": "Volunteer coverage; an empty area is reported as empty, not as an estimate."
     },
     {
