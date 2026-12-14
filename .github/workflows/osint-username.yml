@@ -54,9 +54,9 @@ jobs:
           USERNAME: ${{ inputs.username }}
         run: |
           mkdir -p /tmp/sherlock
-          sherlock "$USERNAME" --json --folderoutput /tmp/sherlock --timeout 20 --no-color --print-found || true
+          sherlock "$USERNAME" --json "/tmp/sherlock/$USERNAME.json" --timeout 20 --no-color --print-found || true
           ls -l /tmp/sherlock
-          test -f "/tmp/sherlock/$USERNAME.json" || { echo "::error::Sherlock produced no JSON result"; exit 1; }
+          test -s "/tmp/sherlock/$USERNAME.json" || { echo "::error::Sherlock produced no JSON result"; exit 1; }
 
       - name: Convert to OpsHub findings
         env:
