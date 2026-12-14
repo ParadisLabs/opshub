@@ -5507,7 +5507,12 @@ app.post("/dashboard/sync/flip", async (ctx) => {
     const state = await response.json();
     const saved = state && state.deals && typeof state.deals === "object" ? state.deals : {};
     const entries = Object.entries(saved);
-    if (!entries.length) return ctx.json({ error: "No saved deals found in Business Flip state" }, 404);
+    if (!entries.length) {
+      return ctx.json({
+        error: "Business Flip memory holds 0 saved deals, so there is nothing to import. The engine writes that memory on each run; a full reset empties it. OpsHub keeps the deals it already received.",
+        deals_in_engine_memory: 0,
+      }, 404);
+    }
 
     let inserted = 0;
     for (const [dealId, deal] of entries) {
