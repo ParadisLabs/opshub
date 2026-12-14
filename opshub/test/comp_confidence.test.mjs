@@ -79,5 +79,7 @@ describe("assessment carries confidence", () => {
     assert.equal(assessment.usable, 0);
     assert.equal(assessment.stale, 3);
     assert.equal(assessment.confidence.level, "none");
+    // A recorded but stale sale must say so, not pretend nothing was recorded.
+    assert.match(assessment.reason, /older than 30 days/);
   });
 });

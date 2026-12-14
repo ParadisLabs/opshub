@@ -126,7 +126,10 @@ export function assessComps(evidence, { asking = null, today = null } = {}) {
   let pricing = null;
   let reason = "";
   if (accepted.length < PRICING.minComps) {
-    reason = "fewer than " + PRICING.minComps + " recent sold comps";
+    const staleOnly = accepted.length === 0 && staleCount > 0;
+    reason = staleOnly
+      ? "recorded sales are older than " + PRICING.staleDays + " days; refresh the sold comps"
+      : "fewer than " + PRICING.minComps + " recent sold comps";
   } else if (askingPrice != null && !Number.isFinite(askingPrice)) {
     reason = "asking price is not a number";
   } else {

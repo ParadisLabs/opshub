@@ -130,7 +130,8 @@ describe("deal detail and evidence-backed offer", () => {
     assert.equal(deal.est_spread, null);
     assert.ok(deal.evidence_flags.includes("no_sold_evidence"));
     assert.ok(deal.evidence_flags.includes("stale_comps"));
-    assert.match(deal.comps_reason, /fewer than 3/);
+    assert.match(deal.comps_reason, /older than 30 days/);
+    assert.match(deal.comps_reason, /refresh/);
 
     const list = await (await app.request("/dashboard/deals?flag=stale_comps", { headers: AUTH }, env)).json();
     assert.equal(list.total, 1);
