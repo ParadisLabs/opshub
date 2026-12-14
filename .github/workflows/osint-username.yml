@@ -54,16 +54,17 @@ jobs:
           USERNAME: ${{ inputs.username }}
         run: |
           mkdir -p /tmp/sherlock
-          sherlock "$USERNAME" --json "/tmp/sherlock/$USERNAME.json" --timeout 20 --no-color --print-found || true
+          # 0.16.x writes CSV with --csv; --json loads a site list in that release.
+          sherlock "$USERNAME" --csv --folderoutput /tmp/sherlock --timeout 20 --no-color --print-found || true
           ls -l /tmp/sherlock
-          test -s "/tmp/sherlock/$USERNAME.json" || { echo "::error::Sherlock produced no JSON result"; exit 1; }
+          test -s "/tmp/sherlock/$USERNAME.csv" || { echo "::error::Sherlock produced no CSV result"; exit 1; }
 
       - name: Convert to OpsHub findings
         env:
           USERNAME: ${{ inputs.username }}
         run: |
           python3 opshub/scripts/sherlock_to_osint.py \
-            --input "/tmp/sherlock/$USERNAME.json" --username "$USERNAME" \
+            --input "/tmp/sherlock/$USERNAME.csv" --username "$USERNAME" \
             --output /tmp/osint-import.json
 
       - name: Import into the OSINT workspace
@@ -84,7 +85,7 @@ jobs:
         with:
           name: sherlock-${{ inputs.username }}
           path: |
-            /tmp/sherlock/*.json
+            /tmp/sherlock/*.csv
             /tmp/osint-import.json
             /tmp/import-result.json
           if-no-files-found: warn
