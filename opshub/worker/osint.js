@@ -110,7 +110,8 @@ export function reliabilityFor(url, kind = "") {
   if (/wikipedia\.org$/.test(host)) {
     return rule("medium", 0.6, "Community-edited encyclopaedia; check its citations");
   }
-  if (host === "github.com" || host === "api.github.com" || host === "keybase.io" || host === "hn.algolia.com") {
+  if (["github.com", "api.github.com", "keybase.io", "hn.algolia.com", "gitlab.com",
+    "codeberg.org", "dev.to", "hub.docker.com", "t.me"].includes(host)) {
     return rule("low", 0.45, "Self-declared public profile");
   }
   if (host.endsWith("cloudflare-dns.com") || /rdap/.test(host)) {
@@ -374,31 +375,109 @@ async function investigateDomain(domain, add) {
 }
 
 // ---------------------------------------------------------------- username
+// Every entry is a public profile endpoint. A 200 answer only proves that a
+// public page exists; nothing here logs in, sets a cookie or attempts access.
+// `kind: "text"` sources are read as a page and matched with a marker.
 const PROFILE_SOURCES = [
   {
-    id: "github", label: "GitHub",
+    id: "github", label: "GitHub", kind: "json", authGithub: true,
     url: (u) => "https://api.github.com/users/" + encodeURIComponent(u),
     profile: (u) => "https://github.com/" + encodeURIComponent(u),
+    present: (d) => !!(d && d.login),
+    describe: (d) => ({
+      detail: [
+        d.name ? "name: " + d.name : "", d.company ? "company: " + d.company : "",
+        d.location ? "location: " + d.location : "", d.bio ? "bio: " + String(d.bio).slice(0, 120) : "",
+        "public repos: " + Number(d.public_repos || 0), "created: " + String(d.created_at || "").slice(0, 10),
+      ].filter(Boolean).join(" · "),
+      page: d.html_url || null,
+      data: { provider: "github", name: d.name || null, location: d.location || null, created_at: d.created_at || null, public_repos: d.public_repos || 0, followers: d.followers || 0 },
+    }),
   },
   {
-    id: "hackernews", label: "Hacker News",
+    id: "hackernews", label: "Hacker News", kind: "json",
     url: (u) => "https://hn.algolia.com/api/v1/users/" + encodeURIComponent(u),
     profile: (u) => "https://news.ycombinator.com/user?id=" + encodeURIComponent(u),
+    present: (d) => !!(d && d.username),
+    describe: (d) => ({
+      detail: [d.about ? "about: " + String(d.about).slice(0, 120) : "", "karma: " + Number(d.karma || 0)].filter(Boolean).join(" · "),
+      data: { provider: "hackernews", karma: d.karma || 0, created_at: d.created_at || null },
+    }),
   },
   {
-    id: "keybase", label: "Keybase",
+    id: "keybase", label: "Keybase", kind: "json",
     url: (u) => "https://keybase.io/_/api/1.0/user/lookup.json?username=" + encodeURIComponent(u),
     profile: (u) => "https://keybase.io/" + encodeURIComponent(u),
+    present: (d) => !!(d && d.them),
+    describe: (d) => ({
+      detail: "Public Keybase identity exists" + (d.them.basics && d.them.basics.ctime ? " · created " + new Date(d.them.basics.ctime * 1000).toISOString().slice(0, 10) : ""),
+      data: { provider: "keybase", id: d.them.id || null },
+    }),
+  },
+  {
+    id: "gitlab", label: "GitLab", kind: "json",
+    url: (u) => "https://gitlab.com/api/v4/users?username=" + encodeURIComponent(u),
+    profile: (u) => "https://gitlab.com/" + encodeURIComponent(u),
+    present: (d, u) => Array.isArray(d) && d.some((row) => String(row && row.username || "").toLowerCase() === String(u).toLowerCase()),
+    describe: (d, u) => {
+      const row = (Array.isArray(d) ? d : []).find((r) => String(r && r.username || "").toLowerCase() === String(u).toLowerCase()) || {};
+      return {
+        detail: [row.name ? "name: " + row.name : "", row.state ? "state: " + row.state : "", row.locked ? "account locked" : ""].filter(Boolean).join(" · "),
+        page: row.web_url || null,
+        data: { provider: "gitlab", id: row.id || null, name: row.name || null },
+      };
+    },
+  },
+  {
+    id: "codeberg", label: "Codeberg", kind: "json",
+    url: (u) => "https://codeberg.org/api/v1/users/" + encodeURIComponent(u),
+    profile: (u) => "https://codeberg.org/" + encodeURIComponent(u),
+    present: (d) => !!(d && d.login),
+    describe: (d) => ({
+      detail: [d.full_name ? "name: " + d.full_name : "", d.created ? "created: " + String(d.created).slice(0, 10) : ""].filter(Boolean).join(" · "),
+      data: { provider: "codeberg", id: d.id || null },
+    }),
+  },
+  {
+    id: "devto", label: "DEV Community", kind: "json",
+    url: (u) => "https://dev.to/api/users/by_username?url=" + encodeURIComponent(u),
+    profile: (u) => "https://dev.to/" + encodeURIComponent(u),
+    present: (d) => !!(d && d.username),
+    describe: (d) => ({
+      detail: [d.name ? "name: " + d.name : "", d.summary ? "bio: " + String(d.summary).slice(0, 120) : ""].filter(Boolean).join(" · "),
+      data: { provider: "devto", id: d.id || null },
+    }),
+  },
+  {
+    id: "dockerhub", label: "Docker Hub", kind: "json",
+    url: (u) => "https://hub.docker.com/v2/users/" + encodeURIComponent(u) + "/",
+    profile: (u) => "https://hub.docker.com/u/" + encodeURIComponent(u),
+    present: (d) => !!(d && d.username),
+    describe: (d) => ({
+      detail: [d.full_name ? "name: " + d.full_name : "", d.date_joined ? "joined: " + String(d.date_joined).slice(0, 10) : ""].filter(Boolean).join(" · "),
+      data: { provider: "dockerhub" },
+    }),
+  },
+  {
+    id: "telegram", label: "Telegram", kind: "text",
+    url: (u) => "https://t.me/" + encodeURIComponent(u),
+    profile: (u) => "https://t.me/" + encodeURIComponent(u),
+    // Only a public profile page carries this marker; a free name renders a
+    // contact page without it.
+    present: (text) => /tgme_page_title/.test(String(text || "")),
+    describe: () => ({ detail: "Public Telegram profile page exists", data: { provider: "telegram" } }),
   },
 ];
 
 async function investigateUsername(username, add, env) {
-  const headers = {};
+  const authHeaders = {};
   if (env && env.HUB_GITHUB_TOKEN && /^[A-Za-z0-9_.-]+$/.test(username)) {
-    headers.authorization = "Bearer " + env.HUB_GITHUB_TOKEN;
+    authHeaders.authorization = "Bearer " + env.HUB_GITHUB_TOKEN;
   }
   const results = await Promise.allSettled(PROFILE_SOURCES.map((source) =>
-    getJson(source.url(username), { headers: source.id === "github" ? headers : {}, timeout: 10000 })));
+    source.kind === "text"
+      ? getText(source.url(username))
+      : getJson(source.url(username), { headers: source.authGithub ? authHeaders : {}, timeout: 10000 })));
   results.forEach((settled, index) => {
     const source = PROFILE_SOURCES[index];
     if (settled.status !== "fulfilled") {
@@ -417,38 +496,23 @@ async function investigateUsername(username, add, env) {
       }
       return;
     }
-    const data = settled.value || {};
-    if (source.id === "github") {
-      if (!data.login) return;
+    const data = settled.value;
+    if (!source.present(data, username)) {
+      // A public answer that proves no account: recorded as absent, not a failure.
       add({
-        kind: "profile_present", label: "GitHub account",
-        detail: [
-          data.name ? "name: " + data.name : "", data.company ? "company: " + data.company : "",
-          data.location ? "location: " + data.location : "", data.bio ? "bio: " + String(data.bio).slice(0, 120) : "",
-          "public repos: " + Number(data.public_repos || 0), "created: " + String(data.created_at || "").slice(0, 10),
-        ].filter(Boolean).join(" · "),
-        url: data.html_url || source.profile(username),
-        data: { provider: "github", name: data.name || null, location: data.location || null, created_at: data.created_at || null, public_repos: data.public_repos || 0, followers: data.followers || 0 },
-      });
-      return;
-    }
-    if (source.id === "hackernews") {
-      if (!data.username) return;
-      add({
-        kind: "profile_present", label: "Hacker News account",
-        detail: [data.about ? "about: " + String(data.about).slice(0, 120) : "", "karma: " + Number(data.karma || 0)].filter(Boolean).join(" · "),
+        kind: "profile_absent", label: source.label,
+        detail: "No public account with this username",
         url: source.profile(username),
-        data: { provider: "hackernews", karma: data.karma || 0, created_at: data.created_at || null },
+        reliability: reliabilityFor(source.profile(username)),
       });
       return;
     }
-    const them = data.them;
-    if (!them) return;
+    const described = source.describe(data, username) || {};
     add({
-      kind: "profile_present", label: "Keybase account",
-      detail: "Public Keybase identity exists" + (them.basics && them.basics.ctime ? " · created " + new Date(them.basics.ctime * 1000).toISOString().slice(0, 10) : ""),
-      url: source.profile(username),
-      data: { provider: "keybase", id: them.id || null },
+      kind: "profile_present", label: source.label + " account",
+      detail: described.detail || "Public profile page exists",
+      url: described.page || source.profile(username),
+      data: described.data || { provider: source.id },
     });
   });
 }

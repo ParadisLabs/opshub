@@ -179,6 +179,11 @@ describe("username investigation", () => {
       ["api.github.com/users/octocat", { login: "octocat", html_url: "https://github.com/octocat", public_repos: 8, created_at: "2011-01-25T18:44:36Z" }],
       ["hn.algolia.com", { __status: 404 }],
       ["keybase.io", { status: { code: 0 }, them: { id: "abc", basics: { ctime: 1573895176 } } }],
+      ["gitlab.com/api/v4/users", []],
+      ["codeberg.org", { __status: 404 }],
+      ["dev.to/api/users", { username: "octocat", name: "Jose" }],
+      ["hub.docker.com", { __status: 404 }],
+      ["https://t.me/octocat", "<html><head><title>Telegram: View @octocat</title></head><body><div class=\"tgme_page_title\">Octo</div></body></html>"],
     ]);
     const result = await runInvestigation({}, db, { type: "username", target: "octocat" });
     assert.equal(result.ok, true);
@@ -186,6 +191,19 @@ describe("username investigation", () => {
     assert.ok(inv.findings.some((f) => f.kind === "profile_present" && f.label === "GitHub account"));
     assert.ok(inv.findings.some((f) => f.kind === "profile_absent" && f.label === "Hacker News"));
     assert.ok(inv.findings.some((f) => f.kind === "profile_present" && f.label === "Keybase account"));
+    // Each extra public profile endpoint reports a link, and an empty GitLab
+    // answer is recorded as absent, not as a failure.
+    const devto = inv.findings.find((f) => f.label === "DEV Community account");
+    assert.equal(devto.kind, "profile_present");
+    assert.equal(devto.url, "https://dev.to/octocat");
+    const telegram = inv.findings.find((f) => f.label === "Telegram account");
+    assert.equal(telegram.kind, "profile_present");
+    assert.equal(telegram.url, "https://t.me/octocat");
+    const gitlab = inv.findings.find((f) => f.label === "GitLab");
+    assert.equal(gitlab.kind, "profile_absent");
+    const docker = inv.findings.find((f) => f.label === "Docker Hub");
+    assert.equal(docker.kind, "profile_absent");
+    assert.equal(devto.reliability, "low", "a self-declared profile stays low reliability");
   });
 
   test("a rate limit does not claim the account is absent", async () => {
@@ -193,12 +211,55 @@ describe("username investigation", () => {
       ["api.github.com", { __status: 429 }],
       ["hn.algolia.com", { __status: 429 }],
       ["keybase.io", { __status: 429 }],
+      ["gitlab.com", { __status: 429 }],
+      ["codeberg.org", { __status: 429 }],
+      ["dev.to", { __status: 429 }],
+      ["hub.docker.com", { __status: 429 }],
+      ["t.me", { __status: 429 }],
     ]);
     const result = await runInvestigation({}, db, { type: "username", target: "someone" });
     assert.equal(result.ok, false);
     const inv = await getInvestigation(db, result.id);
     assert.equal(inv.findings.filter((f) => f.kind === "profile_absent").length, 0);
-    assert.equal(inv.findings.filter((f) => f.kind === "source_failure").length, 3);
+    assert.ok(inv.findings.filter((f) => f.kind === "source_failure").length >= 3);
+  });
+});
+
+describe("run route answers an empty result honestly", () => {
+  let sqlite, db;
+  beforeEach(async () => {
+    sqlite = new DatabaseSync(":memory:");
+    db = d1(sqlite);
+    await ensureOsintTables(db);
+  });
+  afterEach(() => { globalThis.fetch = realFetch; sqlite.close(); });
+
+  test("no account anywhere is a 200 with the reason, not a failed request", async () => {
+    // Every profile endpoint refuses with a rate limit: nothing was proven.
+    globalThis.fetch = router([
+      ["api.github.com", { __status: 429 }],
+      ["hn.algolia.com", { __status: 429 }],
+      ["keybase.io", { __status: 429 }],
+      ["gitlab.com", { __status: 429 }],
+      ["codeberg.org", { __status: 429 }],
+      ["dev.to", { __status: 429 }],
+      ["hub.docker.com", { __status: 429 }],
+      ["t.me", { __status: 429 }],
+    ]);
+    const { default: app } = await import("../worker/index.js");
+    const AUTH = "Basic " + Buffer.from("operator:dashboard-test-password").toString("base64");
+    const res = await app.request("/dashboard/osint/run", {
+      method: "POST",
+      headers: { authorization: AUTH, "content-type": "application/json" },
+      body: JSON.stringify({ type: "username", target: "nobody12345" }),
+    }, { DB: db, DASHBOARD_PASSWORD: "dashboard-test-password" });
+    assert.equal(res.status, 200, "a finished investigation is not an HTTP failure");
+    const body = await res.json();
+    assert.equal(body.ok, false);
+    assert.match(body.message, /No usable finding/);
+    assert.equal(body.investigation.status, "failed");
+    assert.ok(body.investigation.findings.filter((f) => f.kind === "source_failure").length >= 3);
+    assert.equal(body.investigation.findings.filter((f) => f.kind === "profile_present").length, 0);
   });
 });
 

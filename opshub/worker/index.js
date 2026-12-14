@@ -3581,7 +3581,9 @@ app.get("/dashboard/data", async (ctx) => {
     await ensureTables(ctx.env.DB);
     const settings = await getSettings(ctx.env.DB);
     const [engineSignal, jobCounts, productionCounts, jobs, productions, flipEvents, reminders, platformPosts, dealDecisionRows] = await Promise.all([
-      loadEngineSignal(ctx, { budgetMs: Number(ctx.env.ENGINE_BUDGET_MS) || 6000 })
+      // A short budget keeps the page responsive: a cached engine snapshot is
+      // served immediately instead of holding the whole dashboard behind GitHub.
+      loadEngineSignal(ctx, { budgetMs: Number(ctx.env.ENGINE_BUDGET_MS) || 2500 })
         .catch(() => ({ rows: null, source: "unknown", age_s: null, degraded: true })),
       ctx.env.DB.prepare("SELECT kind, status, COUNT(*) AS count FROM jobs GROUP BY kind, status").all(),
       ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM productions GROUP BY status").all(),
@@ -3671,7 +3673,11 @@ app.get("/dashboard/data", async (ctx) => {
       } else {
         deal.decision = null;
       }
+      // The pipeline hides what the operator skipped; the record stays in the
+      // Saved Deals and history views so a decision can always be undone.
+      deal.skipped = deal.decision === "skip";
     }
+    const dealsSkipped = deals.filter((deal) => deal.skipped).length;
     const aiHealth = await healthSnapshot(ctx.env.DB).catch(() => ({ providers: [], checked_at: null }));
     const researchView = await listResearch(ctx.env.DB).catch(() => []);
     const mediaView = await mediaSnapshot(ctx.env, ctx.env.DB).catch(() => ({ providers: [], recent_searches: [], staged: [] }));
@@ -3717,6 +3723,7 @@ app.get("/dashboard/data", async (ctx) => {
       },
       productions: productionRows,
       deals,
+      deals_skipped: dealsSkipped,
       ai: aiHealth,
       research: { jobs: researchView, browser: browserRuntimeStatus(ctx.env), projects: ["trendscope", "true-crime", "deep-history", "icc", "flip", "rwanda", "opshub"] },
       media: mediaView,
@@ -5048,10 +5055,15 @@ app.get("/dashboard/osint", async (ctx) => {
       sources: [
         { id: "dns", label: "DNS (Cloudflare DoH)", credential: "none" },
         { id: "rdap", label: "WHOIS / RDAP (IANA bootstrap)", credential: "none" },
-        { id: "crt", label: "Certificate transparency (crt.sh)", credential: "none" },
+        { id: "crt", label: "Certificate transparency (crt.sh, then Cert Spotter)", credential: "none" },
         { id: "github", label: "GitHub public users", credential: "optional token, higher rate limit" },
         { id: "hn", label: "Hacker News (Algolia)", credential: "none" },
         { id: "keybase", label: "Keybase public lookup", credential: "none" },
+        { id: "gitlab", label: "GitLab public users", credential: "none" },
+        { id: "codeberg", label: "Codeberg public users", credential: "none" },
+        { id: "devto", label: "DEV Community public profile", credential: "none" },
+        { id: "dockerhub", label: "Docker Hub public user", credential: "none" },
+        { id: "telegram", label: "Telegram public profile page", credential: "none" },
         { id: "openalex", label: "OpenAlex", credential: "optional key" },
         { id: "crossref", label: "Crossref", credential: "none" },
         { id: "pubmed", label: "PubMed", credential: "none" },
@@ -5081,7 +5093,14 @@ app.post("/dashboard/osint/run", async (ctx) => {
       status: result.status,
       detail: result.type + " investigation of \"" + result.target.slice(0, 100) + "\": " + result.findings + " finding(s)" + (result.failures ? ", " + result.failures + " source failure(s)" : ""),
     });
-    return ctx.json(result, result.ok ? 200 : 502);
+    // A finished investigation is a 200 even when every source returned no
+    // account or failed: the run happened, and its result and history are real.
+    return ctx.json({
+      ...result,
+      message: result.ok
+        ? result.summary
+        : "No usable finding. " + result.failures + " source(s) returned nothing or failed; open the report for the exact reason.",
+    }, 200);
   } catch (e) {
     return ctx.json({ ok: false, error: String(e && e.message ? e.message : e).slice(0, 300) }, 400);
   }
