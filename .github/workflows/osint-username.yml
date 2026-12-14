@@ -1,0 +1,91 @@
+name: OSINT username research (Sherlock)
+
+# Manual only. It runs Sherlock against public profile pages for one username
+# and imports the result into the OpsHub OSINT workspace. It never logs in,
+# never bypasses a rate limit and never contacts an account.
+on:
+  workflow_dispatch:
+    inputs:
+      username:
+        description: "Public username to check (letters, digits, dot, dash, underscore)"
+        required: true
+        type: string
+      base_url:
+        description: "OpsHub base URL"
+        required: false
+        default: "https://opshub.landryparadis012.workers.dev"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: osint-username
+  cancel-in-progress: false
+
+jobs:
+  sherlock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate the username
+        env:
+          USERNAME: ${{ inputs.username }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          name = os.environ.get("USERNAME", "")
+          if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,38}", name):
+              sys.exit("::error::username must be 2-39 characters: letters, digits, dot, dash or underscore")
+          print("username accepted:", name)
+          PY
+
+      - name: Install Sherlock (pinned)
+        run: pip install --no-cache-dir sherlock-project==0.16.2
+
+      - name: Run Sherlock on public profile pages
+        env:
+          USERNAME: ${{ inputs.username }}
+        run: |
+          mkdir -p /tmp/sherlock
+          sherlock "$USERNAME" --json --folderoutput /tmp/sherlock --timeout 20 --no-color --print-found || true
+          ls -l /tmp/sherlock
+          test -f "/tmp/sherlock/$USERNAME.json" || { echo "::error::Sherlock produced no JSON result"; exit 1; }
+
+      - name: Convert to OpsHub findings
+        env:
+          USERNAME: ${{ inputs.username }}
+        run: |
+          python3 opshub/scripts/sherlock_to_osint.py \
+            --input "/tmp/sherlock/$USERNAME.json" --username "$USERNAME" \
+            --output /tmp/osint-import.json
+
+      - name: Import into the OSINT workspace
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          BASE: ${{ inputs.base_url }}
+        run: |
+          test -n "$DASHBOARD_PASSWORD" || { echo "::error::DASHBOARD_PASSWORD secret is missing"; exit 1; }
+          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -H "content-type: application/json" \
+            -o /tmp/import-result.json -w "%{http_code}" \
+            --data @/tmp/osint-import.json "$BASE/dashboard/osint/import")
+          cat /tmp/import-result.json
+          test "$code" = "200" || { echo "::error::import failed with HTTP $code"; exit 1; }
+          python3 -c "import json;d=json.load(open('/tmp/import-result.json'));print('imported',d.get('imported'),'findings as',d.get('id'))"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sherlock-${{ inputs.username }}
+          path: |
+            /tmp/sherlock/*.json
+            /tmp/osint-import.json
+            /tmp/import-result.json
+          if-no-files-found: warn
+          retention-days: 14

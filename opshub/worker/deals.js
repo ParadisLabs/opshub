@@ -163,6 +163,7 @@ function decorate(deal, decisionMap, draftMap, today) {
     usable_comps: assessment.usable,
     stale_comps: assessment.stale,
     comps_required: assessment.required,
+    comps_confidence: assessment.confidence,
     comps_reason: assessment.reason,
     comps_checked_at: assessment.checked_at,
     low_comp: assessment.low_comp ?? deal.low_comp ?? null,

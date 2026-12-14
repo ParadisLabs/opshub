@@ -161,6 +161,37 @@ jobs:
           test "$count" -gt 0 || { echo "::error::the earthquake layer returned no records"; exit 1; }
           echo "OK: God's Eye View serves $count real earthquake records from USGS"
 
+      - name: OSINT workspace in production
+        env:
+          HUB_URL: ${{ secrets.HUB_URL }}
+          DEFAULT_HUB_URL: https://opshub.landryparadis012.workers.dev
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BASE="${HUB_URL:-}"; BASE="${BASE%/}"
+          case "$BASE" in http://*|https://*) ;; *) echo "::warning::HUB_URL is not a usable origin; using $DEFAULT_HUB_URL"; BASE="$DEFAULT_HUB_URL" ;; esac
+          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/osint.json -w "%{http_code}" "$BASE/dashboard/osint")
+          echo "GET /dashboard/osint -> $code"
+          test "$code" = "200" || { cat /tmp/osint.json; exit 1; }
+          sources=$(jq '.sources | length' /tmp/osint.json)
+          echo "catalogued sources: $sources"
+          test "$sources" -ge 8 || { echo "::error::the OSINT source catalogue is incomplete"; exit 1; }
+          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -H "content-type: application/json" \
+            -d '{"type":"domain","target":"example.com"}' \
+            -o /tmp/osint-run.json -w "%{http_code}" "$BASE/dashboard/osint/run")
+          echo "POST /dashboard/osint/run -> $code"
+          jq -r '"status=\(.status) findings=\(.findings) failures=\(.failures) reliability=\(.reliability)"' /tmp/osint-run.json
+          id=$(jq -r '.id // ""' /tmp/osint-run.json)
+          findings=$(jq -r '.findings // 0' /tmp/osint-run.json)
+          test -n "$id" || { echo "::error::no investigation id returned"; exit 1; }
+          test "$findings" -ge 2 || { echo "::error::the domain investigation returned too few findings"; exit 1; }
+          code=$(curl -s -u "operator:$DASHBOARD_PASSWORD" -o /tmp/osint-report.md -w "%{http_code}" "$BASE/dashboard/osint/$id/export?format=md")
+          echo "GET /dashboard/osint/$id/export -> $code"
+          test "$code" = "200" || exit 1
+          grep -q "^# OSINT report: example.com" /tmp/osint-report.md || { echo "::error::the report has no title"; exit 1; }
+          grep -q "Record hash (SHA-256):" /tmp/osint-report.md || { echo "::error::the report has no evidence hash"; exit 1; }
+          echo "OK: OSINT stored and exported $findings finding(s) with hashes"
+
       - name: Paper-trade ledger in production
         env:
           HUB_URL: ${{ secrets.HUB_URL }}
@@ -234,7 +265,13 @@ jobs:
           await page.setViewportSize({ width: 420, height: 900 });
           await page.waitForTimeout(1500);
           await page.screenshot({ path: "/tmp/globe-mobile.png", fullPage: true });
-          console.log(JSON.stringify({ rows, summary, performance, globeLegend, globeStatus, globeDetail, consoleErrors: errors.slice(0, 5) }, null, 2));
+          await page.setViewportSize({ width: 1440, height: 1200 });
+          await page.click(".view-nav [data-view-target='osint']");
+          await page.waitForTimeout(2500);
+          const osintHistory = await page.locator("#osint-history").innerText().catch(() => "");
+          const osintState = await page.locator("#osint-state").innerText().catch(() => "");
+          await page.screenshot({ path: "/tmp/osint-desktop.png", fullPage: true });
+          console.log(JSON.stringify({ rows, summary, performance, globeLegend, globeStatus, globeDetail, osintState, osintHistory: osintHistory.slice(0, 300), consoleErrors: errors.slice(0, 5) }, null, 2));
           await browser.close();
           JS
           cd /tmp/pw && node /tmp/pw/shot.mjs

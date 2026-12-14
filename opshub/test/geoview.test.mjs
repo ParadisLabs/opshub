@@ -121,6 +121,53 @@ describe("provider layers", () => {
     assert.match(layer.note, /not SGP4/);
   });
 
+  test("flights fall back to adsb.lol when OpenSky fails", async () => {
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("opensky")) return { ok: false, status: 429, json: async () => ({}), text: async () => "" };
+      return {
+        ok: true, status: 200,
+        json: async () => ({ now: 1_800_000_000_000, ac: [{ hex: "4ca123", flight: "RYR1 ", lat: 35.2, lon: 25.1, alt_baro: 32000, gs: 430, track: 275 }] }),
+        text: async () => "",
+      };
+    };
+    const layer = await loadLayer("flights", { bounds: { south: 30, west: 20, north: 40, east: 30 } });
+    assert.equal(layer.state, "live");
+    assert.equal(layer.provider, "adsb.lol");
+    assert.equal(layer.count, 1);
+    assert.equal(layer.items[0].label, "RYR1");
+    assert.equal(layer.items[0].altitude_m, 9754);
+    assert.equal(layer.items[0].observed_at, 1_800_000_000);
+  });
+
+  test("both aircraft providers failing is unavailable, not empty", async () => {
+    globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => "" });
+    const layer = await loadLayer("flights", { bounds: { south: 30, west: 20, north: 40, east: 30 } });
+    assert.equal(layer.state, "unavailable");
+    assert.equal(layer.error, "opensky_and_adsblol_failed");
+  });
+
+  test("a configured FIRMS key reads the VIIRS CSV and keeps detection fields", async () => {
+    const csv = [
+      "country_id,latitude,longitude,bright_ti4,scan,track,acq_date,acq_time,satellite,instrument,confidence,version,frp,daynight",
+      "GR,38.123,23.456,331.2,0.4,0.4,2026-12-10,1342,N,VIIRS,n,2.0NRT,12.5,D",
+    ].join("\n");
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => csv });
+    const layer = await loadLayer("fires", { env: { FIRMS_MAP_KEY: "test-key" } });
+    assert.equal(layer.state, "live");
+    assert.equal(layer.count, 1);
+    assert.equal(layer.items[0].lat, 38.123);
+    assert.equal(layer.items[0].confidence, "n");
+    assert.equal(layer.items[0].frp, 12.5);
+    assert.match(layer.note, /thermal anomaly/);
+  });
+
+  test("a rejected FIRMS key is unavailable with an owner action", async () => {
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "Invalid MAP_KEY" });
+    const layer = await loadLayer("fires", { env: { FIRMS_MAP_KEY: "bad" } });
+    assert.equal(layer.state, "unavailable");
+    assert.equal(layer.error, "firms_rejected_key");
+  });
+
   test("unconfigured credentials are reported, not faked", async () => {
     const fires = await loadLayer("fires", { env: {} });
     assert.equal(fires.state, "not_configured");
