@@ -275,7 +275,7 @@ jobs:
           await browser.close();
           JS
           cd /tmp/pw && node /tmp/pw/shot.mjs
-          ls -l /tmp/markets-desktop.png /tmp/markets-mobile.png
+          ls -l /tmp/markets-desktop.png /tmp/markets-mobile.png /tmp/globe-desktop.png /tmp/osint-desktop.png
       - uses: actions/upload-artifact@v4
         with:
           name: production-markets
@@ -284,4 +284,5 @@ jobs:
             /tmp/markets-mobile.png
             /tmp/globe-desktop.png
             /tmp/globe-mobile.png
+            /tmp/osint-desktop.png
           if-no-files-found: error
