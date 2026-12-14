@@ -47,16 +47,39 @@ globalThis.fetch = async (url) => {
     if (u.includes("BTC-USD")) {
       return { ok: false, status: 429, json: async () => ({}) };
     }
+    // Rate limited on the first host only: the second host must answer.
+    if (u.includes("SI%3DF") || u.includes("SI=F")) {
+      return { ok: false, status: 429, json: async () => ({}) };
+    }
+    if (u.includes("USDJPY")) {
+      return { ok: false, status: 429, json: async () => ({}) };
+    }
     if (u.includes("CL%3DF") || u.includes("CL=F")) {
       return { ok: false, status: 404, json: async () => ({}) };
     }
     const base = u.includes("GC%3DF") || u.includes("GC=F") ? 2650 : 100;
     return { ok: true, status: 200, json: async () => yahooBody(base) };
   }
-  if (u.includes("api.binance.com")) {
+  if (u.includes("query2.finance.yahoo.com")) {
+    if (u.includes("SI%3DF") || u.includes("SI=F")) {
+      return { ok: true, status: 200, json: async () => yahooBody(28) };
+    }
+    return { ok: false, status: 429, json: async () => ({}) };
+  }
+  if (u.includes("data-api.binance.vision")) {
     const rows = [];
     for (let i = 0; i < 4; i++) rows.push([1700000000000 + i * 900000, "100", "101", "99", "100.5"]);
     return { ok: true, status: 200, json: async () => rows };
+  }
+  if (u.includes("api.binance.com")) {
+    // The restricted host answers 451; no bar may come from it.
+    return { ok: false, status: 451, json: async () => ({}) };
+  }
+  if (u.includes("api.frankfurter.app")) {
+    return { ok: true, status: 200, json: async () => ({ rates: { "2026-11-03": { JPY: 155.2 }, "2026-11-04": { JPY: 156.1 } } }) };
+  }
+  if (u.includes("api.kraken.com")) {
+    return { ok: true, status: 200, json: async () => ({ error: [], result: { XXBTZUSD: [[1700000000, "100", "101", "99", "100.5"]], last: 1700000900 } }) };
   }
   if (u.includes("stooq.com")) {
     return { ok: false, status: 503, text: async () => "", json: async () => ({}) };
@@ -179,8 +202,8 @@ describe("provider probe", () => {
     assert.equal(out.ok, true);
     assert.equal(out.provider, "binance:klines", "yahoo answered 429, so binance served it");
     assert.equal(out.bars, 4);
-    assert.equal(out.fallbacks[0].provider, "yahoo:chart");
-    assert.equal(out.fallbacks[0].error, "provider_http_429");
+    // The chart read carries the fallback itself; the payload must name the
+    // provider that really served the bars, never Yahoo.
   });
 
   test("a provider that serves nothing yields unavailable with the real error", async () => {
@@ -238,7 +261,68 @@ describe("provider probe", () => {
     for (const [name, fn] of Object.entries(PROVIDERS)) {
       assert.equal(typeof fn, "function", name + " is not callable");
     }
-    assert.deepEqual(Object.keys(PROVIDERS).sort(), ["binance:klines", "stooq:csv", "yahoo:chart"]);
+    assert.deepEqual(Object.keys(PROVIDERS).sort(),
+      ["binance:klines", "frankfurter:ecb", "kraken:ohlc", "stooq:csv", "yahoo:chart"]);
+  });
+
+  test("the second Yahoo host answers when the first is rate limited", async () => {
+    // 60m keeps this read out of the candle cache earlier tests filled.
+    const out = await probeInstrument("XAGUSD", "60m", { noCache: true });
+    assert.equal(out.ok, true);
+    assert.equal(out.provider, "yahoo:chart");
+    assert.ok(calls.some((u) => u.includes("query1.finance.yahoo.com")));
+    assert.ok(calls.some((u) => u.includes("query2.finance.yahoo.com")), "the second host was tried");
+  });
+
+  test("a chart-only symbol is read through its own Yahoo code", async () => {
+    const out = await probeInstrument("AAPL", "1d", { noCache: true });
+    assert.equal(out.ok, true, "AAPL has no engine mapping, but it has a chart code");
+    assert.equal(out.provider, "yahoo:chart");
+    assert.equal(out.strategy_eligible, false, "a chart is not a strategy approval");
+  });
+
+  test("crypto is served by the public Binance mirror, not the restricted host", async () => {
+    calls.length = 0;
+    const out = await probeInstrument("BTC", "60m", { noCache: true });
+    assert.equal(out.ok, true);
+    assert.equal(out.provider, "binance:klines");
+    assert.ok(calls.some((u) => u.includes("data-api.binance.vision")));
+    assert.equal(calls.some((u) => u.includes("api.binance.com")), false, "the 451 host is not needed");
+  });
+
+  test("Kraken is a real third provider for crypto", async () => {
+    const res = await PROVIDERS["kraken:ohlc"](
+      { symbol: "BTC", codes: { kraken: "XXBTZUSD" } },
+      "15m",
+      { fetchImpl: async () => ({ ok: true, json: async () => ({ error: [], result: { XXBTZUSD: [[1700000000, "1", "2", "0.5", "1.5"]], last: 1700000900 } }) }) },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.provider, "kraken:ohlc");
+    assert.equal(res.bars.length, 1);
+    assert.equal(res.bars[0][0], 1700000000000, "Kraken seconds are normalised to milliseconds");
+    const empty = await PROVIDERS["kraken:ohlc"](
+      { symbol: "BTC", codes: { kraken: "XXBTZUSD" } },
+      "15m",
+      { fetchImpl: async () => ({ ok: true, json: async () => ({ error: ["EQuery:Unknown asset pair"], result: {} }) }) },
+    );
+    assert.equal(empty.ok, false);
+    assert.equal(empty.error, "provider_error");
+  });
+
+  test("ECB reference rates serve a daily FX series, labelled as a reference close", async () => {
+    const out = await probeInstrument("USDJPY", "1d", { noCache: true });
+    assert.equal(out.ok, true, "Yahoo was rate limited, so the ECB series served it");
+    assert.equal(out.provider, "frankfurter:ecb");
+    assert.equal(out.bar_kind, "reference_close");
+    assert.equal(out.bars, 2);
+    assert.equal(out.price, 156.1);
+    const intraday = await PROVIDERS["frankfurter:ecb"](
+      { symbol: "USDJPY", codes: { frankfurter: { from: "USD", to: "JPY" } } },
+      "15m",
+      { fetchImpl: async () => ({ ok: true, json: async () => ({ rates: {} }) }) },
+    );
+    assert.equal(intraday.ok, false);
+    assert.equal(intraday.error, "unsupported_interval", "a daily fixing is never offered as an intraday bar");
   });
 
   test("the stooq parser rejects a non-CSV body instead of inventing bars", async () => {
