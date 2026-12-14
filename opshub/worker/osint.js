@@ -116,7 +116,7 @@ export function reliabilityFor(url, kind = "") {
   if (host.endsWith("cloudflare-dns.com") || /rdap/.test(host)) {
     return rule("high", 0.9, "Registry or resolver record");
   }
-  if (host === "crt.sh") {
+  if (host === "crt.sh" || host === "api.certspotter.com") {
     return rule("high", 0.85, "Certificate transparency log");
   }
   if (host) return rule("low", 0.4, "Public web page; verify it against a primary source");
@@ -257,16 +257,42 @@ async function rdapFindings(domain, add) {
 }
 
 async function certificateFindings(domain, add) {
-  const url = "https://crt.sh/?q=" + encodeURIComponent(domain) + "&output=json";
-  let rows;
+  const crtUrl = "https://crt.sh/?q=" + encodeURIComponent(domain) + "&output=json";
+  let rows = null;
+  let url = crtUrl;
+  let provider = "crt.sh";
+  let failure = "";
   try {
-    rows = await getJson(url, { timeout: 15000 });
+    const answer = await getJson(crtUrl, { timeout: 15000 });
+    if (Array.isArray(answer) && answer.length) rows = answer;
+    else failure = "the log returned no record";
   } catch (e) {
-    add({ kind: "source_failure", label: "Certificates", detail: "Certificate transparency log did not answer: " + String(e.message || e).slice(0, 120), url, reliability: { label: "low", score: 0.3, reason: "Provider failure" } });
-    return;
+    failure = "Certificate transparency log did not answer: " + String(e.message || e).slice(0, 120);
   }
-  if (!Array.isArray(rows) || !rows.length) {
-    add({ kind: "certificate", label: "Certificates", detail: "No certificate was logged for this name", url });
+  // crt.sh returns 502 under load. Cert Spotter reads the same public logs and
+  // needs no key, so a second log is asked before the source is called failed.
+  if (!rows) {
+    const csUrl = "https://api.certspotter.com/v1/issuances?domain=" + encodeURIComponent(domain) +
+      "&include_subdomains=true&expand=dns_names&expand=issuer";
+    try {
+      const answer = await getJson(csUrl, { timeout: 15000 });
+      if (Array.isArray(answer) && answer.length) {
+        rows = answer.map((row) => ({
+          name_value: (row.dns_names || []).join("\n"),
+          not_before: row.not_before || "",
+          issuer_name: (row.issuer && (row.issuer.friendly_name || row.issuer.name)) || "",
+        }));
+        url = csUrl;
+        provider = "certspotter";
+      } else if (!failure) {
+        failure = "the log returned no record";
+      }
+    } catch (e) {
+      failure = (failure ? failure + "; " : "") + "Cert Spotter did not answer: " + String(e.message || e).slice(0, 120);
+    }
+  }
+  if (!rows) {
+    add({ kind: "source_failure", label: "Certificates", detail: failure || "Certificate transparency logs did not answer", url: crtUrl, reliability: { label: "low", score: 0.3, reason: "Provider failure" } });
     return;
   }
   const names = new Set();
@@ -282,9 +308,10 @@ async function certificateFindings(domain, add) {
   add({
     kind: "certificate",
     label: "Certificate transparency",
-    detail: rows.length + " logged certificate(s) · " + names.size + " distinct name(s) · newest issued " + String(newest.not_before || "?").slice(0, 10),
+    detail: rows.length + " logged certificate(s) · " + names.size + " distinct name(s) · newest issued " + String(newest.not_before || "?").slice(0, 10) + " · via " + provider,
     url,
     data: {
+      provider,
       certificates: rows.length,
       names: [...names].slice(0, 40),
       newest_not_before: newest.not_before || null,

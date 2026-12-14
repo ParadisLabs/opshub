@@ -294,6 +294,11 @@ const CANDLE_TTL_MS = 120000;
 // Second keyless sources for the same instrument. They are tried only after
 // Yahoo fails, and every payload names the provider that actually served it.
 const BINANCE_SYMBOLS = { "BTC-USD": "BTCUSDT", "ETH-USD": "ETHUSDT" };
+const KRAKEN_SYMBOLS = { "BTC-USD": "XXBTZUSD", "ETH-USD": "XETHZUSD" };
+const KRAKEN_INTERVALS = { "15m": 15, "60m": 60, "1d": 1440 };
+// Yahoo answers 429 from one host while the other still serves the same chart,
+// so both hosts are tried before a second provider is used.
+export const YAHOO_HOSTS = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
 const STOOQ_SYMBOLS = {
   "GC=F": "xauusd", "GBPUSD=X": "gbpusd", "^DJI": "^dji",
   "NQ=F": "^ndx", "CL=F": "cl.f", "BTC-USD": "btcusd",
@@ -314,8 +319,8 @@ function barsFromRows(rows) {
   return bars.sort((a, b) => a[0] - b[0]);
 }
 
-async function binanceBars(symbol, interval, fetchImpl) {
-  const pair = BINANCE_SYMBOLS[yahooCode(symbol)];
+async function binanceBars(code, interval, fetchImpl) {
+  const pair = BINANCE_SYMBOLS[code];
   if (!pair) return null;
   const binanceInterval = interval === "60m" ? "1h" : interval;
   const url = `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${binanceInterval}&limit=180`;
@@ -327,10 +332,25 @@ async function binanceBars(symbol, interval, fetchImpl) {
   return bars.length ? bars : null;
 }
 
-async function stooqBars(symbol, fetchImpl) {
-  const code = STOOQ_SYMBOLS[yahooCode(symbol)];
-  if (!code) return null;
-  const url = `https://stooq.com/q/d/l/?s=${encodeURIComponent(code)}&i=d`;
+async function krakenBars(code, interval, fetchImpl) {
+  const pair = KRAKEN_SYMBOLS[code];
+  const minutes = KRAKEN_INTERVALS[interval];
+  if (!pair || !minutes) return null;
+  const url = `https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=${minutes}`;
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!data || (Array.isArray(data.error) && data.error.length)) return null;
+  const rows = Object.entries(data.result || {}).find(([key]) => key !== "last");
+  if (!rows || !Array.isArray(rows[1])) return null;
+  const bars = barsFromRows(rows[1]);
+  return bars.length ? bars.slice(-180) : null;
+}
+
+async function stooqBars(chartCode, fetchImpl) {
+  const stooqCode = STOOQ_SYMBOLS[chartCode];
+  if (!stooqCode) return null;
+  const url = `https://stooq.com/q/d/l/?s=${encodeURIComponent(stooqCode)}&i=d`;
   const res = await fetchImpl(url, { signal: AbortSignal.timeout(8000) });
   if (!res.ok) return null;
   const text = await res.text();
@@ -352,13 +372,43 @@ export function yahooCode(symbol) {
 }
 
 /**
+ * One chart read against the Yahoo hosts in turn. A definitive 4xx (other than
+ * 429) stops the host loop; the first status seen is kept so the caller can
+ * still report why every host refused.
+ */
+async function yahooChart(code, tf, fetchImpl) {
+  const path = `/v8/finance/chart/${encodeURIComponent(code)}?interval=${encodeURIComponent(tf.interval)}&range=${encodeURIComponent(tf.range)}`;
+  let status = 0;
+  for (const host of YAHOO_HOSTS) {
+    try {
+      const res = await fetchImpl("https://" + host + path, {
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; OpsHub/3)", Accept: "*/*" },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) return { json: await res.json(), status: 200, host };
+      if (!status) status = res.status;
+      // Only a rate limit or a server error moves on to the second host. A
+      // definite answer (404) or a dead network does not, so one outage never
+      // doubles the wait or multiplies attempts.
+      if (res.status !== 429 && res.status < 500) return { json: null, status };
+    } catch (_) {
+      return { json: null, status };
+    }
+  }
+  return { json: null, status };
+}
+
+/**
  * Read the same keyless Yahoo chart series the engine reads.
  * Returns {ok:true, bars, source, fetched_at, cached} or {ok:false, error}.
  * Never fabricates a candle: an unavailable provider is an error the dashboard
  * shows, not a flat line.
  */
 export async function fetchCandles(symbol, interval = "15m", opts = {}) {
-  const code = yahooCode(symbol);
+  // A caller that holds the chart code (the instrument universe does) passes
+  // it in, so a chart-only symbol is not refused just because the strategy
+  // does not trade it.
+  const code = String(opts.code || "") || yahooCode(symbol);
   if (!code) return { ok: false, error: "unsupported_symbol", symbol };
   const tf = SIGNAL_TIMEFRAMES[interval];
   if (!tf) return { ok: false, error: "unsupported_interval", interval };
@@ -371,20 +421,9 @@ export async function fetchCandles(symbol, interval = "15m", opts = {}) {
     return { ...hit.payload, cached: true };
   }
 
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(code)}` +
-    `?interval=${encodeURIComponent(tf.interval)}&range=${encodeURIComponent(tf.range)}`;
-  let json = null;
-  let yahooStatus = 0;
-  try {
-    const res = await fetchImpl(url, {
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; OpsHub/3)", Accept: "*/*" },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok) yahooStatus = res.status;
-    else json = await res.json();
-  } catch (_) {
-    yahooStatus = 0;
-  }
+  const chart = await yahooChart(code, tf, fetchImpl);
+  const json = chart.json;
+  const yahooStatus = chart.status;
 
   let bars = [];
   const result = json && json.chart && json.chart.result && json.chart.result[0];
@@ -406,13 +445,19 @@ export async function fetchCandles(symbol, interval = "15m", opts = {}) {
     // A second keyless provider for the same instrument. If both fail the
     // dashboard shows the failure, never a filled-in price.
     try {
-      bars = (await binanceBars(symbol, interval, fetchImpl)) || [];
+      bars = (await binanceBars(code, interval, fetchImpl)) || [];
       if (bars.length) source = "binance:klines";
+    } catch (_) { bars = []; }
+  }
+  if (!bars.length && KRAKEN_SYMBOLS[code]) {
+    try {
+      bars = (await krakenBars(code, interval, fetchImpl)) || [];
+      if (bars.length) source = "kraken:ohlc";
     } catch (_) { bars = []; }
   }
   if (!bars.length && interval === "1d") {
     try {
-      bars = (await stooqBars(symbol, fetchImpl)) || [];
+      bars = (await stooqBars(code, fetchImpl)) || [];
       if (bars.length) source = "stooq:daily";
     } catch (_) { bars = []; }
   }
@@ -420,7 +465,9 @@ export async function fetchCandles(symbol, interval = "15m", opts = {}) {
     return {
       ok: false,
       error: yahooStatus ? "provider_http_" + yahooStatus : "provider_unreachable",
-      symbol, code,
+      symbol, code, providers_tried: ["yahoo", "binance", "kraken", "stooq"].filter((p) =>
+        p === "yahoo" || p === "binance" && !!BINANCE_SYMBOLS[code] || p === "kraken" && !!KRAKEN_SYMBOLS[code] ||
+        p === "stooq" && !!STOOQ_SYMBOLS[code] && interval === "1d"),
     };
   }
 

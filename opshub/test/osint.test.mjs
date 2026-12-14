@@ -137,6 +137,26 @@ describe("domain investigation", () => {
     assert.equal(result.status, "partial");
   });
 
+  test("a busy crt.sh falls back to Cert Spotter instead of hiding certificates", async () => {
+    globalThis.fetch = router([
+      ["cloudflare-dns.com", { Answer: [] }],
+      ["data.iana.org/rdap/dns.json", { services: [] }],
+      ["crt.sh", { __status: 502 }],
+      ["api.certspotter.com", [{ dns_names: ["example.com", "www.example.com"], not_before: "2026-11-01T00:00:00Z", issuer: { friendly_name: "Test CA" } }]],
+      ["https://example.com/", "<html><head><title>Example Domain</title></head></html>"],
+    ]);
+    const result = await runInvestigation({}, db, { type: "domain", target: "example.com" });
+    assert.equal(result.ok, true);
+    const inv = await getInvestigation(db, result.id);
+    const cert = inv.findings.find((f) => f.kind === "certificate");
+    assert.ok(cert, "the second log supplied the certificates");
+    assert.match(cert.url, /api\.certspotter\.com/);
+    assert.match(cert.detail, /via certspotter/);
+    assert.equal(cert.reliability, "high");
+    assert.equal(cert.data.provider, "certspotter");
+    assert.equal(inv.findings.filter((f) => f.kind === "source_failure" && f.label === "Certificates").length, 0);
+  });
+
   test("history lists the investigation", async () => {
     await runInvestigation({}, db, { type: "domain", target: "example.com" });
     const list = await listInvestigations(db);

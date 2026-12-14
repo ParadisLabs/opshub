@@ -29,15 +29,15 @@ import { fetchCandles, SIGNAL_SYMBOLS } from "./signals.js";
 export const INSTRUMENTS = [
   // --- engine symbols: strategy eligible ---------------------------------
   { symbol: "XAUUSD", name: "GOLD", asset_class: "commodity", codes: { yahoo: "GC=F", stooq: "xauusd" } },
-  { symbol: "GBPUSD", name: "GBPUSD", asset_class: "fx", codes: { yahoo: "GBPUSD=X", stooq: "gbpusd" } },
+  { symbol: "GBPUSD", name: "GBPUSD", asset_class: "fx", codes: { yahoo: "GBPUSD=X", frankfurter: { from: "GBP", to: "USD" }, stooq: "gbpusd" } },
   { symbol: "US30", name: "DOW/US30", asset_class: "index", codes: { yahoo: "^DJI", stooq: "^dji" } },
   { symbol: "NAS100", name: "NAS100", asset_class: "index", codes: { yahoo: "NQ=F", stooq: "^ndq" } },
   { symbol: "USOIL", name: "WTI OIL", asset_class: "commodity", codes: { yahoo: "CL=F", stooq: "cl.f" } },
-  { symbol: "BTC", name: "BITCOIN", asset_class: "crypto", codes: { yahoo: "BTC-USD", binance: "BTCUSDT", stooq: "btcusd" } },
+  { symbol: "BTC", name: "BITCOIN", asset_class: "crypto", codes: { yahoo: "BTC-USD", binance: "BTCUSDT", kraken: "XXBTZUSD", stooq: "btcusd" } },
   // --- chart-only: real free series, never signal-eligible ---------------
-  { symbol: "ETH", name: "ETHEREUM", asset_class: "crypto", codes: { yahoo: "ETH-USD", binance: "ETHUSDT", stooq: "ethusd" } },
-  { symbol: "EURUSD", name: "EURUSD", asset_class: "fx", codes: { yahoo: "EURUSD=X", stooq: "eurusd" } },
-  { symbol: "USDJPY", name: "USDJPY", asset_class: "fx", codes: { yahoo: "USDJPY=X", stooq: "usdjpy" } },
+  { symbol: "ETH", name: "ETHEREUM", asset_class: "crypto", codes: { yahoo: "ETH-USD", binance: "ETHUSDT", kraken: "XETHZUSD", stooq: "ethusd" } },
+  { symbol: "EURUSD", name: "EURUSD", asset_class: "fx", codes: { yahoo: "EURUSD=X", frankfurter: { from: "EUR", to: "USD" }, stooq: "eurusd" } },
+  { symbol: "USDJPY", name: "USDJPY", asset_class: "fx", codes: { yahoo: "USDJPY=X", frankfurter: { from: "USD", to: "JPY" }, stooq: "usdjpy" } },
   { symbol: "SPX", name: "S&P 500", asset_class: "index", codes: { yahoo: "^GSPC", stooq: "^spx" } },
   { symbol: "XAGUSD", name: "SILVER", asset_class: "commodity", codes: { yahoo: "SI=F", stooq: "xagusd" } },
   { symbol: "AAPL", name: "APPLE", asset_class: "equity", codes: { yahoo: "AAPL", stooq: "aapl.us" } },
@@ -68,13 +68,24 @@ export function universe() {
 
 const BINANCE_INTERVAL = { "15m": "15m", "60m": "1h", "1d": "1d" };
 const STOOQ_INTERVAL = { "1d": "d" };
+const KRAKEN_INTERVAL = { "15m": 15, "60m": 60, "1d": 1440 };
+// Binance answers HTTP 451 from restricted regions on api.binance.com. The
+// public market-data mirror serves the same klines, so it is tried first.
+const BINANCE_HOSTS = ["data-api.binance.vision", "api.binance.com"];
 
 async function yahooProvider(instrument, interval, opts) {
-  const payload = await fetchCandles(instrument.symbol, interval, opts);
+  // The catalogue owns the chart code; pass it so chart-only symbols are read
+  // too, not just the six the strategy trades.
+  const payload = await fetchCandles(instrument.symbol, interval, { ...opts, code: instrument.codes.yahoo });
   if (!payload || !payload.ok) {
     return { ok: false, provider: "yahoo:chart", error: (payload && payload.error) || "no_payload" };
   }
-  return { ok: true, provider: "yahoo:chart", bars: payload.bars, fetched_at: payload.fetched_at, cached: !!payload.cached };
+  // The chart read carries its own provider chain. Report the provider that
+  // really served the bars, so a fallback is never labelled as Yahoo.
+  return {
+    ok: true, provider: payload.source || "yahoo:chart", bars: payload.bars,
+    fetched_at: payload.fetched_at, cached: !!payload.cached,
+  };
 }
 
 async function binanceProvider(instrument, interval, opts) {
@@ -83,15 +94,23 @@ async function binanceProvider(instrument, interval, opts) {
   const bi = BINANCE_INTERVAL[interval];
   if (!bi) return { ok: false, provider: "binance:klines", error: "unsupported_interval" };
   const limit = interval === "1d" ? 200 : 160;
-  const url = `https://api.binance.com/api/v3/klines?symbol=${pair}&interval=${bi}&limit=${limit}`;
   const fetchImpl = (opts && opts.fetchImpl) || fetch;
   let rows;
-  try {
-    const res = await fetchImpl(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(8000) });
-    if (!res.ok) return { ok: false, provider: "binance:klines", error: "provider_http_" + res.status };
-    rows = await res.json();
-  } catch (e) {
-    return { ok: false, provider: "binance:klines", error: "provider_unreachable", detail: String(e).slice(0, 120) };
+  let lastStatus = 0;
+  for (const host of BINANCE_HOSTS) {
+    const url = `https://${host}/api/v3/klines?symbol=${pair}&interval=${bi}&limit=${limit}`;
+    try {
+      const res = await fetchImpl(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(8000) });
+      if (res.ok) { rows = await res.json(); break; }
+      lastStatus = res.status;
+    } catch (e) {
+      lastStatus = 0;
+    }
+  }
+  if (!rows) {
+    return lastStatus
+      ? { ok: false, provider: "binance:klines", error: "provider_http_" + lastStatus, hosts: BINANCE_HOSTS }
+      : { ok: false, provider: "binance:klines", error: "provider_unreachable", hosts: BINANCE_HOSTS };
   }
   if (!Array.isArray(rows) || !rows.length) return { ok: false, provider: "binance:klines", error: "provider_empty" };
   const bars = rows
@@ -125,7 +144,7 @@ async function stooqProvider(instrument, interval, opts) {
   const fetchImpl = (opts && opts.fetchImpl) || fetch;
   let text;
   try {
-    const res = await fetchImpl(url, { headers: { Accept: "text/csv" }, signal: AbortSignal.timeout(8000) });
+    const res = await fetchImpl(url, { headers: { Accept: "text/csv" }, signal: AbortSignal.timeout(5000) });
     if (!res.ok) return { ok: false, provider: "stooq:csv", error: "provider_http_" + res.status };
     text = await res.text();
   } catch (e) {
@@ -136,15 +155,86 @@ async function stooqProvider(instrument, interval, opts) {
   return { ok: true, provider: "stooq:csv", bars: bars.slice(-160), fetched_at: Math.floor(Date.now() / 1000) };
 }
 
+async function krakenProvider(instrument, interval, opts) {
+  const pair = instrument.codes.kraken;
+  if (!pair) return { ok: false, provider: "kraken:ohlc", error: "no_symbol_mapping" };
+  const minutes = KRAKEN_INTERVAL[interval];
+  if (!minutes) return { ok: false, provider: "kraken:ohlc", error: "unsupported_interval" };
+  const fetchImpl = (opts && opts.fetchImpl) || fetch;
+  let data;
+  try {
+    const res = await fetchImpl(`https://api.kraken.com/0/public/OHLC?pair=${encodeURIComponent(pair)}&interval=${minutes}`,
+      { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return { ok: false, provider: "kraken:ohlc", error: "provider_http_" + res.status };
+    data = await res.json();
+  } catch (e) {
+    return { ok: false, provider: "kraken:ohlc", error: "provider_unreachable", detail: String(e).slice(0, 120) };
+  }
+  if (!data || (Array.isArray(data.error) && data.error.length) || !data.result) {
+    return { ok: false, provider: "kraken:ohlc", error: "provider_error" };
+  }
+  const entry = Object.entries(data.result).find(([key]) => key !== "last");
+  const rows = entry ? entry[1] : null;
+  if (!Array.isArray(rows) || !rows.length) return { ok: false, provider: "kraken:ohlc", error: "provider_empty" };
+  const bars = rows
+    .map((r) => [Number(r[0]) * 1000, Number(r[1]), Number(r[2]), Number(r[3]), Number(r[4])])
+    .filter((b) => b.every((n) => Number.isFinite(n)));
+  if (!bars.length) return { ok: false, provider: "kraken:ohlc", error: "no_bars" };
+  return { ok: true, provider: "kraken:ohlc", bars, fetched_at: Math.floor(Date.now() / 1000) };
+}
+
+/**
+ * European Central Bank reference rates, daily only. Each day has one rate, so
+ * the bar is flagged as a reference close: open, high and low equal the close.
+ * Nothing here pretends a single daily fixing is an intraday OHLC bar.
+ */
+async function frankfurterProvider(instrument, interval, opts) {
+  const pair = instrument.codes.frankfurter;
+  if (!pair) return { ok: false, provider: "frankfurter:ecb", error: "no_symbol_mapping" };
+  if (interval !== "1d") return { ok: false, provider: "frankfurter:ecb", error: "unsupported_interval" };
+  const fetchImpl = (opts && opts.fetchImpl) || fetch;
+  const start = new Date(Date.now() - 240 * 86400 * 1000).toISOString().slice(0, 10);
+  const url = `https://api.frankfurter.app/${start}..?from=${encodeURIComponent(pair.from)}&to=${encodeURIComponent(pair.to)}`;
+  let data;
+  try {
+    const res = await fetchImpl(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return { ok: false, provider: "frankfurter:ecb", error: "provider_http_" + res.status };
+    data = await res.json();
+  } catch (e) {
+    return { ok: false, provider: "frankfurter:ecb", error: "provider_unreachable", detail: String(e).slice(0, 120) };
+  }
+  const rates = (data && data.rates) || {};
+  const bars = Object.entries(rates)
+    .map(([date, row]) => {
+      const day = Date.parse(date + "T00:00:00Z");
+      const rate = Number(row && row[pair.to]);
+      if (!Number.isFinite(day) || !Number.isFinite(rate) || rate <= 0) return null;
+      return [day, rate, rate, rate, rate];
+    })
+    .filter(Boolean)
+    .sort((a, b) => a[0] - b[0]);
+  if (!bars.length) return { ok: false, provider: "frankfurter:ecb", error: "no_bars" };
+  return { ok: true, provider: "frankfurter:ecb", bars: bars.slice(-160), reference: true, fetched_at: Math.floor(Date.now() / 1000) };
+}
+
 export const PROVIDERS = {
   "yahoo:chart": yahooProvider,
   "binance:klines": binanceProvider,
+  "kraken:ohlc": krakenProvider,
+  "frankfurter:ecb": frankfurterProvider,
   "stooq:csv": stooqProvider,
 };
 
+/**
+ * Provider order per instrument. Stooq now answers with a JavaScript challenge
+ * instead of CSV, so it stays last as a long shot and never delays a real
+ * fallback by more than a short timeout.
+ */
 function providerOrder(instrument, interval) {
   const order = ["yahoo:chart"];
   if (instrument.codes.binance) order.push("binance:klines");
+  if (instrument.codes.kraken) order.push("kraken:ohlc");
+  if (interval === "1d" && instrument.codes.frankfurter) order.push("frankfurter:ecb");
   if (interval === "1d" && instrument.codes.stooq) order.push("stooq:csv");
   return order.filter((name) => !!PROVIDERS[name]);
 }
@@ -202,6 +292,8 @@ export async function probeInstrument(symbol, interval = "15m", opts = {}) {
       last_bar_at: barSeconds(last[0]),
       price: Number(last[4]),
       precision: precisionFor(last[4]),
+      // A reference-close provider has one rate per day, not an OHLC bar.
+      bar_kind: res.reference ? "reference_close" : "ohlc",
       fetched_at: res.fetched_at || Math.floor(Date.now() / 1000),
       fallbacks: attempts,
       cached: false,
