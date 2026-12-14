@@ -96,6 +96,7 @@ import {
 import { calendarView, parseForexFactory, parseRssItems } from "./markets.js";
 import { autoResolvePaperTrades, startTracking, trackingSnapshot } from "./tracking.js";
 import { layerMeta, loadLayer, parseBounds } from "./geoview.js";
+import { ensureOsintTables, getInvestigation, importFindings, listInvestigations, renderReport, runInvestigation } from "./osint.js";
 import { LAND_RINGS } from "./globe/land.js";
 import { addEpisode, getSeries, listSeries, proposeSeries, saveSeries, seriesProgress } from "./series.js";
 import { DECISION_TO_STATE, isValidDealTransition, normalizeDealState } from "./deal_state.js";
@@ -5032,6 +5033,112 @@ app.get("/dashboard/icc/candles", async (ctx) => {
   if (!symbol) return ctx.json({ error: "symbol is required" }, 400);
   const result = await fetchCandles(symbol, interval);
   return ctx.json(result, result.ok ? 200 : 502);
+});
+
+// ---------------- OSINT workspace (public sources only) ----------------
+app.get("/dashboard/osint", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureOsintTables(ctx.env.DB);
+  return ctx.json(
+    {
+      ok: true,
+      investigations: await listInvestigations(ctx.env.DB, Number(ctx.req.query("limit")) || 25),
+      sources: [
+        { id: "dns", label: "DNS (Cloudflare DoH)", credential: "none" },
+        { id: "rdap", label: "WHOIS / RDAP (IANA bootstrap)", credential: "none" },
+        { id: "crt", label: "Certificate transparency (crt.sh)", credential: "none" },
+        { id: "github", label: "GitHub public users", credential: "optional token, higher rate limit" },
+        { id: "hn", label: "Hacker News (Algolia)", credential: "none" },
+        { id: "keybase", label: "Keybase public lookup", credential: "none" },
+        { id: "openalex", label: "OpenAlex", credential: "optional key" },
+        { id: "crossref", label: "Crossref", credential: "none" },
+        { id: "pubmed", label: "PubMed", credential: "none" },
+        { id: "archive", label: "Internet Archive", credential: "none" },
+        { id: "wikidata", label: "Wikidata", credential: "none" },
+      ],
+      policy: "Public sources only. No login, paywall, CAPTCHA or rate limit is bypassed. Username research asks public profile endpoints whether an account exists; it never attempts access.",
+    },
+    200,
+    { "cache-control": "no-store" },
+  );
+});
+
+app.post("/dashboard/osint/run", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureOsintTables(ctx.env.DB);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  try {
+    const result = await runInvestigation(ctx.env, ctx.env.DB, body);
+    await recordJob(ctx.env.DB, {
+      job_id: "osint:" + result.id, service: "opshub", kind: "osint_investigation",
+      status: result.status,
+      detail: result.type + " investigation of \"" + result.target.slice(0, 100) + "\": " + result.findings + " finding(s)" + (result.failures ? ", " + result.failures + " source failure(s)" : ""),
+    });
+    return ctx.json(result, result.ok ? 200 : 502);
+  } catch (e) {
+    return ctx.json({ ok: false, error: String(e && e.message ? e.message : e).slice(0, 300) }, 400);
+  }
+});
+
+app.post("/dashboard/osint/import", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureOsintTables(ctx.env.DB);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) {
+    return ctx.json({ error: "A JSON request is required" }, 400);
+  }
+  try {
+    const result = await importFindings(ctx.env, ctx.env.DB, body);
+    await recordJob(ctx.env.DB, {
+      job_id: "osint-import:" + result.id, service: "opshub", kind: "osint_import", status: "imported",
+      detail: result.summary + " for \"" + String(body.target || "").slice(0, 80) + "\"",
+    });
+    return ctx.json(result, 200);
+  } catch (e) {
+    return ctx.json({ ok: false, error: String(e && e.message ? e.message : e).slice(0, 300) }, 400);
+  }
+});
+
+app.get("/dashboard/osint/:id", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureOsintTables(ctx.env.DB);
+  const investigation = await getInvestigation(ctx.env.DB, ctx.req.param("id"));
+  if (!investigation) return ctx.json({ error: "Unknown investigation" }, 404);
+  return ctx.json({ ok: true, investigation }, 200, { "cache-control": "no-store" });
+});
+
+app.get("/dashboard/osint/:id/export", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  await ensureOsintTables(ctx.env.DB);
+  const investigation = await getInvestigation(ctx.env.DB, ctx.req.param("id"));
+  if (!investigation) return ctx.json({ error: "Unknown investigation" }, 404);
+  if (String(ctx.req.query("format") || "md").toLowerCase() === "json") {
+    return ctx.json({ ok: true, investigation }, 200, {
+      "content-disposition": "attachment; filename=\"osint-" + investigation.id + ".json\"",
+      "cache-control": "no-store",
+    });
+  }
+  const filename = "osint-" + String(investigation.target).replace(/[^a-z0-9.-]+/gi, "-").slice(0, 40) + ".md";
+  return new Response(renderReport(investigation), {
+    headers: {
+      "content-type": "text/markdown; charset=utf-8",
+      "content-disposition": "attachment; filename=\"" + filename + "\"",
+      "cache-control": "no-store",
+    },
+  });
 });
 
 // ---------------- God's Eye View (public data globe) ----------------

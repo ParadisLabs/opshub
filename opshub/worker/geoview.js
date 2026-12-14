@@ -13,7 +13,7 @@
  *   satellites CelesTrak GP elements (no key). Positions are a two-body
  *              propagation from the published element set, labelled as an
  *              approximation, not SGP4.
- *   fires      NASA FIRMS (needs FIRMS_MAP_KEY)
+ *   fires      NASA FIRMS VIIRS area CSV (needs FIRMS_MAP_KEY)
  *   vessels    AISStream (needs AISSTREAM_API_KEY; WebSocket feed)
  */
 
@@ -25,10 +25,10 @@ export const LAYERS = [
   {
     id: "flights",
     label: "Aircraft",
-    provider: "OpenSky Network",
+    provider: "OpenSky Network, then adsb.lol",
     source_url: "https://opensky-network.org/",
-    attribution: "OpenSky Network — anonymous, rate-limited API",
-    note: "State vectors returned by OpenSky for the requested area. A missing position is left out, not placed on the map.",
+    attribution: "OpenSky Network (anonymous, rate limited); adsb.lol community feed as fallback",
+    note: "State vectors returned by OpenSky for the requested area, with adsb.lol as a fallback. A missing position is left out, not placed on the map.",
   },
   {
     id: "quakes",
@@ -51,7 +51,7 @@ export const LAYERS = [
     label: "Wildfires",
     provider: "NASA FIRMS",
     source_url: "https://firms.modaps.eosdis.nasa.gov/",
-    attribution: "NASA FIRMS",
+    attribution: "NASA FIRMS (VIIRS near-real-time detections)",
     note: "FIRMS needs a free MAP_KEY. Until it is configured this layer stays off and says so.",
   },
   {
@@ -144,6 +144,8 @@ async function flights(bounds) {
   try {
     payload = await getJson(url);
   } catch (e) {
+    const fallback = await adsbFallback(bounds);
+    if (fallback) return fallback;
     return emptyLayer(layer, "unavailable", { error: String(e.message || e).slice(0, 120) });
   }
   const rows = Array.isArray(payload && payload.states) ? payload.states : [];
@@ -168,13 +170,126 @@ async function flights(bounds) {
       observed_at: Number(payload && payload.time) || null,
     });
   }
-  if (!items.length) return emptyLayer(layer, "empty", { note: "OpenSky returned no aircraft with a position for this area." });
+  if (!items.length) {
+    const fallback = await adsbFallback(bounds);
+    if (fallback) return fallback;
+    return emptyLayer(layer, "empty", { note: "OpenSky returned no aircraft with a position for this area, and the adsb.lol fallback returned none." });
+  }
   return {
     ...emptyLayer(layer, "live"),
     count: items.length,
     items: items.slice(0, 1500),
     provider_time: Number(payload.time) || null,
     note: "Live state vectors from OpenSky. Coverage depends on their volunteer receivers.",
+  };
+}
+
+/**
+ * adsb.lol is a keyless community ADS-B feed. It is used only when OpenSky
+ * fails or returns nothing, and every item still carries its own position and
+ * observation time. No position is estimated.
+ */
+async function adsbFallback(bounds) {
+  const layer = LAYERS.find((l) => l.id === "flights");
+  const b = bounds || { south: -60, west: -180, north: 80, east: 180 };
+  const lat = (b.south + b.north) / 2;
+  const lon = (b.west + b.east) / 2;
+  const span = Math.max(b.north - b.south, b.east - b.west);
+  const radius = Math.max(50, Math.min(250, Math.round(span * 60)));
+  let payload;
+  try {
+    payload = await getJson(`https://api.adsb.lol/v2/point/${lat.toFixed(3)}/${lon.toFixed(3)}/${radius}`, 9000);
+  } catch (e) {
+    return emptyLayer(layer, "unavailable", { error: "opensky_and_adsblol_failed", note: "Neither OpenSky nor adsb.lol answered. No aircraft is shown." });
+  }
+  const rows = Array.isArray(payload && payload.ac) ? payload.ac : [];
+  const items = [];
+  for (const row of rows) {
+    const plat = Number(row.lat);
+    const plon = Number(row.lon);
+    if (!Number.isFinite(plat) || !Number.isFinite(plon)) continue;
+    items.push({
+      id: String(row.hex || ""),
+      label: String(row.flight || row.r || row.hex || "unknown").trim(),
+      lat: plat, lon: plon,
+      altitude_m: Number.isFinite(Number(row.alt_baro)) ? Math.round(Number(row.alt_baro) * 0.3048) : null,
+      velocity_ms: Number.isFinite(Number(row.gs)) ? Number((Number(row.gs) * 0.514444).toFixed(1)) : null,
+      heading: Number.isFinite(Number(row.track)) ? Number(row.track) : null,
+      on_ground: row.alt_baro === "ground",
+      country: "",
+      observed_at: Number(payload.now) ? Math.floor(Number(payload.now) / 1000) : null,
+    });
+  }
+  if (!items.length) return null;
+  return {
+    ...emptyLayer(layer, "live"),
+    count: items.length,
+    items: items.slice(0, 1500),
+    provider: "adsb.lol",
+    source_url: "https://adsb.lol/",
+    attribution: "adsb.lol community ADS-B feed",
+    provider_time: Number(payload.now) ? Math.floor(Number(payload.now) / 1000) : null,
+    note: "OpenSky did not answer, so this layer shows the adsb.lol community feed. Coverage depends on volunteer receivers.",
+  };
+}
+
+// ---------------------------------------------------------------- fires
+function parseFirmsCsv(text) {
+  const lines = String(text || "").trim().split(/\r?\n/);
+  if (lines.length < 2) return [];
+  const header = lines[0].split(",").map((h) => h.trim().toLowerCase());
+  const index = (name) => header.indexOf(name);
+  const latI = index("latitude");
+  const lonI = index("longitude");
+  if (latI < 0 || lonI < 0) return [];
+  const out = [];
+  for (const line of lines.slice(1)) {
+    const cells = line.split(",");
+    const lat = Number(cells[latI]);
+    const lon = Number(cells[lonI]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const date = index("acq_date") >= 0 ? cells[index("acq_date")] : "";
+    const time = index("acq_time") >= 0 ? String(cells[index("acq_time")]).padStart(4, "0") : "";
+    const stamp = date && time ? Date.parse(date + "T" + time.slice(0, 2) + ":" + time.slice(2) + ":00Z") : NaN;
+    out.push({
+      lat, lon,
+      brightness: index("bright_ti4") >= 0 ? Number(cells[index("bright_ti4")]) || null : null,
+      confidence: index("confidence") >= 0 ? String(cells[index("confidence")]) : null,
+      frp: index("frp") >= 0 ? Number(cells[index("frp")]) || null : null,
+      observed_at: Number.isFinite(stamp) ? Math.floor(stamp / 1000) : null,
+      satellite: index("satellite") >= 0 ? String(cells[index("satellite")]) : null,
+    });
+  }
+  return out;
+}
+
+async function fires(env) {
+  const layer = LAYERS.find((l) => l.id === "fires");
+  const key = String(env.FIRMS_MAP_KEY || "").trim();
+  const url = "https://firms.modaps.eosdis.nasa.gov/api/area/csv/" + encodeURIComponent(key) +
+    "/VIIRS_SNPP_NRT/world/1";
+  let text;
+  try {
+    const res = await fetch(url, { headers: { "user-agent": "OpsHub-GodsEyeView/1" }, signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error("http_" + res.status);
+    text = await res.text();
+  } catch (e) {
+    return emptyLayer(layer, "unavailable", { error: String(e.message || e).slice(0, 120), note: "NASA FIRMS did not answer. No fire marker is shown." });
+  }
+  if (/invalid|error|not found/i.test(text.slice(0, 200)) && !text.includes("latitude")) {
+    return emptyLayer(layer, "unavailable", { error: "firms_rejected_key", note: "NASA FIRMS rejected the request. Check FIRMS_MAP_KEY." });
+  }
+  const rows = parseFirmsCsv(text);
+  if (!rows.length) return emptyLayer(layer, "empty", { note: "NASA FIRMS reported no detection in the last 24 hours." });
+  return {
+    ...emptyLayer(layer, "live"),
+    count: rows.length,
+    items: rows.slice(0, 2000).map((row, i) => ({
+      id: "firms-" + i, label: "Fire detection", lat: row.lat, lon: row.lon,
+      brightness: row.brightness, confidence: row.confidence, frp: row.frp,
+      observed_at: row.observed_at, satellite: row.satellite,
+    })),
+    note: "NASA FIRMS VIIRS near-real-time detections for the last 24 hours. A detection is a thermal anomaly, not a confirmed wildfire.",
   };
 }
 
@@ -314,10 +429,7 @@ export async function loadLayer(layerId, { env = {}, bounds = null } = {}) {
   if (!LAYERS.some((l) => l.id === id)) return null;
   if (id === "fires") {
     if (!String(env.FIRMS_MAP_KEY || "").trim()) return notConfigured("fires", "FIRMS_MAP_KEY");
-    return emptyLayer(LAYERS.find((l) => l.id === "fires"), "unavailable", {
-      error: "firms_not_implemented",
-      note: "FIRMS_MAP_KEY is configured, but the FIRMS area request is not implemented yet. No fire marker is shown.",
-    });
+    return cached("fires", CACHE_TTL_S, () => fires(env));
   }
   if (id === "vessels") {
     if (!String(env.AISSTREAM_API_KEY || "").trim()) return notConfigured("vessels", "AISSTREAM_API_KEY");

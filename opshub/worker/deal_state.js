@@ -158,9 +158,43 @@ export function assessComps(evidence, { asking = null, today = null } = {}) {
     required: PRICING.minComps,
     low_comp: low,
     pricing,
+    confidence: compConfidence(accepted),
     reason,
     checked_at: new Date().toISOString(),
   };
+}
+
+/**
+ * Confidence in a price is a stated rule, not a feeling. It needs the minimum
+ * number of completed sales, more than one independent source, and a price
+ * band that is not wildly wide. Asking prices never enter this calculation.
+ */
+export function compConfidence(accepted) {
+  const rows = Array.isArray(accepted) ? accepted : [];
+  if (!rows.length) {
+    return { level: "none", score: 0, sources: 0, spread: null, reason: "no completed sale on record" };
+  }
+  if (rows.length < PRICING.minComps) {
+    return {
+      level: "insufficient", score: 0.2, sources: new Set(rows.map((r) => r.source)).size, spread: null,
+      reason: rows.length + " completed sale(s); " + PRICING.minComps + " are required",
+    };
+  }
+  const prices = rows.map((r) => Number(r.price)).filter((p) => Number.isFinite(p) && p > 0).sort((a, b) => a - b);
+  const sources = new Set(rows.map((r) => r.source)).size;
+  if (!prices.length) return { level: "none", score: 0, sources, spread: null, reason: "no usable price" };
+  const median = prices[Math.floor(prices.length / 2)];
+  const spread = median > 0 ? Math.round(((prices[prices.length - 1] - prices[0]) / median) * 1000) / 1000 : null;
+  if (sources >= 2 && spread != null && spread <= 0.35) {
+    return { level: "high", score: 0.85, sources, spread, reason: rows.length + " sales from " + sources + " sources within a narrow band" };
+  }
+  if (spread != null && spread <= 0.5) {
+    return {
+      level: "medium", score: 0.6, sources, spread,
+      reason: sources < 2 ? "one source only; corroborate with a second" : "price band is wide",
+    };
+  }
+  return { level: "low", score: 0.4, sources, spread, reason: "price band is too wide to trust" };
 }
 
 export function riskFlags(title) {
