@@ -93,6 +93,7 @@ describe("domain investigation", () => {
       }],
       ["crt.sh", [{ name_value: "example.com\nexample.com", not_before: "2026-01-01T00:00:00", issuer_name: "Test CA" }]],
       ["https://example.com/", "<html><head><title>Example Domain</title></head><body>hello</body></html>"],
+      ["archive.org/wayback/available", { archived_snapshots: { closest: { available: true, status: "200", url: "http://web.archive.org/web/20261215080105/https://example.com/", timestamp: "20261215080105" } } }],
     ]);
   });
   afterEach(() => { globalThis.fetch = realFetch; sqlite.close(); });
@@ -184,6 +185,7 @@ describe("username investigation", () => {
       ["dev.to/api/users", { username: "octocat", name: "Jose" }],
       ["hub.docker.com", { __status: 404 }],
       ["https://t.me/octocat", "<html><head><title>Telegram: View @octocat</title></head><body><div class=\"tgme_page_title\">Octo</div></body></html>"],
+      ["mastodon.social/api/v1/accounts/lookup", { username: "octocat", display_name: "Octo", url: "https://mastodon.social/@octocat", created_at: "2020-01-01T00:00:00.000Z", followers_count: 3 }],
     ]);
     const result = await runInvestigation({}, db, { type: "username", target: "octocat" });
     assert.equal(result.ok, true);
@@ -216,6 +218,7 @@ describe("username investigation", () => {
       ["dev.to", { __status: 429 }],
       ["hub.docker.com", { __status: 429 }],
       ["t.me", { __status: 429 }],
+      ["mastodon.social", { __status: 429 }],
     ]);
     const result = await runInvestigation({}, db, { type: "username", target: "someone" });
     assert.equal(result.ok, false);
@@ -245,6 +248,7 @@ describe("run route answers an empty result honestly", () => {
       ["dev.to", { __status: 429 }],
       ["hub.docker.com", { __status: 429 }],
       ["t.me", { __status: 429 }],
+      ["mastodon.social", { __status: 429 }],
     ]);
     const { default: app } = await import("../worker/index.js");
     const AUTH = "Basic " + Buffer.from("operator:dashboard-test-password").toString("base64");
@@ -315,6 +319,7 @@ describe("topic investigation", () => {
       ["archive.org/advancedsearch.php", { response: { docs: [{ identifier: "legion-book", title: "Legion book", date: "1950-01-01" }] } }],
       ["www.wikidata.org/w/api.php", { search: [{ id: "Q163323", label: "Roman legion", description: "military unit" }] }],
       ["Special:EntityData/Q163323.json", { entities: { Q163323: { claims: { P625: [{ mainsnak: { datavalue: { value: { latitude: 41.9, longitude: 12.5 } } } }] } } } }],
+      ["openlibrary.org/search.json", { docs: [{ key: "/works/OL1W", title: "The Roman Army", author_name: ["Test Author"], first_publish_year: 1979 }] }],
     ]);
     const result = await runInvestigation({}, db, { type: "topic", target: "roman legion" });
     assert.equal(result.ok, true);

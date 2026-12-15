@@ -37,16 +37,39 @@ describe("layer catalogue", () => {
     }
   });
 
-  test("fires and vessels report not configured without a credential", () => {
+  test("fires and vessels are available through keyless public providers", () => {
     const meta = layerMeta({});
-    assert.equal(meta.find((l) => l.id === "fires").configured, false);
-    assert.equal(meta.find((l) => l.id === "vessels").configured, false);
+    assert.equal(meta.find((l) => l.id === "fires").configured, true);
+    assert.match(meta.find((l) => l.id === "fires").provider, /EONET/);
+    assert.equal(meta.find((l) => l.id === "vessels").configured, true);
+    assert.match(meta.find((l) => l.id === "vessels").provider, /Digitraffic/);
     assert.equal(meta.find((l) => l.id === "quakes").configured, true);
   });
 
-  test("a configured firess key still does not claim live data", () => {
-    const meta = layerMeta({ FIRMS_MAP_KEY: "x" });
-    assert.equal(meta.find((l) => l.id === "fires").configured, true);
+  test("fires read NASA EONET without a key and name the provider", async () => {
+    globalThis.fetch = respond({ events: [{
+      id: "EONET_1", title: "Test wildfire", link: "https://eonet.gsfc.nasa.gov/1",
+      sources: [{ url: "https://example.org/incident" }],
+      geometry: [{ type: "Point", date: "2026-12-10T00:00:00Z", coordinates: [-114.5, 32.8], magnitudeValue: 500, magnitudeUnit: "acres" }],
+    }] });
+    const layer = await loadLayer("fires", { env: {} });
+    assert.equal(layer.state, "live");
+    assert.equal(layer.provider, "NASA EONET");
+    assert.equal(layer.count, 1);
+    assert.equal(layer.items[0].lat, 32.8);
+  });
+
+  test("vessels read Digitraffic AIS positions", async () => {
+    globalThis.fetch = respond({ dataUpdatedTime: "2026-12-10T00:00:00Z", features: [{
+      mmsi: 304111000,
+      geometry: { type: "Point", coordinates: [20.1, 58.0] },
+      properties: { sog: 9.5, heading: 220, navStat: 0, timestampExternal: 1797350000000 },
+    }] });
+    const layer = await loadLayer("vessels");
+    assert.equal(layer.state, "live");
+    assert.equal(layer.count, 1);
+    assert.equal(layer.items[0].label, "Vessel 304111000");
+    assert.equal(layer.items[0].observed_at, 1797350000);
   });
 });
 
@@ -161,18 +184,20 @@ describe("provider layers", () => {
     assert.match(layer.note, /thermal anomaly/);
   });
 
-  test("a rejected FIRMS key is unavailable with an owner action", async () => {
-    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "Invalid MAP_KEY" });
+  test("a rejected FIRMS key falls back to NASA EONET and says why", async () => {
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ events: [] }), text: async () => "Invalid MAP_KEY" });
     const layer = await loadLayer("fires", { env: { FIRMS_MAP_KEY: "bad" } });
-    assert.equal(layer.state, "unavailable");
-    assert.equal(layer.error, "firms_rejected_key");
+    assert.equal(layer.provider, "NASA EONET");
+    assert.equal(layer.state, "empty");
+    assert.match(layer.note, /FIRMS rejected the key/);
   });
 
-  test("unconfigured credentials are reported, not faked", async () => {
+  test("fires and vessels use keyless providers instead of reporting not configured", async () => {
     const fires = await loadLayer("fires", { env: {} });
-    assert.equal(fires.state, "not_configured");
-    assert.match(fires.owner_action, /FIRMS_MAP_KEY/);
+    assert.notEqual(fires.state, "not_configured");
+    assert.equal(fires.provider, "NASA EONET");
     const vessels = await loadLayer("vessels", { env: {} });
-    assert.equal(vessels.state, "not_configured");
+    assert.notEqual(vessels.state, "not_configured");
+    assert.match(vessels.provider, /Digitraffic/);
   });
 });

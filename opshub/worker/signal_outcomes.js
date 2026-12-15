@@ -639,25 +639,23 @@ export function summarisePerformance(rows, opts = {}) {
       bucket: key,
       resolved: list.length,
       closed: n,
+      wins,
+      losses,
+      win_rate: n ? round(wins / n, 4) : null,
+      avg_r: n ? round(rValues.reduce((a, b) => a + b, 0) / n, 4) : null,
+      total_r: round(equity, 4),
+      expectancy_r: n ? round(rValues.reduce((a, b) => a + b, 0) / n, 4) : null,
+      profit_factor: n && grossLoss > 0 ? round(grossWin / grossLoss, 4) : null,
+      max_drawdown_r: round(maxDrawdown, 4),
       expired: list.filter((r) => r.state === "expired").length,
       invalidated: list.filter((r) => r.state === "invalidated").length,
       ambiguous: list.filter((r) => Number(r.ambiguous) === 1).length,
+      sample_size: n >= 30 ? "adequate" : n >= 10 ? "small" : "very_small",
       sufficient: n >= minSamples,
       required: minSamples,
     };
-    if (entry.sufficient) {
-      Object.assign(entry, {
-        wins,
-        losses,
-        win_rate: round(wins / n, 4),
-        avg_r: round(rValues.reduce((a, b) => a + b, 0) / n, 4),
-        total_r: round(equity, 4),
-        expectancy_r: round(rValues.reduce((a, b) => a + b, 0) / n, 4),
-        profit_factor: grossLoss > 0 ? round(grossWin / grossLoss, 4) : null,
-        max_drawdown_r: round(maxDrawdown, 4),
-      });
-    } else {
-      entry.note = `Only ${n} closed signals; performance is not reported below ${minSamples}.`;
+    if (!entry.sufficient) {
+      entry.note = `Based on ${n} closed signal(s). Treat the rate as provisional until ${minSamples}.`;
     }
     out.push(entry);
   }

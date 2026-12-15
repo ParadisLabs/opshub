@@ -54,6 +54,7 @@ import {
   ensureSignalTables,
   ingestSignalEvent,
   isSignalEvent,
+  listEngineResults,
   listSignals,
   summariseSignals,
   fetchCandles,
@@ -94,7 +95,7 @@ import {
   normalizeSearchRequest,
 } from "./flip_search.js";
 import { calendarView, parseForexFactory, parseRssItems } from "./markets.js";
-import { autoResolvePaperTrades, startTracking, trackingSnapshot } from "./tracking.js";
+import { autoResolvePaperTrades, closePaperTradesFromEngine, startTracking, trackingSnapshot } from "./tracking.js";
 import { layerMeta, loadLayer, parseBounds } from "./geoview.js";
 import { ensureOsintTables, getInvestigation, importFindings, listInvestigations, renderReport, runInvestigation } from "./osint.js";
 import { LAND_RINGS } from "./globe/land.js";
@@ -3426,6 +3427,21 @@ app.post("/ingest", async (ctx) => {
     if (isSignalEvent(body.type)) {
       try {
         signal = await ingestSignalEvent(ctx.env.DB, body);
+        // A managed close by ICC itself closes any open paper plan for the
+        // same signal, so tracking follows the engine and never waits for a
+        // manual stop or a second candle rule to agree.
+        if (signal && signal.realized_r !== null && signal.realized_r !== undefined && String(signal.status) === "closed") {
+          try {
+            const paperClosed = await closePaperTradesFromEngine(
+              ctx.env.DB, signal.signal_id, Number(signal.realized_r),
+              body.exit_price,
+              "icc-engine closed the tracked trade: " + String(body.reason || "managed close").slice(0, 200)
+            );
+            signal = { ...signal, paper_closed: paperClosed.closed, paper_skipped: paperClosed.skipped };
+          } catch (e) {
+            signal = { ...signal, paper_error: String(e).slice(0, 120) };
+          }
+        }
       } catch (e) {
         signal = { action: "error", error: String(e).slice(0, 120) };
       }
@@ -5186,6 +5202,59 @@ app.get("/dashboard/globe/land", async (ctx) => {
   );
 });
 
+// Place lookup for the map search box. Two keyless geocoders are asked in
+// turn; the answer names the provider and returns no invented coordinate.
+app.get("/dashboard/globe/geocode", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const q = String(ctx.req.query("q") || "").trim().slice(0, 120);
+  if (q.length < 2) return ctx.json({ ok: false, error: "query_too_short", results: [] }, 400);
+  let results = [];
+  let provider = "";
+  try {
+    const r = await fetch(
+      "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=en&q=" + encodeURIComponent(q),
+      {
+        headers: { "user-agent": "OpsHub/3.0 personal Telegram assistant", Accept: "application/json" },
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (r.ok) {
+      const j = await r.json().catch(() => null);
+      if (Array.isArray(j)) {
+        results = j.map((g) => ({
+          label: String(g.display_name || g.name || q),
+          lat: parseFloat(g.lat), lon: parseFloat(g.lon),
+          type: String(g.addresstype || g.type || "place"),
+          provider: "OpenStreetMap Nominatim",
+          url: "https://www.openstreetmap.org/" + (g.osm_type && g.osm_id ? g.osm_type + "/" + g.osm_id : "search?query=" + encodeURIComponent(q)),
+        })).filter((g) => Number.isFinite(g.lat) && Number.isFinite(g.lon));
+        if (results.length) provider = "OpenStreetMap Nominatim";
+      }
+    }
+  } catch (_) { results = []; }
+  if (!results.length) {
+    try {
+      const r = await fetch(
+        "https://geocoding-api.open-meteo.com/v1/search?count=5&language=en&name=" + encodeURIComponent(q),
+        { headers: { accept: "application/json" }, signal: AbortSignal.timeout(8000) }
+      );
+      if (r.ok) {
+        const j = await r.json().catch(() => null);
+        results = ((j && j.results) || []).map((g) => ({
+          label: [g.name, g.admin1, g.country].filter(Boolean).join(", "),
+          lat: Number(g.latitude), lon: Number(g.longitude),
+          type: "place", provider: "Open-Meteo geocoding",
+          url: "https://open-meteo.com/",
+        })).filter((g) => Number.isFinite(g.lat) && Number.isFinite(g.lon));
+        if (results.length) provider = "Open-Meteo geocoding";
+      }
+    } catch (_) { results = []; }
+  }
+  if (!results.length) return ctx.json({ ok: false, error: "place_not_found", results: [], query: q }, 404);
+  return ctx.json({ ok: true, query: q, provider, results }, 200, { "cache-control": "no-store" });
+});
+
 app.get("/dashboard/globe/data", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
@@ -5257,22 +5326,30 @@ app.get("/dashboard/icc/performance", async (ctx) => {
     const hypothetical = await listOutcomes(ctx.env.DB, { mode: "hypothetical", limit: 1000 });
     const paper = await listTrades(ctx.env.DB, { mode: "paper", limit: 1000 });
     const broker = await listTrades(ctx.env.DB, { mode: "broker", limit: 1000 });
+    let engineRows = [];
+    try { engineRows = await listEngineResults(ctx.env.DB, { limit: 2000 }); } catch (_) { engineRows = []; }
     const asClosed = (trades) =>
       trades.map((t) => ({ state: "closed", r_multiple: t.r_multiple, symbol: t.symbol, exit_at: t.closed_at }));
+    const asEngine = (rows) => rows.map((r) => ({
+      state: Number(r.r_multiple) > 0 ? "target_reached" : Number(r.r_multiple) < 0 ? "stop_reached" : "closed",
+      r_multiple: r.r_multiple, symbol: r.symbol, timeframe: r.timeframe, exit_at: r.closed_at,
+    }));
     return ctx.json({
       generated_at: nowSec(),
       group_by: groupBy,
       rules: OUTCOME_RULES,
+      engine: summarisePerformance(asEngine(engineRows), { groupBy }),
       hypothetical: summarisePerformance(hypothetical, { groupBy }),
       paper: summarisePerformance(asClosed(paper), { groupBy }),
       broker: summarisePerformance(asClosed(broker), { groupBy }),
       separation: {
+        engine: engineRows.length,
         hypothetical: "derived from public candles by versioned rules; no order exists",
         paper: paper.length,
         broker: broker.length,
         merged: false,
       },
-      note: "Hypothetical, paper and broker results are separate populations and are never combined into one statistic.",
+      note: "Engine-managed results, hypothetical outcomes, paper plans and broker fills are separate populations and are never combined into one statistic.",
     });
   } catch (e) {
     return ctx.json({ error: "Performance read failed: " + String(e).slice(0, 160) }, 500);

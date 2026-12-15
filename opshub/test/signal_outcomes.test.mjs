@@ -340,13 +340,16 @@ describe("outcome persistence preserves history", () => {
 describe("performance is only reported on enough evidence", () => {
   const closed = (r, symbol = "XAUUSD") => ({ state: "closed", r_multiple: r, symbol, exit_at: T0 + r });
 
-  test("a small bucket is marked insufficient and carries no win rate", () => {
+  test("a small bucket reports provisional wins, losses and its sample count", () => {
     const out = summarisePerformance([closed(1), closed(-1), closed(2)], { groupBy: "symbol" });
     assert.equal(out.buckets.length, 1);
     assert.equal(out.buckets[0].closed, 3);
     assert.equal(out.buckets[0].sufficient, false);
-    assert.equal(out.buckets[0].win_rate, undefined);
-    assert.match(out.buckets[0].note, /not reported below 30/);
+    assert.equal(out.buckets[0].wins, 2);
+    assert.equal(out.buckets[0].losses, 1);
+    assert.equal(out.buckets[0].win_rate, 0.6667);
+    assert.equal(out.buckets[0].sample_size, "very_small");
+    assert.match(out.buckets[0].note, /provisional/);
   });
 
   test("a large enough bucket reports real, reproducible numbers", () => {
