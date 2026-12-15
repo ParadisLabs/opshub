@@ -78,6 +78,15 @@ export const SIGNAL_DDL = [
      payload TEXT
    )`,
   `CREATE INDEX IF NOT EXISTS idx_icc_signal_events_signal ON icc_signal_events(signal_id)`,
+  `CREATE TABLE IF NOT EXISTS icc_engine_results (
+     signal_id TEXT PRIMARY KEY,
+     r_multiple REAL,
+     exit_price REAL,
+     closed_at INTEGER NOT NULL,
+     reason TEXT,
+     source TEXT,
+     created_at INTEGER NOT NULL
+   )`,
 ];
 
 export async function ensureSignalTables(db) {
@@ -215,6 +224,33 @@ export async function ingestSignalEvent(db, body) {
     }
   }
 
+  // The engine's own managed close is the authoritative result for a tracked
+  // signal. Store it beside the derived hypothetical outcome, never inside it.
+  const realized = num(body.realized_r);
+  if (s.status === "closed" && realized !== null) {
+    const now = Math.floor(Date.now() / 1000);
+    let exitPrice = num(body.exit_price);
+    if (exitPrice === null) {
+      const risk = Math.abs(Number(s.entry) - Number(s.sl));
+      if (Number.isFinite(risk) && risk > 0) {
+        exitPrice = Number((Number(s.entry) + Number(s.direction) * risk * realized).toFixed(8));
+      }
+    }
+    await db
+      .prepare(
+        `INSERT INTO icc_engine_results (signal_id, r_multiple, exit_price, closed_at, reason, source, created_at)
+         VALUES (?,?,?,?,?,?,?)
+         ON CONFLICT(signal_id) DO UPDATE SET
+           r_multiple = excluded.r_multiple, exit_price = excluded.exit_price,
+           closed_at = excluded.closed_at, reason = excluded.reason`
+      )
+      .bind(
+        s.signal_id, realized, exitPrice, s.updated_at || now,
+        s.reason || "managed close", "icc-engine", now
+      )
+      .run();
+  }
+
   await db
     .prepare(
       "INSERT INTO icc_signal_events (signal_id, status, revision, received_at, payload) VALUES (?,?,?,?,?)"
@@ -222,10 +258,25 @@ export async function ingestSignalEvent(db, body) {
     .bind(s.signal_id, s.status, s.revision, Math.floor(Date.now() / 1000), JSON.stringify(body).slice(0, 4000))
     .run();
 
-  return { action, signal_id: s.signal_id, status: s.status };
+  return { action, signal_id: s.signal_id, status: s.status, realized_r: realized };
 }
 
 // ------------------------------------------------------------------ read side
+
+export async function listEngineResults(db, opts = {}) {
+  const limit = Math.min(Math.max(Number(opts.limit) || 500, 1), 2000);
+  const res = await db
+    .prepare(
+      `SELECT er.signal_id, er.r_multiple, er.exit_price, er.closed_at, er.reason, er.source,
+              s.symbol AS symbol, s.timeframe AS timeframe, s.direction AS direction
+         FROM icc_engine_results er
+         LEFT JOIN icc_signals s ON s.signal_id = er.signal_id
+        ORDER BY er.closed_at DESC LIMIT ?`
+    )
+    .bind(limit)
+    .all();
+  return res.results || [];
+}
 
 export async function listSignals(db, opts = {}) {
   const limit = Math.min(Math.max(Number(opts.limit) || 50, 1), 200);
@@ -246,8 +297,11 @@ export async function listSignals(db, opts = {}) {
     " s.quality, s.momentum, s.session, s.regime, s.status, s.reason, s.source, s.source_ts," +
     " s.created_at, s.updated_at, s.revision," +
     " o.state AS outcome_state, o.r_multiple AS outcome_r, o.exit_at AS outcome_exit_at," +
-    " o.exit_reason AS outcome_reason, o.execution_mode AS outcome_mode" +
+    " o.exit_reason AS outcome_reason, o.execution_mode AS outcome_mode," +
+    " er.r_multiple AS engine_r, er.exit_price AS engine_exit_price," +
+    " er.closed_at AS engine_closed_at, er.reason AS engine_reason" +
     " FROM icc_signals s LEFT JOIN icc_signal_outcomes o ON o.signal_id = s.signal_id" +
+    " LEFT JOIN icc_engine_results er ON er.signal_id = s.signal_id" +
     (where.length ? " WHERE " + where.join(" AND ") : "") +
     " ORDER BY s.created_at DESC, s.revision DESC LIMIT ?";
   const res = await db.prepare(sql).bind(...binds, limit).all();
@@ -268,7 +322,7 @@ export async function listSignals(db, opts = {}) {
 }
 
 export function summariseSignals(rows) {
-  const out = { total: rows.length, pending: 0, opened: 0, closed: 0, rejected: 0, dismissed: 0, today: 0, instruments: [] };
+  const out = { total: rows.length, pending: 0, opened: 0, closed: 0, rejected: 0, dismissed: 0, today: 0, instruments: [], wins: 0, losses: 0, evaluated: 0 };
   const dayStart = new Date();
   dayStart.setHours(0, 0, 0, 0);
   const dayStartSec = Math.floor(dayStart.getTime() / 1000);
@@ -278,8 +332,26 @@ export function summariseSignals(rows) {
     if (status in out) out[status] += 1;
     if (Number(row.created_at) >= dayStartSec) out.today += 1;
     if (row.symbol) instruments.add(row.symbol);
+    // A win/loss is counted only from a measured result: the engine's managed
+    // close when it exists, otherwise a terminal candle outcome.
+    let r = row.engine_r !== null && row.engine_r !== undefined ? Number(row.engine_r)
+      : (row.outcome_r !== null && row.outcome_r !== undefined ? Number(row.outcome_r) : null);
+    if (r === null || !Number.isFinite(r)) {
+      if (row.outcome_state === "target_reached") r = 1;
+      else if (row.outcome_state === "stop_reached") r = -1;
+    }
+    if (r !== null && Number.isFinite(r) && !["expired", "invalidated"].includes(String(row.outcome_state || ""))) {
+      if (row.engine_r !== null && row.engine_r !== undefined) {
+        out.evaluated += 1;
+        if (r > 0) out.wins += 1; else if (r < 0) out.losses += 1;
+      } else if (["target_reached", "stop_reached", "closed"].includes(String(row.outcome_state || ""))) {
+        out.evaluated += 1;
+        if (r > 0) out.wins += 1; else if (r < 0) out.losses += 1;
+      }
+    }
   }
   out.instruments = [...instruments].sort();
+  out.win_rate = out.evaluated ? Number((out.wins / out.evaluated).toFixed(4)) : null;
   out.latest_created_at = rows.length
     ? rows.reduce((max, r) => Math.max(max, Number(r.created_at) || 0), 0)
     : null;

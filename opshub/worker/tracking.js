@@ -111,17 +111,30 @@ export function assessTracking(trade, candlePayload, { now = Math.floor(Date.now
   const r = rMultiple(direction, entry, initialStop, price);
   const openR = stop === initialStop ? r : rMultiple(direction, entry, initialStop, price);
   const movement = direction === "long" ? price - entry : entry - price;
+  // Progress toward a target is measured only from the real entry price and
+  // the live provider price. It is clamped to 0..100 so a gap beyond the target
+  // reads as 100% (reached), never as an invented 120%.
+  const progressTo = (target) => {
+    const span = direction === "long" ? target - entry : entry - target;
+    if (!Number.isFinite(span) || span <= 0) return null;
+    const moved = direction === "long" ? price - entry : entry - price;
+    return Number(Math.max(0, Math.min(100, (moved / span) * 100)).toFixed(1));
+  };
   const targetRows = Object.entries(trade.targets || {}).map(([label, value]) => {
     const target = Number(value);
     const distance = Math.abs(target - price);
+    const progress = progressTo(target);
     return {
       label,
       price: target,
       distance,
+      progress_pct: progress,
       r_multiple: rMultiple(direction, entry, initialStop, target),
       reached: direction === "long" ? price >= target : price <= target,
     };
   });
+  const primary = targetRows.find((t) => Number.isFinite(t.progress_pct));
+
   const stopBreached = direction === "long" ? price <= stop : price >= stop;
   const targetReached = targetRows.some((t) => t.reached);
   const status = trade.status === "closed" ? "closed"
@@ -142,6 +155,8 @@ export function assessTracking(trade, candlePayload, { now = Math.floor(Date.now
     unrealized_r: r == null ? null : Number(r.toFixed(4)),
     open_r: openR == null ? null : Number(openR.toFixed(4)),
     targets: targetRows,
+    progress_to_target_pct: primary ? primary.progress_pct : null,
+    progress_target_label: primary ? primary.label : null,
     stop_breached: stopBreached,
     target_reached: targetReached,
     status,
@@ -242,6 +257,38 @@ export async function autoResolvePaperTrades(db, { fetchCandles: candleFetch = f
     }
   }
   return { checked: trades.length, resolved, skipped };
+}
+
+export async function closePaperTradesFromEngine(db, signalId, realizedR, exitPrice, reason = "icc-engine closed the tracked trade") {
+  const id = String(signalId || "").trim();
+  if (!id || !Number.isFinite(Number(realizedR))) return { closed: [], skipped: [] };
+  const rows = await db
+    .prepare("SELECT id, entry, initial_stop, direction FROM icc_paper_trades WHERE signal_id = ? AND status = 'open'")
+    .bind(id)
+    .all();
+  const closed = [];
+  const skipped = [];
+  if (!rows.results || !rows.results.length) return { closed, skipped };
+  let price = Number(exitPrice);
+  for (const row of rows.results) {
+    if (!Number.isFinite(price) || price <= 0) {
+      const risk = Math.abs(Number(row.entry) - Number(row.initial_stop));
+      const dir = String(row.direction) === "short" ? -1 : 1;
+      price = Number(row.entry) + dir * risk * Number(realizedR);
+    }
+    try {
+      const result = await applyPaperAction(db, row.id, {
+        action: "close",
+        price,
+        reason,
+        action_id: "engine:close:" + id + ":" + Math.round(Number(realizedR) * 10000),
+      });
+      closed.push({ trade_id: row.id, realized_r: result.trade ? result.trade.realized_r : null, duplicate: !!result.duplicate });
+    } catch (e) {
+      skipped.push({ trade_id: row.id, reason: String(e.message || e).slice(0, 120) });
+    }
+  }
+  return { closed, skipped };
 }
 
 export async function trackingSnapshot(db, tradeId, opts = {}) {

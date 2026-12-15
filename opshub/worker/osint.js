@@ -107,11 +107,14 @@ export function reliabilityFor(url, kind = "") {
   if (host === "www.wikidata.org" || host === "wikidata.org") {
     return rule("medium", 0.65, "Community-maintained structured data");
   }
+  if (host === "openlibrary.org" || host === "www.openlibrary.org") {
+    return rule("medium", 0.65, "Open library catalogue record");
+  }
   if (/wikipedia\.org$/.test(host)) {
     return rule("medium", 0.6, "Community-edited encyclopaedia; check its citations");
   }
   if (["github.com", "api.github.com", "keybase.io", "hn.algolia.com", "gitlab.com",
-    "codeberg.org", "dev.to", "hub.docker.com", "t.me"].includes(host)) {
+    "codeberg.org", "dev.to", "hub.docker.com", "t.me", "mastodon.social"].includes(host)) {
     return rule("low", 0.45, "Self-declared public profile");
   }
   if (host.endsWith("cloudflare-dns.com") || /rdap/.test(host)) {
@@ -370,8 +373,36 @@ async function httpFindings(domain, add) {
   });
 }
 
+// Internet Archive availability is keyless public data and shows whether the
+// site was captured. The snapshot date is kept as data, not forced into the
+// timeline ordering used by registration and certificates.
+async function waybackFindings(domain, add) {
+  const url = "https://archive.org/wayback/available?url=" + encodeURIComponent(domain);
+  let data;
+  try {
+    data = await getJson(url);
+  } catch (e) {
+    add({ kind: "source_failure", label: "Internet Archive", detail: "Availability lookup failed: " + String(e.message || e).slice(0, 120), url, reliability: { label: "low", score: 0.3, reason: "Provider failure" } });
+    return;
+  }
+  const snap = data && data.archived_snapshots && data.archived_snapshots.closest;
+  if (!snap || !snap.available || !snap.url) {
+    add({ kind: "archive", label: "Internet Archive snapshot", detail: "No archived snapshot is listed for this domain", url: "https://web.archive.org/", data: { provider: "wayback" } });
+    return;
+  }
+  const stamp = String(snap.timestamp || "");
+  const captured = stamp.length >= 8 ? stamp.slice(0, 4) + "-" + stamp.slice(4, 6) + "-" + stamp.slice(6, 8) : null;
+  add({
+    kind: "archive",
+    label: "Internet Archive snapshot",
+    detail: "Archived " + (captured || "unknown date") + (snap.status ? " · HTTP " + snap.status : ""),
+    url: String(snap.url).replace(/^http:\/\//i, "https://"),
+    data: { provider: "wayback", captured_at: captured, status: snap.status || null, timestamp: stamp || null },
+  });
+}
+
 async function investigateDomain(domain, add) {
-  await Promise.all([dnsFindings(domain, add), rdapFindings(domain, add), certificateFindings(domain, add), httpFindings(domain, add)]);
+  await Promise.all([dnsFindings(domain, add), rdapFindings(domain, add), certificateFindings(domain, add), httpFindings(domain, add), waybackFindings(domain, add)]);
 }
 
 // ---------------------------------------------------------------- username
@@ -459,6 +490,17 @@ const PROFILE_SOURCES = [
     }),
   },
   {
+    id: "mastodon", label: "Mastodon", kind: "json",
+    url: (u) => "https://mastodon.social/api/v1/accounts/lookup?acct=" + encodeURIComponent(u),
+    profile: (u) => "https://mastodon.social/@" + encodeURIComponent(u),
+    present: (d) => !!(d && d.username),
+    describe: (d) => ({
+      detail: [d.display_name ? "name: " + d.display_name : "", "created: " + String(d.created_at || "").slice(0, 10), "followers: " + Number(d.followers_count || 0)].filter(Boolean).join(" · "),
+      page: d.url || null,
+      data: { provider: "mastodon", id: d.id || null, created_at: d.created_at || null, followers: d.followers_count || 0 },
+    }),
+  },
+  {
     id: "telegram", label: "Telegram", kind: "text",
     url: (u) => "https://t.me/" + encodeURIComponent(u),
     profile: (u) => "https://t.me/" + encodeURIComponent(u),
@@ -532,8 +574,9 @@ async function investigateTopic(query, add) {
     getJson("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&retmax=5&term=" + q),
     getJson("https://archive.org/advancedsearch.php?q=" + q + "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=date&rows=5&output=json"),
     getJson("https://www.wikidata.org/w/api.php?action=wbsearchentities&search=" + q + "&language=en&limit=5&format=json"),
+    getJson("https://openlibrary.org/search.json?q=" + q + "&limit=4"),
   ]);
-  const [wikipedia, openalex, crossref, pubmed, archive, wikidata] = settled;
+  const [wikipedia, openalex, crossref, pubmed, archive, wikidata, openlibrary] = settled;
 
   if (wikipedia.status === "fulfilled") {
     for (const hit of (wikipedia.value.query?.search || [])) {
@@ -634,6 +677,22 @@ async function investigateTopic(query, add) {
     }
   } else {
     add({ kind: "source_failure", label: "Wikidata", detail: "Search failed", url: "https://www.wikidata.org/", reliability: { label: "low", score: 0.3, reason: "Provider failure" } });
+  }
+
+  if (openlibrary.status === "fulfilled") {
+    for (const doc of (openlibrary.value.docs || []).slice(0, 4)) {
+      if (!doc.key) continue;
+      const author = Array.isArray(doc.author_name) ? doc.author_name[0] : doc.author_name;
+      add({
+        kind: "document",
+        label: String(doc.title || "Open Library record"),
+        detail: "Open Library" + (author ? " · " + author : "") + (doc.first_publish_year ? " · " + doc.first_publish_year : ""),
+        url: "https://openlibrary.org" + doc.key,
+        data: { provider: "openlibrary", year: doc.first_publish_year || null },
+      });
+    }
+  } else {
+    add({ kind: "source_failure", label: "Open Library", detail: "Search failed", url: "https://openlibrary.org/", reliability: { label: "low", score: 0.3, reason: "Provider failure" } });
   }
 }
 

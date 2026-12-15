@@ -49,18 +49,18 @@ export const LAYERS = [
   {
     id: "fires",
     label: "Wildfires",
-    provider: "NASA FIRMS",
-    source_url: "https://firms.modaps.eosdis.nasa.gov/",
-    attribution: "NASA FIRMS (VIIRS near-real-time detections)",
-    note: "FIRMS needs a free MAP_KEY. Until it is configured this layer stays off and says so.",
+    provider: "NASA EONET, then NASA FIRMS",
+    source_url: "https://eonet.gsfc.nasa.gov/",
+    attribution: "NASA EONET natural events (keyless); NASA FIRMS VIIRS when FIRMS_MAP_KEY is set",
+    note: "Open wildfire events from NASA EONET with no key. When FIRMS_MAP_KEY is configured, thermal detections from NASA FIRMS are used.",
   },
   {
     id: "vessels",
     label: "Vessels",
-    provider: "AISStream",
-    source_url: "https://aisstream.io/",
-    attribution: "AISStream",
-    note: "AISStream is a WebSocket feed and needs an API key. Until it is configured this layer stays off and says so.",
+    provider: "Digitraffic AIS (Finland open data)",
+    source_url: "https://meri.digitraffic.fi/",
+    attribution: "Fintraffic / Digitraffic open AIS data (Finland waters)",
+    note: "Keyless public AIS positions from Digitraffic covering Finnish waters. Global coverage needs a WebSocket feed such as AISStream.",
   },
 ];
 
@@ -68,13 +68,17 @@ export function layerMeta(env = {}) {
   return LAYERS.map((layer) => {
     let configured = true;
     let reason = layer.note;
+    // Both layers now have a keyless public source, so they are always
+    // selectable. The note names the provider that will actually answer.
     if (layer.id === "fires") {
-      configured = !!String(env.FIRMS_MAP_KEY || "").trim();
-      if (!configured) reason = "NASA FIRMS is not configured: set FIRMS_MAP_KEY to enable this layer.";
+      configured = true;
+      if (!String(env.FIRMS_MAP_KEY || "").trim()) {
+        reason = layer.note;
+      }
     }
     if (layer.id === "vessels") {
-      configured = !!String(env.AISSTREAM_API_KEY || "").trim();
-      if (!configured) reason = "AISStream is not configured: set AISSTREAM_API_KEY to enable this layer.";
+      configured = true;
+      reason = layer.note;
     }
     return {
       id: layer.id,
@@ -134,19 +138,27 @@ function emptyLayer(layer, state, extra = {}) {
 // ---------------------------------------------------------------- flights
 async function flights(bounds) {
   const layer = LAYERS.find((l) => l.id === "flights");
+  // adsb.lol is asked first: it answers fast per area and is not rate limited
+  // like the OpenSky anonymous endpoint. OpenSky is still the fallback.
+  const area = bounds || { south: -60, west: -180, north: 80, east: 180 };
+  const adsb = await adsbFallback(area);
+  if (adsb && adsb.ok) return adsb;
+  const adsbError = adsb && adsb.error ? adsb.error : "no_aircraft";
   let url = "https://opensky-network.org/api/states/all";
-  if (bounds) {
+  {
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-    url += `?lamin=${clamp(bounds.south, -90, 90)}&lomin=${clamp(bounds.west, -180, 180)}` +
-      `&lamax=${clamp(bounds.north, -90, 90)}&lomax=${clamp(bounds.east, -180, 180)}`;
+    url += `?lamin=${clamp(area.south, -90, 90)}&lomin=${clamp(area.west, -180, 180)}` +
+      `&lamax=${clamp(area.north, -90, 90)}&lomax=${clamp(area.east, -180, 180)}`;
   }
   let payload;
   try {
-    payload = await getJson(url);
+    payload = await getJson(url, 9000);
   } catch (e) {
-    const fallback = await adsbFallback(bounds);
-    if (fallback) return fallback;
-    return emptyLayer(layer, "unavailable", { error: String(e.message || e).slice(0, 120) });
+    return emptyLayer(layer, "unavailable", {
+      error: "opensky_and_adsblol_failed",
+      note: "Neither adsb.lol nor OpenSky answered (adsb.lol: " + String(adsbError).slice(0, 60) +
+        ", OpenSky: " + String(e.message || e).slice(0, 60) + "). No aircraft is shown.",
+    });
   }
   const rows = Array.isArray(payload && payload.states) ? payload.states : [];
   const items = [];
@@ -171,9 +183,7 @@ async function flights(bounds) {
     });
   }
   if (!items.length) {
-    const fallback = await adsbFallback(bounds);
-    if (fallback) return fallback;
-    return emptyLayer(layer, "empty", { note: "OpenSky returned no aircraft with a position for this area, and the adsb.lol fallback returned none." });
+    return emptyLayer(layer, "empty", { note: "OpenSky returned no aircraft with a position for this area, and adsb.lol returned none." });
   }
   return {
     ...emptyLayer(layer, "live"),
@@ -198,9 +208,9 @@ async function adsbFallback(bounds) {
   const radius = Math.max(50, Math.min(250, Math.round(span * 60)));
   let payload;
   try {
-    payload = await getJson(`https://api.adsb.lol/v2/point/${lat.toFixed(3)}/${lon.toFixed(3)}/${radius}`, 9000);
+    payload = await getJson(`https://api.adsb.lol/v2/point/${lat.toFixed(3)}/${lon.toFixed(3)}/${radius}`, 12000);
   } catch (e) {
-    return emptyLayer(layer, "unavailable", { error: "opensky_and_adsblol_failed", note: "Neither OpenSky nor adsb.lol answered. No aircraft is shown." });
+    return { ...emptyLayer(layer, "unavailable", {}), ok: false, error: "adsblol_" + String(e.message || e).slice(0, 80) };
   }
   const rows = Array.isArray(payload && payload.ac) ? payload.ac : [];
   const items = [];
@@ -263,9 +273,66 @@ function parseFirmsCsv(text) {
   return out;
 }
 
+async function eonetFires(layer, why = "") {
+  let payload;
+  try {
+    payload = await getJson("https://eonet.gsfc.nasa.gov/api/v3/events?category=wildfires&status=open&limit=300", 12000);
+  } catch (e) {
+    return emptyLayer(layer, "unavailable", {
+      provider: "NASA EONET", source_url: "https://eonet.gsfc.nasa.gov/", attribution: "NASA EONET natural events",
+      error: String(e.message || e).slice(0, 120),
+      note: "NASA EONET did not answer" + (why ? " (" + why + ")" : "") + ". No fire marker is shown.",
+    });
+  }
+  const items = [];
+  for (const ev of (payload && payload.events) || []) {
+    const geometries = Array.isArray(ev.geometry) ? ev.geometry : [];
+    const geo = geometries[geometries.length - 1];
+    if (!geo || !Array.isArray(geo.coordinates)) continue;
+    let lon; let lat;
+    if (geo.type === "Point") { lon = Number(geo.coordinates[0]); lat = Number(geo.coordinates[1]); }
+    else if (Array.isArray(geo.coordinates[0])) {
+      // Polygon: use the centroid of the published vertices, labelled as such.
+      const ring = geo.coordinates[0];
+      const pts = ring.map((c) => [Number(c[0]), Number(c[1])]).filter((c) => c.every(Number.isFinite));
+      if (!pts.length) continue;
+      lon = pts.reduce((a, c) => a + c[0], 0) / pts.length;
+      lat = pts.reduce((a, c) => a + c[1], 0) / pts.length;
+    } else continue;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const stamp = geo.date ? Date.parse(geo.date) : NaN;
+    items.push({
+      id: String(ev.id || "eonet-" + items.length),
+      label: String(ev.title || "Wildfire event"),
+      lat, lon,
+      magnitude: Number.isFinite(Number(geo.magnitudeValue)) ? Number(geo.magnitudeValue) : null,
+      magnitude_unit: geo.magnitudeUnit || null,
+      observed_at: Number.isFinite(stamp) ? Math.floor(stamp / 1000) : null,
+      url: (ev.sources && ev.sources[0] && ev.sources[0].url) || ev.link || null,
+      provider: "NASA EONET",
+    });
+  }
+  if (!items.length) {
+    return emptyLayer(layer, "empty", {
+      provider: "NASA EONET", source_url: "https://eonet.gsfc.nasa.gov/", attribution: "NASA EONET natural events",
+      note: "NASA EONET reported no open wildfire event" + (why ? " (" + why + ")" : "") + ".",
+    });
+  }
+  return {
+    ...emptyLayer(layer, "live"),
+    provider: "NASA EONET", source_url: "https://eonet.gsfc.nasa.gov/", attribution: "NASA EONET natural events",
+    count: items.length,
+    items: items.slice(0, 2000),
+    provider_time: payload && payload.events && payload.events.length ? null : null,
+    note: "Open wildfire events from NASA EONET (keyless)" + (why ? "; FIRMS fallback: " + why : "") +
+      ". An open EONET event is a reported incident, not a live thermal detection.",
+  };
+}
+
 async function fires(env) {
   const layer = LAYERS.find((l) => l.id === "fires");
   const key = String(env.FIRMS_MAP_KEY || "").trim();
+  if (!key) return eonetFires(layer, "FIRMS_MAP_KEY not set");
   const url = "https://firms.modaps.eosdis.nasa.gov/api/area/csv/" + encodeURIComponent(key) +
     "/VIIRS_SNPP_NRT/world/1";
   let text;
@@ -274,13 +341,13 @@ async function fires(env) {
     if (!res.ok) throw new Error("http_" + res.status);
     text = await res.text();
   } catch (e) {
-    return emptyLayer(layer, "unavailable", { error: String(e.message || e).slice(0, 120), note: "NASA FIRMS did not answer. No fire marker is shown." });
+    return eonetFires(layer, "FIRMS failed: " + String(e.message || e).slice(0, 60));
   }
   if (/invalid|error|not found/i.test(text.slice(0, 200)) && !text.includes("latitude")) {
-    return emptyLayer(layer, "unavailable", { error: "firms_rejected_key", note: "NASA FIRMS rejected the request. Check FIRMS_MAP_KEY." });
+    return eonetFires(layer, "FIRMS rejected the key");
   }
   const rows = parseFirmsCsv(text);
-  if (!rows.length) return emptyLayer(layer, "empty", { note: "NASA FIRMS reported no detection in the last 24 hours." });
+  if (!rows.length) return eonetFires(layer, "FIRMS reported no detection in 24 h");
   return {
     ...emptyLayer(layer, "live"),
     count: rows.length,
@@ -374,6 +441,51 @@ function tlePosition(el, atSeconds) {
   };
 }
 
+// Digitraffic publishes Finland's open AIS positions as GeoJSON and needs no
+// key. It requires gzip on the wire; the Worker runtime decompresses it.
+async function vessels() {
+  const layer = LAYERS.find((l) => l.id === "vessels");
+  let payload;
+  try {
+    const res = await fetch("https://meri.digitraffic.fi/api/ais/v1/locations", {
+      headers: { "user-agent": "OpsHub-GodsEyeView/1", accept: "application/json", "accept-encoding": "gzip" },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) throw new Error("http_" + res.status);
+    payload = await res.json();
+  } catch (e) {
+    return emptyLayer(layer, "unavailable", { error: String(e.message || e).slice(0, 120), note: "Digitraffic AIS did not answer. No vessel marker is shown." });
+  }
+  const features = Array.isArray(payload && payload.features) ? payload.features : [];
+  const items = [];
+  for (const f of features) {
+    const c = f && f.geometry && f.geometry.coordinates;
+    if (!Array.isArray(c) || c.length < 2) continue;
+    const lon = Number(c[0]); const lat = Number(c[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const p = f.properties || {};
+    const raw = Number(p.timestampExternal || 0);
+    items.push({
+      id: String(f.mmsi || p.mmsi || ""),
+      label: "Vessel " + String(f.mmsi || p.mmsi || "unknown"),
+      lat, lon,
+      speed_knots: Number.isFinite(Number(p.sog)) ? Number(p.sog) : null,
+      heading: Number.isFinite(Number(p.heading)) ? Number(p.heading) : null,
+      nav_status: p.navStat ?? null,
+      observed_at: raw > 0 ? Math.floor(raw > 1e12 ? raw / 1000 : raw) : null,
+      provider: "Digitraffic AIS",
+    });
+  }
+  if (!items.length) return emptyLayer(layer, "empty", { note: "Digitraffic reported no vessel positions in Finnish waters." });
+  return {
+    ...emptyLayer(layer, "live"),
+    count: items.length,
+    items: items.slice(0, 2000),
+    provider_time: payload.dataUpdatedTime ? Math.floor(Date.parse(payload.dataUpdatedTime) / 1000) || null : null,
+    note: "Digitraffic open AIS positions (Finland waters), keyless. Coverage is limited to the Finnish AIS area.",
+  };
+}
+
 async function satellites() {
   const layer = LAYERS.find((l) => l.id === "satellites");
   let payload;
@@ -427,17 +539,8 @@ export function parseBounds(query = {}) {
 export async function loadLayer(layerId, { env = {}, bounds = null } = {}) {
   const id = String(layerId || "").toLowerCase();
   if (!LAYERS.some((l) => l.id === id)) return null;
-  if (id === "fires") {
-    if (!String(env.FIRMS_MAP_KEY || "").trim()) return notConfigured("fires", "FIRMS_MAP_KEY");
-    return cached("fires", CACHE_TTL_S, () => fires(env));
-  }
-  if (id === "vessels") {
-    if (!String(env.AISSTREAM_API_KEY || "").trim()) return notConfigured("vessels", "AISSTREAM_API_KEY");
-    return emptyLayer(LAYERS.find((l) => l.id === "vessels"), "unavailable", {
-      error: "aisstream_websocket_required",
-      note: "AISStream is a WebSocket feed; the Worker has no persistent socket here. No vessel marker is shown.",
-    });
-  }
+  if (id === "fires") return cached("fires", CACHE_TTL_S, () => fires(env));
+  if (id === "vessels") return cached("vessels", CACHE_TTL_S, () => vessels());
   if (id === "flights") {
     const b = bounds || { south: -60, west: -180, north: 80, east: 180 };
     const key = "flights:" + JSON.stringify(b);
