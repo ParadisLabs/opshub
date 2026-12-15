@@ -167,14 +167,14 @@ for (const [name, viewport] of VIEWPORTS) {
     const flipNote = String((await page.locator("#newdeal-note").textContent()) || "").trim();
     record({
       viewport: name,
-      check: "business-flip-search-form",
+      check: "flip-brokersearch-form",
       ok: flipQuery === 1 && flipCity === 1 && flipStart === 1,
       query: flipQuery,
       city: flipCity,
       startButton: flipStart,
       providerNote: flipNote.slice(0, 180),
     });
-    await page.screenshot({ path: path.join(OUT, "desktop-business-flip-search.png") });
+    await page.screenshot({ path: path.join(OUT, "desktop-flip-brokersearch.png") });
 
     await page.locator('.view-nav [data-view-target="icc"]').click();
     await page.waitForTimeout(700);

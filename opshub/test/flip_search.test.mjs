@@ -95,7 +95,7 @@ describe("Business Flip discovery", () => {
     assert.equal(body.searched, false);
     assert.equal(body.provider_called, false);
     assert.equal(calls.length, 1);
-    assert.match(calls[0].url, /business-flip-\/dispatches$/);
+    assert.match(calls[0].url, /flip-broker\/dispatches$/);
     assert.equal(calls[0].body.event_type, "opshub.flip");
     // A wide payload is folded into `meta`; the engine flattens it back.
     const payload = { ...(calls[0].body.client_payload.meta || {}), ...calls[0].body.client_payload };

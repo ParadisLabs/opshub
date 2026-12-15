@@ -342,7 +342,7 @@ describe("published request owner message", () => {
     await app.request("/dashboard/data", { headers: AUTH }, env);
     sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
       .run("episode-1", "trendscope", "AI agents", "approved", "approval", 100, "approved",
-        "https://github.com/ParadisLabs/faceless-studio/actions/runs/123",
+        "https://github.com/ParadisLabs/trendscope-studio/actions/runs/123",
         JSON.stringify({ verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] }), 100, 100, 100);
     const created = await app.request("/dashboard/publish-request", {
       method: "POST", headers: JSON_HEADERS,

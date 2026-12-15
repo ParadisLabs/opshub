@@ -13,7 +13,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKSPACE = os.path.dirname(ROOT)
 SOURCE = os.path.join(ROOT, "shared", "production")
-STUDIOS = ("faceless-studio", "faceless-turkce-studio", "deep-history-studio")
+STUDIOS = ("trendscope-studio", "turkish-true-crime-studio", "deep-history-studio")
 
 
 def ignore(_dir, names):

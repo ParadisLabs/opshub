@@ -321,6 +321,57 @@ export async function listSignals(db, opts = {}) {
   });
 }
 
+/**
+ * Split measured outcomes by the signal's own characteristics (tier, quality
+ * score band, momentum band and session). Only the same measured wins/losses
+ * used for the headline count are bucketed; a signal without a result is
+ * never included in a win rate.
+ */
+export function summariseSignalQuality(rows) {
+  const band = (value, cuts) => {
+    const v = value === null || value === undefined || value === "" ? NaN : Number(value);
+    if (!Number.isFinite(v)) return "unrated";
+    for (const [label, test] of cuts) if (test(v)) return label;
+    return "other";
+  };
+  const qualityBands = [["below 50", (v) => v < 50], ["50-59", (v) => v < 60], ["60-69", (v) => v < 70], ["70-79", (v) => v < 80], ["80+", (v) => v >= 80]];
+  const momentumBands = [["below 25", (v) => v < 25], ["25-49", (v) => v < 50], ["50-74", (v) => v < 75], ["75+", (v) => v >= 75]];
+  const groups = { tier: new Map(), quality: new Map(), momentum: new Map(), session: new Map() };
+  const add = (field, bucket, r) => {
+    const key = field + ":" + bucket;
+    const map = groups[field];
+    if (!map.has(key)) map.set(key, { bucket, wins: 0, losses: 0, total_r: 0, evaluated: 0 });
+    const g = map.get(key);
+    g.evaluated += 1;
+    g.total_r += r;
+    if (r > 0) g.wins += 1; else if (r < 0) g.losses += 1;
+  };
+  for (const row of rows) {
+    let r = row.engine_r !== null && row.engine_r !== undefined ? Number(row.engine_r)
+      : (row.outcome_r !== null && row.outcome_r !== undefined ? Number(row.outcome_r) : null);
+    if (r === null || !Number.isFinite(r)) {
+      if (row.outcome_state === "target_reached") r = 1;
+      else if (row.outcome_state === "stop_reached") r = -1;
+    }
+    if (r === null || !Number.isFinite(r) || ["expired", "invalidated"].includes(String(row.outcome_state || ""))) continue;
+    const fromEngine = row.engine_r !== null && row.engine_r !== undefined;
+    const fromOutcome = ["target_reached", "stop_reached", "closed"].includes(String(row.outcome_state || ""));
+    if (!fromEngine && !fromOutcome) continue;
+    add("tier", String(row.tier || "unrated"), r);
+    add("quality", band(row.quality, qualityBands), r);
+    add("momentum", band(row.momentum, momentumBands), r);
+    add("session", String(row.session || "unknown"), r);
+  }
+  const finish = (map) => [...map.values()].map((g) => ({
+    ...g,
+    total_r: Number(g.total_r.toFixed(2)),
+    avg_r: g.evaluated ? Number((g.total_r / g.evaluated).toFixed(2)) : null,
+    win_rate: g.evaluated ? Number((g.wins / g.evaluated).toFixed(4)) : null,
+    sample_size: g.evaluated >= 30 ? "adequate" : g.evaluated >= 10 ? "small" : "very_small",
+  })).sort((a, b) => (b.win_rate || 0) - (a.win_rate || 0) || b.evaluated - a.evaluated);
+  return { tier: finish(groups.tier), quality: finish(groups.quality), momentum: finish(groups.momentum), session: finish(groups.session) };
+}
+
 export function summariseSignals(rows) {
   const out = { total: rows.length, pending: 0, opened: 0, closed: 0, rejected: 0, dismissed: 0, today: 0, instruments: [], wins: 0, losses: 0, evaluated: 0 };
   const dayStart = new Date();
@@ -352,6 +403,7 @@ export function summariseSignals(rows) {
   }
   out.instruments = [...instruments].sort();
   out.win_rate = out.evaluated ? Number((out.wins / out.evaluated).toFixed(4)) : null;
+  out.breakdown = summariseSignalQuality(rows);
   out.latest_created_at = rows.length
     ? rows.reduce((max, r) => Math.max(max, Number(r.created_at) || 0), 0)
     : null;

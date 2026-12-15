@@ -96,7 +96,7 @@ import {
 } from "./flip_search.js";
 import { calendarView, parseForexFactory, parseRssItems } from "./markets.js";
 import { autoResolvePaperTrades, closePaperTradesFromEngine, startTracking, trackingSnapshot } from "./tracking.js";
-import { layerMeta, loadLayer, parseBounds } from "./geoview.js";
+import { layerMeta, loadLayer, parseBounds, placeDetails } from "./geoview.js";
 import { ensureOsintTables, getInvestigation, importFindings, listInvestigations, renderReport, runInvestigation } from "./osint.js";
 import { LAND_RINGS } from "./globe/land.js";
 import { addEpisode, getSeries, listSeries, proposeSeries, saveSeries, seriesProgress } from "./series.js";
@@ -128,6 +128,8 @@ import {
   deleteAccount as deleteSocialAccount,
   socialStatus,
   resolvePublishingTarget,
+  verifyPublicChannel,
+  channelPerformance,
 } from "./social.js";
 import {
   WEATHER_RETRIES,
@@ -170,21 +172,21 @@ const app = new Hono();
 const VERSION = "3.9.3";
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
-  { name: "faceless-studio", event: "opshub.synthetic_test" },
-  { name: "faceless-turkce-studio", event: "opshub.synthetic_test" },
+  { name: "trendscope-studio", event: "opshub.synthetic_test" },
+  { name: "turkish-true-crime-studio", event: "opshub.synthetic_test" },
   { name: "deep-history-studio", event: "opshub.synthetic_smoke" },
-  { name: "business-flip-", event: "opshub.flip" },
+  { name: "flip-broker", event: "opshub.flip" },
   { name: "icc-engine", event: "icc.run" },
   // Monitored as an existing project; no automated dispatch or real-money actions.
   { name: "rwanda-crypto-access-platform", event: null },
 ];
 const REPO_NAMES = REPOS.map((r) => r.name);
 const DISPATCH_TARGETS = {
-  trendscope: { label: "TrendScope", repo: "faceless-studio", event: "opshub.synthetic_test", studio: true, language: "en" },
-  "true-crime": { label: "True Crime", repo: "faceless-turkce-studio", event: "opshub.synthetic_test", studio: true, language: "tr" },
-  "deep-history": { label: "Deep History", repo: "deep-history-studio", event: "opshub.synthetic_smoke", studio: true, language: "en" },
+  trendscope: { label: "TrendScope Studio", repo: "trendscope-studio", event: "opshub.synthetic_test", studio: true, language: "en" },
+  "true-crime": { label: "Turkish True Crime Studio", repo: "turkish-true-crime-studio", event: "opshub.synthetic_test", studio: true, language: "tr" },
+  "deep-history": { label: "Deep History Studio", repo: "deep-history-studio", event: "opshub.synthetic_smoke", studio: true, language: "en" },
   icc: { label: "ICC (shadow/paper only)", repo: "icc-engine", event: "icc.run", studio: false },
-  flip: { label: "Business Flip (discovery only)", repo: "business-flip-", event: "opshub.flip", studio: false },
+  flip: { label: "Flip Broker (discovery only)", repo: "flip-broker", event: "opshub.flip", studio: false },
   benji: { label: "Free Benji", repo: null, event: null, studio: false, unavailable: "no Free Benji repository or workflow is connected" },
 };
 const TARGET_ALIASES = {
@@ -247,7 +249,7 @@ app.get("/dashboard", async (ctx) => {
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
-      "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: https:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; connect-src 'self' https://tiles.openfreemap.org https://*.openfreemap.org https://unpkg.com https://cdn.jsdelivr.net; worker-src 'self' blob:; child-src 'self' blob:; img-src 'self' data: https:; font-src 'self' data: https://cdn.jsdelivr.net; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       "permissions-policy": "camera=(), microphone=(), geolocation=()",
     },
   });
@@ -2641,15 +2643,15 @@ async function handleCommand(text, chatId, ctx, settings) {
     if (!token) return "Cannot sync Flip: HUB_GITHUB_TOKEN is not configured on the hub.";
     try {
       await ensureTables(db);
-      const flipBlock = await dispatchBlockedByProject(db, "business-flip-");
+      const flipBlock = await dispatchBlockedByProject(db, "flip-broker");
       if (flipBlock) return "🛑 " + flipBlock.error;
-      const ok = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
+      const ok = await dispatchGitHub(token, "flip-broker", "opshub.flip", {
         schema_version: 1, action: "sync_deals", requested_by: "telegram",
         approval_required: true,
       });
       await recordJob(db, {
         job_id: `flip-sync:${Math.floor(Date.now() / 1000)}`,
-        service: "business-flip-", kind: "repository_dispatch",
+        service: "flip-broker", kind: "repository_dispatch",
         status: ok ? "dispatched" : "dispatch_failed",
         detail: "OpsHub requested a no-discovery deal-state backfill",
       });
@@ -3039,7 +3041,7 @@ const telegramHandler = async (ctx) => {
               await answerCb("🛑 Global stop is engaged; new dispatches are blocked.");
               return ctx.json({ status: "ok" });
             }
-            const flipBlock = await dispatchBlockedByProject(db, "business-flip-");
+            const flipBlock = await dispatchBlockedByProject(db, "flip-broker");
             if (flipBlock) {
               await answerCb("🛑 " + flipBlock.error);
               return ctx.json({ status: "ok" });
@@ -3081,7 +3083,7 @@ const telegramHandler = async (ctx) => {
               }
               let delivered = "dispatch_failed";
               try {
-                delivered = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
+                delivered = await dispatchGitHub(token, "flip-broker", "opshub.flip", {
                   schema_version: 1,
                   action: "deal_status",
                   deal_id: match[2],
@@ -3093,7 +3095,7 @@ const telegramHandler = async (ctx) => {
               await setTransitionDelivery(db, callbackKey, delivered);
               await recordJob(db, {
                 job_id: `flip-ack:${msgId}:${data}`,
-                service: "business-flip-",
+                service: "flip-broker",
                 kind: "telegram_button",
                 status: delivered,
                 detail: `Operator pressed ${target} for deal ${match[2]} (${current.status} -> ${target}); engine relay ${delivered}`,
@@ -3704,7 +3706,7 @@ app.get("/dashboard/data", async (ctx) => {
       if (!lastActivity.has(key)) lastActivity.set(key, Number(job.updated_at || 0));
     }
 
-    const activityAliases = { "business-flip-": "flip", "icc-engine": "icc" };
+    const activityAliases = { "flip-broker": "flip", "icc-engine": "icc" };
     const statusRows = engineSignal && Array.isArray(engineSignal.rows) && engineSignal.rows.length
       ? engineSignal.rows
       : REPO_NAMES.map((repo) => ({ repo, wf: "—", state: "unknown", result: "unknown", at: null, url: null }));
@@ -4126,17 +4128,17 @@ app.post("/dashboard/deals/search", async (ctx) => {
       error: "HUB_GITHUB_TOKEN is not configured, so the engine was not started.",
     }, 503, { "cache-control": "no-store" });
   }
-  const blocked = await dispatchBlockedByProject(ctx.env.DB, "business-flip-").catch(() => null);
+  const blocked = await dispatchBlockedByProject(ctx.env.DB, "flip-broker").catch(() => null);
   if (blocked) {
     const failed = await finishFlipSearch(ctx.env.DB, search.id, {
       status: "blocked", retryable: true, providerCalled: false,
-      error: "The business-flip- project is stopped, so no search was dispatched.",
+      error: "The flip-broker project is stopped, so no search was dispatched.",
     });
     return ctx.json({ ok: false, searched: false, search: failed || search, ...blocked }, 423);
   }
   let ok = false;
   try {
-    ok = await dispatchGitHub(dispatchToken, "business-flip-", "opshub.flip", {
+    ok = await dispatchGitHub(dispatchToken, "flip-broker", "opshub.flip", {
       schema_version: 1,
       action: "search",
       search_id: search.id,
@@ -4287,10 +4289,10 @@ app.post("/dashboard/deals/:id/status", async (ctx) => {
   // source of truth for the dashboard and Telegram, even if the relay fails.
   let delivery = "not_dispatched";
   const token = ctx.env.HUB_GITHUB_TOKEN;
-  const blocked = await dispatchBlockedByProject(ctx.env.DB, "business-flip-").catch(() => null);
+  const blocked = await dispatchBlockedByProject(ctx.env.DB, "flip-broker").catch(() => null);
   if (token && !blocked) {
     try {
-      const ok = await dispatchGitHub(token, "business-flip-", "opshub.flip", {
+      const ok = await dispatchGitHub(token, "flip-broker", "opshub.flip", {
         schema_version: 1, action: "deal_status", deal_id: dealId,
         status: DECISION_TO_STATE[to] || to, requested_by: "dashboard", approval_required: true,
       });
@@ -5079,7 +5081,15 @@ app.get("/dashboard/osint", async (ctx) => {
         { id: "codeberg", label: "Codeberg public users", credential: "none" },
         { id: "devto", label: "DEV Community public profile", credential: "none" },
         { id: "dockerhub", label: "Docker Hub public user", credential: "none" },
+        { id: "mastodon", label: "Mastodon public profile", credential: "none" },
         { id: "telegram", label: "Telegram public profile page", credential: "none" },
+        { id: "reddit", label: "Reddit public profile", credential: "none" },
+        { id: "bluesky", label: "Bluesky public profile", credential: "none" },
+        { id: "youtube", label: "YouTube public channel", credential: "none" },
+        { id: "lemmy", label: "Lemmy public profile", credential: "none" },
+        { id: "email_mx", label: "Email domain MX routing (Cloudflare DoH)", credential: "none" },
+        { id: "gravatar", label: "Gravatar public profile (address hash)", credential: "none" },
+        { id: "github_email", label: "GitHub public email search", credential: "optional operator token" },
         { id: "openalex", label: "OpenAlex", credential: "optional key" },
         { id: "crossref", label: "Crossref", credential: "none" },
         { id: "pubmed", label: "PubMed", credential: "none" },
@@ -5253,6 +5263,20 @@ app.get("/dashboard/globe/geocode", async (ctx) => {
   }
   if (!results.length) return ctx.json({ ok: false, error: "place_not_found", results: [], query: q }, 404);
   return ctx.json({ ok: true, query: q, provider, results }, 200, { "cache-control": "no-store" });
+});
+
+// Place context for the 3D map explorer: nearby Wikipedia articles, licensed
+// Wikimedia Commons photos and independent street-view/drone search links.
+app.get("/dashboard/globe/place", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const lat = Number(ctx.req.query("lat"));
+  const lon = Number(ctx.req.query("lon"));
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return ctx.json({ ok: false, error: "lat and lon are required" }, 400);
+  }
+  const result = await placeDetails({ lat, lon, name: String(ctx.req.query("name") || "").slice(0, 160) });
+  return ctx.json(result, result.ok ? 200 : 400, { "cache-control": "no-store" });
 });
 
 app.get("/dashboard/globe/data", async (ctx) => {
@@ -5570,14 +5594,14 @@ app.post("/dashboard/sync/flip", async (ctx) => {
   if (!flipLimit.allowed) {
     return ctx.json(rateLimitBody(flipLimit, "flip sync"), 429, { "retry-after": String(flipLimit.retry_after_s) });
   }
-  const flipBlocked = await dispatchBlockedByProject(ctx.env.DB, "business-flip-");
+  const flipBlocked = await dispatchBlockedByProject(ctx.env.DB, "flip-broker");
   if (flipBlocked) return ctx.json(flipBlocked, 423);
   // Read the canonical saved state through the existing OpsHub GitHub token.
   // This avoids depending on a possibly stale repo-level webhook secret and
   // never starts Apify discovery, seller contact, purchases or Telegram polling.
   try {
     const response = await fetch(
-      "https://raw.githubusercontent.com/ParadisLabs/business-flip-/main/data/state.json",
+      "https://raw.githubusercontent.com/ParadisLabs/flip-broker/main/data/state.json",
       { headers: { Accept: "application/json", "User-Agent": "ParadisLabs-OpsHub" } }
     );
     if (!response.ok) return ctx.json({ error: "Could not read public Business Flip state", status: response.status }, 502);
@@ -5603,7 +5627,7 @@ app.post("/dashboard/sync/flip", async (ctx) => {
         url: String(deal.url || ""),
       };
       const found = { ...base, event_id: "flip-" + dealId + "-found",
-        type: "flip.deal_found", source: "business-flip-", occurred_at: occurredAt };
+        type: "flip.deal_found", source: "flip-broker", occurred_at: occurredAt };
       const foundResult = await ctx.env.DB.prepare(
         "INSERT OR IGNORE INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)"
       ).bind(found.event_id, found.type, JSON.stringify(found), occurredAt).run();
@@ -5616,7 +5640,7 @@ app.post("/dashboard/sync/flip", async (ctx) => {
       if (statusType) {
         const suffix = statusType === "flip.deal_closed" ? "closed" : "status";
         const event = { ...base, status, event_id: "flip-" + dealId + "-" + suffix + "-" + status,
-          type: statusType, source: "business-flip-", occurred_at: occurredAt };
+          type: statusType, source: "flip-broker", occurred_at: occurredAt };
         const result = await ctx.env.DB.prepare(
           "INSERT OR IGNORE INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)"
         ).bind(event.event_id, event.type, JSON.stringify(event), occurredAt).run();
@@ -5625,7 +5649,7 @@ app.post("/dashboard/sync/flip", async (ctx) => {
     }
     const jobId = "flip-state-sync-" + nowSec();
     await recordJob(ctx.env.DB, {
-      job_id: jobId, service: "business-flip-", kind: "state_sync",
+      job_id: jobId, service: "flip-broker", kind: "state_sync",
       status: "success",
       detail: "Imported " + entries.length + " saved deals from main state.json; " + inserted + " new events; marketplace discovery skipped",
     });
@@ -5753,11 +5777,11 @@ app.post("/dashboard/produce", async (ctx) => {
 // Only actions that are actually implemented can be scheduled: a scheduled run
 // can never claim to publish, trade or purchase.
 const SCHEDULE_PROJECTS = {
-  trendscope: { label: "TrendScope · English", repo: "faceless-studio", actions: ["studio_production"] },
-  "true-crime": { label: "True Crime · Turkish", repo: "faceless-turkce-studio", actions: ["studio_production"] },
+  trendscope: { label: "TrendScope · English", repo: "trendscope-studio", actions: ["studio_production"] },
+  "true-crime": { label: "True Crime · Turkish", repo: "turkish-true-crime-studio", actions: ["studio_production"] },
   "deep-history": { label: "Deep History · English", repo: "deep-history-studio", actions: ["studio_production"] },
   icc: { label: "ICC research (shadow/paper only)", repo: "icc-engine", actions: ["icc_run"] },
-  flip: { label: "Business Flip (discovery only)", repo: "business-flip-", actions: ["project_dispatch"] },
+  flip: { label: "Business Flip (discovery only)", repo: "flip-broker", actions: ["project_dispatch"] },
 };
 
 async function scheduledBlockedReason(env, schedule) {
@@ -5835,11 +5859,11 @@ async function executeSchedule(env, schedule) {
   }
 
   if (schedule.action === "project_dispatch" && schedule.project === "flip") {
-    const result = await dispatchGitHubDetailed(token, "business-flip-", "opshub.flip", {
+    const result = await dispatchGitHubDetailed(token, "flip-broker", "opshub.flip", {
       reason: "scheduled discovery", schedule_id: schedule.id, discovery_only: true,
     });
     await recordJob(env.DB, {
-      job_id: "dispatch:flip:" + schedule.id + ":" + nowSec(), service: "business-flip-",
+      job_id: "dispatch:flip:" + schedule.id + ":" + nowSec(), service: "flip-broker",
       kind: "repository_dispatch", status: result.ok ? "dispatched" : "dispatch_failed",
       detail: result.ok ? "Scheduled Flip discovery dispatched" : "Scheduled Flip dispatch failed: " + String(result.error || result.status).slice(0, 120),
     });
@@ -6107,7 +6131,7 @@ app.post("/debug-dispatch", async (ctx) => {
       }
     }
     const body = await ctx.req.json();
-    const repo = body.repo || "faceless-studio";
+    const repo = body.repo || "trendscope-studio";
     const token = ctx.env.HUB_GITHUB_TOKEN;
     if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN not set" }, 500);
     const success = await dispatchGitHub(token, repo, "opshub.produce", body.client_payload);
@@ -6277,7 +6301,12 @@ app.post("/social/accounts/add", async (ctx) => {
       identifier: String(body.identifier || ""),
       label: body.label ? String(body.label) : null,
     });
-    return ctx.json(result, result.ok ? 200 : 400);
+    let public_verification = null;
+    if (result.ok && result.account && result.account.platform === "youtube") {
+      try { public_verification = await verifyPublicChannel(ctx.env.DB, result.account.id); }
+      catch (e) { public_verification = { ok: false, error: String(e && e.message ? e.message : e).slice(0, 120) }; }
+    }
+    return ctx.json({ ...result, public_verification }, result.ok ? 200 : 400);
   } catch (e) {
     return ctx.json({ error: "failed to add account slot" }, 500);
   }
@@ -6365,6 +6394,39 @@ app.post("/social/sync", async (ctx) => {
     return ctx.json(result, result.ok ? 200 : 502);
   } catch (e) {
     return ctx.json({ error: "failed to synchronise account" }, 500);
+  }
+});
+
+// Verify a YouTube channel from its public page and RSS feed (no password and
+// no OAuth needed). Uploads and private analytics still need Google OAuth.
+app.post("/social/verify-public", async (ctx) => {
+  const denied = socialDenied(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  const body = await socialBody(ctx);
+  const accountId = String(body.account_id || "").trim();
+  if (!accountId) return ctx.json({ error: "account_id required" }, 400);
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    const result = await verifyPublicChannel(ctx.env.DB, accountId);
+    return ctx.json(result, result.ok ? 200 : 502);
+  } catch (e) {
+    return ctx.json({ error: "public channel verification failed" }, 500);
+  }
+});
+
+// Stored YouTube/TikTok performance for studio research: top and low videos by
+// views, from real snapshots only.
+app.get("/social/performance", async (ctx) => {
+  const denied = socialDenied(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    await ensureSocialTables(ctx.env.DB);
+    const result = await channelPerformance(ctx.env.DB, { studio: String(ctx.req.query("studio") || "") });
+    return ctx.json(result, 200, { "cache-control": "no-store" });
+  } catch (e) {
+    return ctx.json({ error: "failed to read channel performance" }, 500);
   }
 });
 

@@ -54,7 +54,7 @@ async function seeded({ dealId = "ps5-1", evidence = comps(), asking = 300, maxO
   sqlite.prepare("INSERT INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)").run(
     dealId + "-found", "flip.deal_found",
     JSON.stringify({
-      event_id: dealId + "-found", type: "flip.deal_found", source: "business-flip-",
+      event_id: dealId + "-found", type: "flip.deal_found", source: "flip-broker",
       deal_id: dealId, title: "Sony PlayStation 5 Slim", asking, currency: "USD",
       watch_id: "playstation-5-miami", city: "Miami", url: "https://example.test/" + dealId,
       comps_evidence: evidence, low_comp: 380, sold_comps: 3,

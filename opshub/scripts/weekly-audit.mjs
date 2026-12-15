@@ -12,10 +12,10 @@ import path from "node:path";
 const DEFAULT_OWNER = "ParadisLabs";
 export const REPOS = [
   "opshub",
-  "faceless-studio",
-  "faceless-turkce-studio",
+  "trendscope-studio",
+  "turkish-true-crime-studio",
   "deep-history-studio",
-  "business-flip-",
+  "flip-broker",
   "icc-engine",
   "rwanda-crypto-access-platform",
 ];

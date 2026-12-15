@@ -18,8 +18,8 @@ const STUDIO_CANON = {
 };
 
 export const STUDIO_REPO = {
-  trendscope: "faceless-studio",
-  "true-crime": "faceless-turkce-studio",
+  trendscope: "trendscope-studio",
+  "true-crime": "turkish-true-crime-studio",
   "deep-history": "deep-history-studio",
 };
 
@@ -237,7 +237,30 @@ export function registerProductionRoutes(app, deps) {
     try {
       await ensureTables(ctx.env.DB);
       const cur = await getProduction(ctx.env.DB, jobId);
-      if (!cur) return ctx.json({ error: "unknown job" }, 404);
+      if (!cur) {
+        // A studio workflow can finish a synthetic or manual run that was
+        // dispatched outside OpsHub. The report is signed with the shared
+        // webhook secret, so register the job instead of dropping the QA
+        // result with a 404. The studio must be one this hub knows.
+        const studio = canonStudio(body.studio);
+        if (!studio) return ctx.json({ error: "unknown job" }, 404);
+        const next = String(body.status || "awaiting_approval");
+        if (!JOB_STATUSES.has(next)) return ctx.json({ error: "unknown status" }, 400);
+        if (body.stage && !JOB_STAGES.has(String(body.stage)))
+          return ctx.json({ error: "unknown stage" }, 400);
+        const created = await createProduction(ctx.env.DB, {
+          job_id: jobId, studio, topic: body.topic || "", status: next,
+          stage: body.stage || "qa", progress: body.progress,
+          detail: body.detail || "", qa: body.qa, output: body.output,
+        });
+        const job = created.job;
+        await recordJob(ctx.env.DB, {
+          job_id: `production:${jobId}:${next}`, service: job.studio,
+          kind: "production_status", status: next,
+          detail: `stage=${job.stage} progress=${job.progress}% ${String(body.detail || "").slice(0, 200)}`,
+        });
+        return ctx.json({ status: "ok", registered: true, job });
+      }
       const next = String(body.status || cur.status);
       if (cur.status === "cancelled" && next !== "cancelled")
         return ctx.json({ error: "cancelled jobs are final" }, 409);

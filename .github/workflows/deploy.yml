@@ -676,7 +676,7 @@ jobs:
             }
             const firstUpdate = await postTelegram(probe, telegramSecret);
             expect(firstUpdate.status === 200, "Telegram webhook returned HTTP " + firstUpdate.status);
-            expect(String(firstUpdate.data.reply || "").includes("faceless-studio"),
+            expect(String(firstUpdate.data.reply || "").includes("trendscope-studio"),
               "A real signed command did not answer: " + JSON.stringify(firstUpdate.data).slice(0, 200));
             const replayUpdate = await postTelegram(probe, telegramSecret);
             expect(replayUpdate.data.duplicate === true, "A repeated update id was not deduplicated");

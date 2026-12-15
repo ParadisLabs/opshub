@@ -43,7 +43,7 @@ export function isValidDealTransition(from, to) {
   return (NEXT[a] || []).includes(b);
 }
 
-// Same constants as business-flip-/flip_broker.py. Keep them in step.
+// Same constants as flip-broker/flip_broker.py. Keep them in step.
 export const PRICING = {
   costsPct: 0.10,
   bufferPct: 0.05,

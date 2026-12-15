@@ -45,9 +45,11 @@ export const FEED_WORKSPACES = [
 
 const STUDIO_WORKSPACE = {
   trendscope: "studio-en",
+  "trendscope-studio": "studio-en",
   "faceless-studio": "studio-en",
   english: "studio-en",
   "true-crime": "studio-tr",
+  "turkish-true-crime-studio": "studio-tr",
   "faceless-turkce-studio": "studio-tr",
   turkce: "studio-tr",
   "deep-history": "studio-dh",

@@ -219,6 +219,10 @@ describe("username investigation", () => {
       ["hub.docker.com", { __status: 429 }],
       ["t.me", { __status: 429 }],
       ["mastodon.social", { __status: 429 }],
+      ["reddit.com", { __status: 429 }],
+      ["public.api.bsky.app", { __status: 429 }],
+      ["youtube.com", { __status: 429 }],
+      ["lemmy.world", { __status: 429 }],
     ]);
     const result = await runInvestigation({}, db, { type: "username", target: "someone" });
     assert.equal(result.ok, false);
@@ -249,6 +253,10 @@ describe("run route answers an empty result honestly", () => {
       ["hub.docker.com", { __status: 429 }],
       ["t.me", { __status: 429 }],
       ["mastodon.social", { __status: 429 }],
+      ["reddit.com", { __status: 429 }],
+      ["public.api.bsky.app", { __status: 429 }],
+      ["youtube.com", { __status: 429 }],
+      ["lemmy.world", { __status: 429 }],
     ]);
     const { default: app } = await import("../worker/index.js");
     const AUTH = "Basic " + Buffer.from("operator:dashboard-test-password").toString("base64");

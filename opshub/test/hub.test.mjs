@@ -308,14 +308,14 @@ describe("telegram button acks -> /acks relay", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
-    assert.match(dispatch.url, /ParadisLabs\/business-flip-\/dispatches$/);
+    assert.match(dispatch.url, /ParadisLabs\/flip-broker\/dispatches$/);
     assert.equal(dispatch.headers["Content-Type"], "application/json");
     assert.equal(dispatch.body.event_type, "opshub.flip");
     assert.equal(dispatch.body.client_payload.action, "deal_status");
     assert.equal(dispatch.body.client_payload.deal_id, "deal-123");
     assert.equal(dispatch.body.client_payload.status, "contacted");
     const job = sqlite.prepare("SELECT service, status FROM jobs WHERE kind = 'telegram_button'").get();
-    assert.equal(job.service, "business-flip-");
+    assert.equal(job.service, "flip-broker");
     assert.equal(job.status, "dispatched");
   });
 
@@ -441,7 +441,7 @@ describe("telegram routes and commands", () => {
       globalThis.fetch = originalFetch;
     }
     assert.equal(requests.length, 2);
-    assert.match(requests[0].url, /faceless-studio\/dispatches$/);
+    assert.match(requests[0].url, /trendscope-studio\/dispatches$/);
     assert.equal(requests[0].body.event_type, "opshub.synthetic_test");
     assert.equal(requests[0].body.client_payload.synthetic, true);
     // Past GitHub's ten-property dispatch limit, ancillary fields travel in meta.
@@ -477,7 +477,7 @@ describe("telegram routes and commands", () => {
     let requested = "";
     globalThis.fetch = async (url, init) => {
       requested = String(url);
-      assert.match(String(url), /raw\.githubusercontent\.com\/ParadisLabs\/business-flip-\/main\/data\/state\.json/);
+      assert.match(String(url), /raw\.githubusercontent\.com\/ParadisLabs\/flip-broker\/main\/data\/state\.json/);
       return new Response(JSON.stringify(state), { status: 200, headers: { "content-type": "application/json" } });
     };
     try {
@@ -491,10 +491,10 @@ describe("telegram routes and commands", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
-    assert.match(requested, /raw\.githubusercontent\.com\/ParadisLabs\/business-flip-\/main\/data\/state\.json/);
+    assert.match(requested, /raw\.githubusercontent\.com\/ParadisLabs\/flip-broker\/main\/data\/state\.json/);
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM events WHERE type LIKE 'flip.%'").get().n, 3);
-    const job = sqlite.prepare("SELECT service, status, kind FROM jobs WHERE service = 'business-flip-'").get();
-    assert.equal(job.service, "business-flip-");
+    const job = sqlite.prepare("SELECT service, status, kind FROM jobs WHERE service = 'flip-broker'").get();
+    assert.equal(job.service, "flip-broker");
     assert.equal(job.status, "success");
     assert.equal(job.kind, "state_sync");
   });
@@ -545,11 +545,11 @@ describe("telegram routes and commands", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
-    assert.match(dispatch.url, /ParadisLabs\/business-flip-\/dispatches$/);
+    assert.match(dispatch.url, /ParadisLabs\/flip-broker\/dispatches$/);
     assert.equal(dispatch.body.event_type, "opshub.flip");
     assert.equal(dispatch.body.client_payload.action, "sync_deals");
     const job = sqlite.prepare("SELECT service, status FROM jobs WHERE kind = 'repository_dispatch'").get();
-    assert.equal(job.service, "business-flip-");
+    assert.equal(job.service, "flip-broker");
     assert.equal(job.status, "dispatched");
   });
 
