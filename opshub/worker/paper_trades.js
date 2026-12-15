@@ -225,7 +225,14 @@ export async function createPaperTrade(db, body = {}) {
     targets[label] = value;
   }
   if (Object.keys(targets).length === 0) {
-    const tp = finite(pick(body.tp, signal.tp));
+    let tp = finite(pick(body.tp, signal.tp, signal.tp_price));
+    if (tp == null) {
+      const tpR = finite(signal.tp_r);
+      if (tpR != null && tpR > 0) {
+        const derived = direction === "long" ? entry + Math.abs(entry - stop) * tpR : entry - Math.abs(stop - entry) * tpR;
+        if (Number.isFinite(derived) && derived > 0) tp = Number(derived.toFixed(8));
+      }
+    }
     if (tp != null && (direction === "long" ? tp > entry : tp < entry)) targets.tp1 = tp;
   }
 
