@@ -69,7 +69,11 @@ for (const [name, viewport] of VIEWPORTS) {
   });
   page.on("pageerror", (e) => errors.push(`${name}: pageerror ${e.message}`));
 
-  await page.goto(`${BASE}/dashboard`, { waitUntil: "networkidle" });
+  // The 3D map and live telemetry can keep external requests open. Wait for the
+  // shell, then treat networkidle as best effort so it never fails the deploy.
+  await page.goto(`${BASE}/dashboard`, { waitUntil: "domcontentloaded", timeout: 60000 });
+  await page.waitForSelector('.view-nav [data-view-target="icc"]', { timeout: 30000 });
+  await page.waitForLoadState("networkidle", { timeout: 12000 }).catch(() => {});
   const title = await page.title();
 
   for (const [view, file] of PRIMARY) {
@@ -180,7 +184,20 @@ for (const [name, viewport] of VIEWPORTS) {
     await page.waitForTimeout(700);
     const signalRows = await page.locator("#icc-signals tbody tr").count();
     if (signalRows > 0) {
-      await page.locator("#icc-signals tbody tr").first().click();
+      const firstRow = page.locator("#icc-signals tbody tr").first();
+      const entryText = String((await firstRow.locator('td[data-label="Entry"]').textContent()) || "").trim();
+      const slText = String((await firstRow.locator('td[data-label="SL"]').textContent()) || "").trim();
+      const tpText = String((await firstRow.locator('td[data-label="TP"]').textContent()) || "").trim();
+      const hasNumbers = [entryText, slText, tpText].every((v) => v !== "" && v !== "—" && Number.isFinite(Number(v)));
+      record({
+        viewport: name,
+        check: "icc-signals-show-real-prices",
+        ok: hasNumbers,
+        entry: entryText,
+        sl: slText,
+        tp: tpText,
+      });
+      await firstRow.click();
       await page.waitForSelector("#icc-detail:not([hidden])", { timeout: 10000 });
       const trackButton = await page.locator('#icc-detail-body button').filter({ hasText: "Track this signal" }).count();
       const trackingPanel = await page.locator("#icc-signal-tracking").count();
