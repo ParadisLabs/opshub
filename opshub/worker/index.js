@@ -1194,7 +1194,7 @@ async function loadWeather(env, settings) {
   }
   if (cached && now - cached.cached_at < WEATHER_TTL_S) {
     const fresh = weatherView({ result: { ok: true, observation: cached.observation }, cached: null, now });
-    return { ...fresh, source: "d1-cache", age_s: Math.max(0, now - cached.cached_at) };
+    return { ...fresh, state: "cached", reason: "fresh cached observation", source: "d1-cache", age_s: Math.max(0, now - cached.cached_at) };
   }
   const result = await fetchWeather(s, { timeoutMs: WEATHER_TIMEOUT_MS, retries: WEATHER_RETRIES });
   if (result.ok) {

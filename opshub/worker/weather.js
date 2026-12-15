@@ -15,7 +15,7 @@ export const NICOSIA = {
   lon: 33.3823,
 };
 
-export const WEATHER_TTL_S = 6 * 60 * 60;
+export const WEATHER_TTL_S = 15 * 60;
 export const WEATHER_TIMEOUT_MS = 4000;
 export const WEATHER_RETRIES = 1;
 
