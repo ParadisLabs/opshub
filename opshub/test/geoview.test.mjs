@@ -144,9 +144,30 @@ describe("provider layers", () => {
     assert.match(layer.note, /not SGP4/);
   });
 
-  test("flights fall back to adsb.lol when OpenSky fails", async () => {
+  test("flights use adsb.fi first when it answers", async () => {
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("adsb.fi")) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({ now: 1_800_000_000_000, aircraft: [{ hex: "4ca456", flight: "AEE2 ", lat: 36.2, lon: 24.1, alt_baro: 30000, gs: 400, track: 180 }] }),
+          text: async () => "",
+        };
+      }
+      return { ok: false, status: 429, json: async () => ({}), text: async () => "" };
+    };
+    const layer = await loadLayer("flights", { bounds: { south: 30, west: 20, north: 40, east: 30 } });
+    assert.equal(layer.state, "live");
+    assert.equal(layer.provider, "adsb.fi");
+    assert.equal(layer.count, 1);
+    assert.equal(layer.items[0].label, "AEE2");
+    assert.equal(layer.items[0].altitude_m, 9144);
+    assert.equal(layer.items[0].observed_at, 1_800_000_000);
+  });
+
+  test("flights fall back to adsb.lol when adsb.fi and OpenSky fail", async () => {
     globalThis.fetch = async (url) => {
       if (String(url).includes("opensky")) return { ok: false, status: 429, json: async () => ({}), text: async () => "" };
+      if (String(url).includes("adsb.fi")) return { ok: false, status: 503, json: async () => ({}), text: async () => "" };
       return {
         ok: true, status: 200,
         json: async () => ({ now: 1_800_000_000_000, ac: [{ hex: "4ca123", flight: "RYR1 ", lat: 35.2, lon: 25.1, alt_baro: 32000, gs: 430, track: 275 }] }),
