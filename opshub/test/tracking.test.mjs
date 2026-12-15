@@ -50,11 +50,11 @@ function d1(sqlite) {
   };
 }
 
-async function seedSignal(db, { signalId = "sig-1", sl = 95, tp = 110 } = {}) {
+async function seedSignal(db, { signalId = "sig-1", sl = 95, tp = 110, tpR = null } = {}) {
   for (const sql of SIGNAL_DDL) await db.prepare(sql).run();
   await db.prepare(
-    "INSERT INTO icc_signals (signal_id, symbol, direction, timeframe, entry, sl, tp, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)"
-  ).bind(signalId, "XAUUSD", 1, "15m", 100, sl, tp, "pending", 1700000000, 1700000000).run();
+    "INSERT INTO icc_signals (signal_id, symbol, direction, timeframe, entry, sl, tp, tp_r, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+  ).bind(signalId, "XAUUSD", 1, "15m", 100, sl, tp, tpR, "pending", 1700000000, 1700000000).run();
 }
 
 describe("start tracking directly from a stored signal", () => {
@@ -115,6 +115,24 @@ describe("tracking levels", () => {
 
   test("an entry equal to the stop is not a valid risk", () => {
     assert.ok(trackingLevels({ entry: 100, sl: 100 }).missing.length > 0);
+  });
+
+  test("a stored tp_r multiple fills the target when the price is absent", () => {
+    const long = trackingLevels({ entry: 100, sl: 95, tp_r: 3 });
+    assert.equal(long.tp, 115);
+    assert.equal(long.targetSource, "tp_r multiple of stored risk");
+    const short = trackingLevels({ entry: 100, sl: 105, tp_r: 2, side: "SELL" });
+    assert.equal(short.tp, 90);
+  });
+
+  test("a signal with tp_r starts tracking with that derived target", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const db = d1(sqlite);
+    await seedSignal(db, { signalId: "sig-tpr", tp: null, tpR: 2 });
+    const result = await startTracking(db, "sig-tpr");
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.trade.targets, { tp1: 110 });
+    sqlite.close();
   });
 });
 

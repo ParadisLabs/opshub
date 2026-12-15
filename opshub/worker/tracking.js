@@ -21,8 +21,26 @@ export function trackingLevels(signal) {
   else if (Number.isFinite(entry) && stop === entry) missing.push("stop loss (sl) must differ from entry");
   const rawTp = signal && signal.tp != null ? Number(signal.tp)
     : (signal && signal.tp_price != null ? Number(signal.tp_price) : null);
-  const tp = Number.isFinite(rawTp) && rawTp > 0 ? rawTp : null;
-  return { entry, stop, tp, missing };
+  let tp = Number.isFinite(rawTp) && rawTp > 0 ? rawTp : null;
+  let targetSource = tp != null ? "stored take-profit price" : null;
+  // Older signals stored the target as an R multiple without a price. The
+  // signal's own risk (entry minus stop) gives that price without inventing a
+  // level. Only derive when both entry and stop are valid and the result is on
+  // the profitable side.
+  if (tp == null && Number.isFinite(entry) && Number.isFinite(stop) && entry !== stop) {
+    const tpR = signal && signal.tp_r != null ? Number(signal.tp_r) : null;
+    if (Number.isFinite(tpR) && tpR > 0) {
+      const short = Number(signal && signal.direction) === -1 ||
+        String((signal && (signal.side || signal.direction)) || "").toLowerCase().startsWith("s");
+      const risk = Math.abs(entry - stop);
+      const derived = short ? entry - risk * tpR : entry + risk * tpR;
+      if (Number.isFinite(derived) && derived > 0 && (short ? derived < entry : derived > entry)) {
+        tp = Number(derived.toFixed(8));
+        targetSource = "tp_r multiple of stored risk";
+      }
+    }
+  }
+  return { entry, stop, tp, targetSource, missing };
 }
 
 /** Start tracking directly from a stored signal. Repeated presses return the existing plan. */
@@ -46,14 +64,21 @@ export async function startTracking(db, signalId) {
   if (levels.tp != null) body.tp1 = levels.tp;
   try {
     const result = await createPaperTrade(db, body);
+    let trackedTrade = result.trade;
+    // A plan created before targets were carried can be completed from its
+    // own stored signal on the next click.
+    if (!result.created && trackedTrade && Object.keys(trackedTrade.targets || {}).length === 0) {
+      trackedTrade = await ensureStoredTarget(db, trackedTrade);
+    }
     return {
       ok: true,
       created: result.created,
-      trade: result.trade,
+      trade: trackedTrade,
       levels: {
         entry: levels.entry,
         stop: levels.stop,
         target: levels.tp,
+        target_source: levels.targetSource,
         source: "stored signal",
         target_missing: levels.tp == null,
       },
@@ -220,8 +245,9 @@ export async function autoResolvePaperTrades(db, { fetchCandles: candleFetch = f
   const resolved = [];
   const skipped = [];
   for (const row of trades) {
-    const trade = await getPaperTrade(db, row.id);
+    let trade = await getPaperTrade(db, row.id);
     if (!trade) continue;
+    trade = await ensureStoredTarget(db, trade);
     const interval = ["15m", "60m", "1d"].includes(trade.timeframe) ? trade.timeframe : "15m";
     let payload;
     try {
@@ -291,10 +317,40 @@ export async function closePaperTradesFromEngine(db, signalId, realizedR, exitPr
   return { closed, skipped };
 }
 
+// Complete an old open plan from its stored signal when it has no target yet.
+// Uses only the signal's own tp_price or tp_r; it never guesses a level.
+async function ensureStoredTarget(db, trade) {
+  if (!trade || trade.status !== "open" || Object.keys(trade.targets || {}).length) return trade;
+  let signal;
+  try {
+    signal = await db.prepare("SELECT * FROM icc_signals WHERE signal_id = ?").bind(trade.signal_id).first();
+  } catch (_) {
+    return trade;
+  }
+  if (!signal) return trade;
+  const levels = trackingLevels(signal);
+  if (levels.tp == null) return trade;
+  const beyond = trade.direction === "long" ? levels.tp > Number(trade.entry) : levels.tp < Number(trade.entry);
+  if (!beyond) return trade;
+  try {
+    const result = await applyPaperAction(db, trade.id, {
+      action: "set_target",
+      label: "tp1",
+      price: levels.tp,
+      reason: "target completed from stored signal (" + (levels.targetSource || "stored level") + ")",
+      action_id: "signal-target:" + trade.id + ":tp1",
+    });
+    return result.trade || trade;
+  } catch (_) {
+    return trade;
+  }
+}
+
 export async function trackingSnapshot(db, tradeId, opts = {}) {
   const id = String(tradeId || "").trim();
-  const trade = id ? await getPaperTrade(db, id) : null;
+  let trade = id ? await getPaperTrade(db, id) : null;
   if (!trade) return { ok: false, status: 404, error: "Unknown paper trade" };
+  trade = await ensureStoredTarget(db, trade);
   const candleFetch = opts.fetchCandles || fetchCandles;
   const interval = ["15m", "60m", "1d"].includes(trade.timeframe) ? trade.timeframe : "15m";
   let payload;
