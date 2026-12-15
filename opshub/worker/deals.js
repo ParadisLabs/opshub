@@ -2,7 +2,7 @@
  * Business Flip saved-deal view.
  *
  * Inputs are only the deduplicated `flip.*` event stream already ingested from
- * business-flip-, append-only operator transitions, and operator drafts. It
+ * flip-broker, append-only operator transitions, and operator drafts. It
  * never runs discovery, never invents a seller or a price, and never mixes sold
  * comps with active asking prices.
  */

@@ -47,8 +47,8 @@ function secureEquals(a, b) {
 }
 
 export const STUDIOS = [
-  { id: "faceless-en", label: "Faceless Studio (English)" },
-  { id: "faceless-tr", label: "Faceless Türkçe Studio" },
+  { id: "faceless-en", label: "TrendScope Studio (English)" },
+  { id: "faceless-tr", label: "Turkish True Crime Studio" },
   { id: "deep-history", label: "Deep History Studio" },
 ];
 
@@ -733,6 +733,12 @@ function reportCapabilities(platform, scopes) {
 export async function syncAccount(db, env, accountId, fetchImpl) {
   const account = await getAccount(db, accountId);
   if (!account) return { ok: false, error: "account_not_found" };
+  // A YouTube channel has a public page and RSS feed. When no OAuth grant is
+  // stored yet, sync reads the public channel (identity + latest videos and
+  // their view counts) instead of failing. Uploads still need OAuth.
+  if (!account.account_id && account.platform === "youtube" && !(await storedTokensSafe(db, env, accountId))) {
+    return verifyPublicChannel(db, accountId, fetchImpl);
+  }
   if (!account.account_id) return { ok: false, error: "account_not_connected" };
   let tokens;
   try {
@@ -912,6 +918,202 @@ async function storeVideos(db, accountId, platform, videos) {
       .run();
     void platform;
   }
+}
+
+// ---------------- public YouTube channel (keyless) ----------------
+
+async function storedTokensSafe(db, env, accountId) {
+  try { return await storedTokens(db, env, accountId); } catch (e) { return null; }
+}
+
+function parseCount(text) {
+  const m = String(text || "").replace(/,/g, "").match(/([\d.]+)\s*([KMB])?/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return null;
+  const mult = { K: 1e3, M: 1e6, B: 1e9 }[String(m[2] || "").toUpperCase()] || 1;
+  return Math.round(n * mult);
+}
+
+function decodeHtml(text) {
+  return String(text || "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&apos;/g, "'");
+}
+
+function youtubeHandleFrom(account) {
+  const raw = String(account.identifier || account.handle || "").trim();
+  if (/^@[A-Za-z0-9._-]+$/.test(raw)) return raw;
+  const m = raw.match(/youtube\.com\/(@[A-Za-z0-9._-]+)/i);
+  if (m) return m[1];
+  const c = raw.match(/youtube\.com\/channel\/(UC[A-Za-z0-9_-]+)/i);
+  if (c) return c[1];
+  if (/^UC[A-Za-z0-9_-]{10,}$/.test(raw)) return raw;
+  return raw ? "@" + raw.replace(/^@/, "") : "";
+}
+
+/**
+ * Read the public YouTube channel page and its RSS feed. This verifies the
+ * channel URL and records real public numbers (subscribers, latest videos and
+ * their views). It is not an OAuth connection: uploads and private analytics
+ * still need the Google authorization flow.
+ */
+export async function verifyPublicChannel(db, accountId, fetchImpl) {
+  const account = await getAccount(db, accountId);
+  if (!account) return { ok: false, error: "account_not_found" };
+  if (account.platform !== "youtube") return { ok: false, error: "public_verification_youtube_only" };
+  const ref = youtubeHandleFrom(account);
+  if (!ref) return { ok: false, error: "identifier_required" };
+  const doFetch = fetchImpl || globalThis.fetch;
+  const isId = /^UC[A-Za-z0-9_-]{10,}$/.test(ref);
+  const pageUrl = isId ? "https://www.youtube.com/channel/" + ref : "https://www.youtube.com/" + ref;
+  let html = "";
+  let pageStatus = 0;
+  try {
+    const res = await doFetch(pageUrl + (isId ? "" : "?hl=en"), {
+      headers: {
+        "user-agent": "Mozilla/5.0 (compatible; OpsHub/1.0; +https://github.com/ParadisLabs/opshub)",
+        "accept-language": "en-US,en;q=0.9",
+        cookie: "CONSENT=YES+1",
+      },
+      redirect: "follow",
+    });
+    pageStatus = res.status;
+    html = await res.text();
+  } catch (e) {
+    return { ok: false, error: "youtube_fetch_failed", detail: String(e && e.message ? e.message : e).slice(0, 120) };
+  }
+  if (pageStatus === 404) return { ok: false, error: "channel_not_found", status: 404, url: pageUrl };
+  if (pageStatus < 200 || pageStatus >= 300) return { ok: false, error: "youtube_http_" + pageStatus, url: pageUrl };
+  const channelIdMatch = html.match(/"channelId":"(UC[A-Za-z0-9_-]{10,})"/) || html.match(/"externalId":"(UC[A-Za-z0-9_-]{10,})"/);
+  const channelId = channelIdMatch ? channelIdMatch[1] : (isId ? ref : "");
+  if (!channelId) return { ok: false, error: "channel_id_not_found", url: pageUrl };
+  const titleMatch = html.match(/<meta property="og:title" content="([^"]+)"/) || html.match(/<title>([^<]+)<\/title>/);
+  const displayName = decodeHtml(titleMatch ? titleMatch[1] : "").replace(/\s*-\s*YouTube$/, "").trim();
+  const descMatch = html.match(/<meta property="og:description" content="([^"]*)"/);
+  const description = decodeHtml(descMatch ? descMatch[1] : "").slice(0, 200);
+  const avatarMatch = html.match(/<meta property="og:image" content="([^"]+)"/);
+  const avatar = avatarMatch ? avatarMatch[1] : "";
+  const subsMatch = html.match(/"subscriberCountText":\{[^}]*"simpleText":"([^"]+)"/) || html.match(/"content":"([\d,.]+[KMB]? subscribers)"/);
+  const videoCountMatch = html.match(/"videosCountText":\{[^}]*"simpleText":"([^"]+)"/) || html.match(/"content":"([\d,.]+[KMB]? videos)"/);
+  const viewCountMatch = html.match(/"viewCountText":\{[^}]*"simpleText":"([^"]+)"/) || html.match(/"content":"([\d,.]+[KMB]? views)"/);
+  const handleMatch = html.match(/"vanityChannelUrl":"https:\/\/www\.youtube\.com\/(@[^"]+)"/) || html.match(/"canonicalBaseUrl":"\/(@[^"]+)"/);
+  const metrics = {
+    subscribers: subsMatch ? parseCount(subsMatch[1]) : null,
+    videos: videoCountMatch ? parseCount(videoCountMatch[1]) : null,
+    views: viewCountMatch ? parseCount(viewCountMatch[1]) : null,
+    subscribers_text: subsMatch ? decodeHtml(subsMatch[1]) : null,
+  };
+  const videos = [];
+  let rssOk = false;
+  try {
+    const rssRes = await doFetch("https://www.youtube.com/feeds/videos.xml?channel_id=" + encodeURIComponent(channelId), {
+      headers: { "user-agent": "Mozilla/5.0 (compatible; OpsHub/1.0)" },
+    });
+    if (rssRes.ok) {
+      rssOk = true;
+      const xml = await rssRes.text();
+      const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) || [];
+      for (const entry of entries.slice(0, 15)) {
+        const id = (entry.match(/<yt:videoId>([^<]+)<\/yt:videoId>/) || [])[1];
+        if (!id) continue;
+        const title = decodeHtml((entry.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || "").trim();
+        const published = (entry.match(/<published>([^<]+)<\/published>/) || [])[1] || null;
+        const views = (entry.match(/<media:statistics[^>]*views="(\d+)"/) || [])[1];
+        const likes = (entry.match(/<media:starRating[^>]*count="(\d+)"/) || [])[1];
+        videos.push({
+          platform_video_id: id,
+          title,
+          published_at: published,
+          url: "https://www.youtube.com/watch?v=" + id,
+          metrics: {
+            views: views !== undefined ? Number(views) : null,
+            likes: likes !== undefined ? Number(likes) : null,
+          },
+        });
+      }
+    }
+  } catch (e) { /* RSS is optional; the channel page already verified identity */ }
+  const ts = nowS();
+  const scopes = account.scopes || [];
+  const keepConnected = account.status === "connected" || account.status === "verified";
+  const nextStatus = keepConnected ? account.status : "public_verified";
+  const profileUrl = "https://www.youtube.com/channel/" + channelId;
+  await db
+    .prepare(
+      "UPDATE social_accounts SET display_name = ?, handle = ?, account_id = ?, profile_url = ?, status = ?, " +
+        "last_sync_at = ?, last_error = NULL, updated_at = ? WHERE id = ?"
+    )
+    .bind(
+      displayName || account.display_name || ref,
+      handleMatch ? handleMatch[1] : (isId ? account.handle : ref),
+      channelId,
+      profileUrl,
+      nextStatus,
+      ts,
+      ts,
+      accountId
+    )
+    .run();
+  if (videos.length) await storeVideos(db, accountId, "youtube", videos);
+  metrics.recent_videos = videos.slice(0, 5);
+  metrics.description = description;
+  metrics.avatar = avatar;
+  const source = "YouTube public channel page + RSS feed (keyless)";
+  await recordSnapshot(db, accountId, metrics, source);
+  return {
+    ok: true,
+    public_verification: true,
+    account: { ...(await getAccount(db, accountId)), scopes },
+    channel_id: channelId,
+    metrics,
+    videos,
+    metric_source: source,
+    rss_ok: rssOk,
+    note: "Public channel verified from its public page and RSS feed. Uploads and private analytics still need the Google OAuth connection.",
+  };
+}
+
+/** Video performance from stored public or authorized statistics, per studio. */
+export async function channelPerformance(db, opts = {}) {
+  const studio = String(opts.studio || "").trim();
+  const where = studio ? " WHERE sa.studio = ?" : "";
+  const bind = studio ? [studio] : [];
+  const rows = await db
+    .prepare(
+      "SELECT sv.account_id, sv.platform_video_id, sv.title, sv.published_at, sv.metrics, sv.url, " +
+        "sa.studio, sa.platform, sa.display_name, sa.handle, sa.account_id AS channel_id " +
+        "FROM social_videos sv JOIN social_accounts sa ON sa.id = sv.account_id" + where +
+        " ORDER BY sv.published_at DESC LIMIT 400"
+    )
+    .bind(...bind)
+    .all();
+  const videos = (rows.results || []).map((row) => {
+    let m = {};
+    try { m = JSON.parse(row.metrics || "{}"); } catch (e) { m = {}; }
+    const views = m.views === null || m.views === undefined ? null : Number(m.views);
+    return {
+      account_id: row.account_id, studio: row.studio, platform: row.platform,
+      channel: row.display_name || row.handle || "", channel_id: row.channel_id || null,
+      platform_video_id: row.platform_video_id, title: row.title || "",
+      url: row.url || "", published_at: row.published_at || null,
+      views: Number.isFinite(views) ? views : null,
+      likes: m.likes === null || m.likes === undefined ? null : Number(m.likes),
+      comments: m.comments === null || m.comments === undefined ? null : Number(m.comments),
+    };
+  });
+  const ranked = videos.filter((v) => v.views !== null).sort((a, b) => b.views - a.views);
+  const shorts = videos.filter((v) => v.platform === "youtube" && /\/shorts\//.test(v.url || ""));
+  return {
+    ok: true,
+    studio: studio || "all",
+    total_videos: videos.length,
+    ranked,
+    top: ranked.slice(0, 10),
+    bottom: ranked.slice(-5).reverse(),
+    average_views: ranked.length ? Math.round(ranked.reduce((a, b) => a + b.views, 0) / ranked.length) : null,
+    shorts_available: shorts.length > 0,
+    note: "Ranked only from stored YouTube/TikTok statistics. A video without a stored view count is left out, never estimated. Use this list to pick topics and formats that performed best.",
+    generated_at: nowS(),
+  };
 }
 
 // ---------------- listing ----------------

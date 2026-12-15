@@ -18,7 +18,45 @@ const TIMEOUT_MS = 12000;
 const MAX_ITEMS = 12;
 const UA = "OpsHub-OSINT/1.0 (+https://github.com/ParadisLabs/opshub)";
 
-export const INVESTIGATION_TYPES = ["domain", "username", "topic"];
+export const INVESTIGATION_TYPES = ["domain", "username", "topic", "email"];
+
+/** MD5 hex of a string. Used only for the public Gravatar address hash. */
+function md5Hex(input) {
+  const bytes = new TextEncoder().encode(String(input));
+  const s = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
+  const K = new Uint32Array(64);
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296);
+  const len = bytes.length;
+  const bitLen = len * 8;
+  const padded = new Uint8Array((((len + 8) >> 6) + 1) << 6);
+  padded.set(bytes);
+  padded[len] = 0x80;
+  const dv = new DataView(padded.buffer);
+  dv.setUint32(padded.length - 8, bitLen >>> 0, true);
+  dv.setUint32(padded.length - 4, Math.floor(bitLen / 4294967296), true);
+  let a0 = 0x67452301; let b0 = 0xefcdab89; let c0 = 0x98badcfe; let d0 = 0x10325476;
+  for (let i = 0; i < padded.length; i += 64) {
+    const M = new Uint32Array(16);
+    for (let j = 0; j < 16; j++) M[j] = dv.getUint32(i + j * 4, true);
+    let A = a0; let B = b0; let C = c0; let D = d0;
+    for (let j = 0; j < 64; j++) {
+      let F; let g;
+      if (j < 16) { F = (B & C) | (~B & D); g = j; }
+      else if (j < 32) { F = (D & B) | (~D & C); g = (5 * j + 1) % 16; }
+      else if (j < 48) { F = B ^ C ^ D; g = (3 * j + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * j) % 16; }
+      F = (F + A + K[j] + M[g]) >>> 0;
+      A = D; D = C; C = B;
+      B = (B + (((F << s[j]) | (F >>> (32 - s[j]))) >>> 0)) >>> 0;
+    }
+    a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+  }
+  return [a0, b0, c0, d0].map((v) => {
+    let h = "";
+    for (let i = 0; i < 4; i++) h += ((v >>> (i * 8)) & 0xff).toString(16).padStart(2, "0");
+    return h;
+  }).join("");
+}
 
 export const OSINT_DDL = [
   `CREATE TABLE IF NOT EXISTS osint_investigations (
@@ -80,6 +118,13 @@ export function normaliseTarget(type, raw) {
     }
     return { ok: true, target: text };
   }
+  if (type === "email") {
+    const email = text.toLowerCase();
+    if (email.length > 254 || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(email)) {
+      return { ok: false, error: "Enter a valid email address such as name@example.com" };
+    }
+    return { ok: true, target: email };
+  }
   return { ok: true, target: text.slice(0, 200) };
 }
 
@@ -114,7 +159,9 @@ export function reliabilityFor(url, kind = "") {
     return rule("medium", 0.6, "Community-edited encyclopaedia; check its citations");
   }
   if (["github.com", "api.github.com", "keybase.io", "hn.algolia.com", "gitlab.com",
-    "codeberg.org", "dev.to", "hub.docker.com", "t.me", "mastodon.social"].includes(host)) {
+    "codeberg.org", "dev.to", "hub.docker.com", "t.me", "mastodon.social",
+    "reddit.com", "www.reddit.com", "bsky.app", "public.api.bsky.app", "youtube.com",
+    "www.youtube.com", "lemmy.world", "gravatar.com", "www.gravatar.com"].includes(host)) {
     return rule("low", 0.45, "Self-declared public profile");
   }
   if (host.endsWith("cloudflare-dns.com") || /rdap/.test(host)) {
@@ -509,6 +556,53 @@ const PROFILE_SOURCES = [
     present: (text) => /tgme_page_title/.test(String(text || "")),
     describe: () => ({ detail: "Public Telegram profile page exists", data: { provider: "telegram" } }),
   },
+  {
+    id: "reddit", label: "Reddit", kind: "json",
+    url: (u) => "https://www.reddit.com/user/" + encodeURIComponent(u) + "/about.json",
+    profile: (u) => "https://www.reddit.com/user/" + encodeURIComponent(u) + "/",
+    present: (d) => !!(d && d.data && d.data.name),
+    describe: (d) => {
+      const u = d.data || {};
+      return {
+        detail: ["created: " + String(new Date(Number(u.created_utc || 0) * 1000).toISOString()).slice(0, 10), "link karma: " + Number(u.link_karma || 0), "comment karma: " + Number(u.comment_karma || 0)].join(" · "),
+        data: { provider: "reddit", created_utc: u.created_utc || null, link_karma: u.link_karma || 0, comment_karma: u.comment_karma || 0 },
+      };
+    },
+  },
+  {
+    id: "bluesky", label: "Bluesky", kind: "json",
+    url: (u) => "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=" + encodeURIComponent(u + ".bsky.app"),
+    profile: (u) => "https://bsky.app/profile/" + encodeURIComponent(u + ".bsky.app"),
+    present: (d) => !!(d && d.handle && d.did),
+    describe: (d) => ({
+      detail: [d.displayName ? "name: " + d.displayName : "", d.description ? "bio: " + String(d.description).slice(0, 100) : "", "followers: " + Number(d.followersCount || 0)].filter(Boolean).join(" · "),
+      data: { provider: "bluesky", did: d.did || null, followers: d.followersCount || 0, created_at: d.createdAt || null },
+    }),
+  },
+  {
+    id: "youtube", label: "YouTube", kind: "text",
+    url: (u) => "https://www.youtube.com/@" + encodeURIComponent(u),
+    profile: (u) => "https://www.youtube.com/@" + encodeURIComponent(u),
+    present: (text) => /"channelId":"UC[\w-]{10,}"/.test(String(text || "")),
+    describe: (text) => {
+      const m = String(text || "").match(/"channelId":"(UC[\w-]{10,})"/);
+      return { detail: "Public YouTube channel exists" + (m ? " · channel " + m[1] : ""), data: { provider: "youtube", channel_id: m ? m[1] : null } };
+    },
+  },
+  {
+    id: "lemmy", label: "Lemmy", kind: "json",
+    url: (u) => "https://lemmy.world/api/v3/user?username=" + encodeURIComponent(u),
+    profile: (u) => "https://lemmy.world/u/" + encodeURIComponent(u),
+    present: (d) => !!(d && d.user && d.user.name),
+    describe: (d) => {
+      const person = d.user || {};
+      const counts = d.counts || {};
+      return {
+        detail: [person.name ? "user: " + person.name : "", "posts: " + Number(counts.post_count || 0), "comments: " + Number(counts.comment_count || 0)].filter(Boolean).join(" · "),
+        data: { provider: "lemmy", name: person.name || null },
+      };
+    },
+  },
 ];
 
 async function investigateUsername(username, add, env) {
@@ -563,6 +657,63 @@ async function investigateUsername(username, add, env) {
 function yearOf(value) {
   const match = String(value || "").match(/(19|20)\d{2}/);
   return match ? Number(match[0]) : null;
+}
+
+// ---------------------------------------------------------------- email
+// Public signals tied to an address. Nothing here checks a private mailbox,
+// logs in to a provider or queries a breach dump. Gravatar is asked only for
+// the public hash, and GitHub is queried only when an operator token exists.
+async function investigateEmail(email, add, env) {
+  const at = email.lastIndexOf("@");
+  const domain = email.slice(at + 1).toLowerCase();
+  add({
+    kind: "email", label: "Address format",
+    detail: "Valid public address format · domain " + domain + " · local part is not repeated here",
+    url: "https://" + domain + "/",
+    data: { provider: "syntax", domain },
+  });
+  const mxUrl = "https://cloudflare-dns.com/dns-query?name=" + encodeURIComponent(domain) + "&type=MX";
+  try {
+    const dns = await getJson(mxUrl, { headers: { accept: "application/dns-json" } });
+    const answers = Array.isArray(dns.Answer) ? dns.Answer : [];
+    if (answers.length) {
+      for (const answer of answers.slice(0, 5)) {
+        add({ kind: "dns", label: "MX · mail routing", detail: String(answer.data || "").slice(0, 300), url: mxUrl, data: { provider: "cloudflare-doh", type: "MX" } });
+      }
+    } else {
+      add({ kind: "dns", label: "MX · mail routing", detail: "No MX record published for this domain; the address may not accept mail", url: mxUrl, data: { provider: "cloudflare-doh", type: "MX" } });
+    }
+  } catch (e) {
+    add({ kind: "source_failure", label: "MX record", detail: "DNS resolver did not answer: " + String(e.message || e).slice(0, 100), url: mxUrl, reliability: { label: "low", score: 0.3, reason: "Provider failure" } });
+  }
+  const hash = md5Hex(email);
+  const avatarUrl = "https://www.gravatar.com/avatar/" + hash + "?d=404&s=80";
+  try {
+    const res = await fetch(avatarUrl, { headers: { "user-agent": UA }, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "follow" });
+    if (res.ok) {
+      add({ kind: "profile_present", label: "Gravatar public profile", detail: "A public Gravatar image/profile exists for this address hash", url: "https://gravatar.com/" + hash, data: { provider: "gravatar", hash } });
+    } else if (res.status === 404) {
+      add({ kind: "profile_absent", label: "Gravatar public profile", detail: "No public Gravatar profile is linked to this address", url: "https://gravatar.com/", data: { provider: "gravatar" } });
+    } else {
+      add({ kind: "source_failure", label: "Gravatar", detail: "Gravatar answered HTTP " + res.status, url: "https://gravatar.com/", reliability: { label: "low", score: 0.3, reason: "Provider failure" } });
+    }
+  } catch (e) {
+    add({ kind: "source_failure", label: "Gravatar", detail: "Gravatar lookup failed: " + String(e.message || e).slice(0, 100), url: "https://gravatar.com/", reliability: { label: "low", score: 0.3, reason: "Provider failure" } });
+  }
+  const token = env && (env.HUB_GITHUB_TOKEN || env.GITHUB_TOKEN);
+  if (token) {
+    const ghUrl = "https://api.github.com/search/users?q=" + encodeURIComponent(email + " in:email") + "&per_page=5";
+    try {
+      const result = await getJson(ghUrl, { headers: { authorization: "Bearer " + token, accept: "application/vnd.github+json" } });
+      const items = Array.isArray(result.items) ? result.items : [];
+      for (const item of items.slice(0, 5)) {
+        add({ kind: "profile_present", label: "GitHub public email match", detail: "A public GitHub account lists this address in its public profile · @" + String(item.login || ""), url: item.html_url || ("https://github.com/" + item.login), data: { provider: "github-email", login: item.login || null } });
+      }
+      if (!items.length) add({ kind: "profile_absent", label: "GitHub public email match", detail: "No public GitHub profile lists this address (public email field only)", url: "https://github.com/search?q=" + encodeURIComponent(email) + "&type=users", data: { provider: "github-email" } });
+    } catch (e) {
+      add({ kind: "source_failure", label: "GitHub public email search", detail: "GitHub search failed: " + String(e.message || e).slice(0, 100), url: ghUrl, reliability: { label: "low", score: 0.3, reason: "Provider failure" } });
+    }
+  }
 }
 
 async function investigateTopic(query, add) {
@@ -699,7 +850,7 @@ async function investigateTopic(query, add) {
 // ---------------------------------------------------------------- run
 export async function runInvestigation(env, db, input = {}) {
   const type = normaliseType(input.type);
-  if (!type) throw new Error("type must be domain, username or topic");
+  if (!type) throw new Error("type must be domain, username, email or topic");
   const checked = normaliseTarget(type, input.target);
   if (!checked.ok) throw new Error(checked.error);
   const target = checked.target;
@@ -715,6 +866,7 @@ export async function runInvestigation(env, db, input = {}) {
   try {
     if (type === "domain") await investigateDomain(target, add);
     else if (type === "username") await investigateUsername(target, add, env);
+    else if (type === "email") await investigateEmail(target, add, env);
     else await investigateTopic(target, add);
   } catch (e) {
     error = String(e && e.message ? e.message : e).slice(0, 300);

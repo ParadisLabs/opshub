@@ -181,7 +181,7 @@ describe("dashboard", () => {
     const qa = JSON.stringify({ verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] });
     sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
       .run("episode-approved", "trendscope", "AI agents", "approved", "approval", 100, "approved",
-        "https://github.com/ParadisLabs/faceless-studio/actions/runs/123", qa, 100, 100, 100);
+        "https://github.com/ParadisLabs/trendscope-studio/actions/runs/123", qa, 100, 100, 100);
     const body = JSON.stringify({
       job_id: "episode-approved", platform: "youtube",
       channel_key: "youtube-primary", visibility: "private",
@@ -217,7 +217,7 @@ describe("dashboard", () => {
       "content-type": "application/json",
     };
     await app.request("/dashboard/data", { headers }, env);
-    const output = "https://github.com/ParadisLabs/faceless-studio/actions/runs/123";
+    const output = "https://github.com/ParadisLabs/trendscope-studio/actions/runs/123";
     const insert = (id, status, approvedAt, qa) => sqlite.prepare(
       "INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
     ).run(id, "trendscope", id, status, "approval", 100, "test", output, JSON.stringify(qa), approvedAt, 100, 100);
@@ -250,7 +250,7 @@ describe("dashboard", () => {
     await app.request("/dashboard/data", { headers }, env);
     sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
       .run("episode-approved", "trendscope", "AI agents", "approved", "approval", 100, "approved",
-        "https://github.com/ParadisLabs/faceless-studio/actions/runs/123",
+        "https://github.com/ParadisLabs/trendscope-studio/actions/runs/123",
         JSON.stringify({ verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] }), 100, 100, 100);
     const stopped = await app.request("/dashboard/stop", { method: "POST", headers }, env);
     assert.equal(stopped.status, 200);
@@ -273,7 +273,7 @@ describe("dashboard", () => {
     await app.request("/dashboard/data", { headers }, env);
     sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
       .run("episode-approved", "trendscope", "AI agents", "approved", "approval", 100, "approved",
-        "https://github.com/ParadisLabs/faceless-studio/actions/runs/123",
+        "https://github.com/ParadisLabs/trendscope-studio/actions/runs/123",
         JSON.stringify({ verdict: "pass", synthetic: false, publishable: true, blocking_failures: [] }), 100, 100, 100);
     const invalid = await app.request("/dashboard/publish-request", {
       method: "POST", headers,
@@ -307,7 +307,7 @@ describe("dashboard", () => {
     let calls = 0;
     globalThis.fetch = async (url, options) => {
       calls += 1;
-      assert.match(String(url), /raw\.githubusercontent\.com\/ParadisLabs\/business-flip-\/main\/data\/state\.json/);
+      assert.match(String(url), /raw\.githubusercontent\.com\/ParadisLabs\/flip-broker\/main\/data\/state\.json/);
       return new Response(JSON.stringify(state), { status: 200, headers: { "content-type": "application/json" } });
     };
     try {
@@ -432,7 +432,7 @@ describe("dashboard", () => {
       .run("synthetic-1","trendscope","Synthetic fixture","awaiting_approval","approval",100,"fixture","",
         JSON.stringify({verdict:"pass",synthetic:true,publishable:false,blocking_failures:[]}),null,now,now);
     sqlite.prepare("INSERT INTO productions (job_id,studio,topic,status,stage,progress,detail,output,qa,approved_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run("editorial-1","trendscope","Verified editorial video","awaiting_approval","approval",100,"real QA","https://github.com/ParadisLabs/faceless-studio/actions/runs/123",
+      .run("editorial-1","trendscope","Verified editorial video","awaiting_approval","approval",100,"real QA","https://github.com/ParadisLabs/trendscope-studio/actions/runs/123",
         JSON.stringify({verdict:"pass",synthetic:false,publishable:true,blocking_failures:[]}),null,now,now);
 
     const blocked = await app.request("/dashboard/jobs/synthetic-1/approve", {method:"POST",headers}, env);
@@ -517,7 +517,7 @@ describe("dashboard", () => {
       const target = String(url);
       calls.push({ target, method: options.method || "GET" });
       if (target.endsWith("/actions/runs/123")) {
-        return new Response(JSON.stringify({ status: "in_progress", repository: { full_name: "ParadisLabs/faceless-studio" } }), {
+        return new Response(JSON.stringify({ status: "in_progress", repository: { full_name: "ParadisLabs/trendscope-studio" } }), {
           status: 200, headers: { "content-type": "application/json" },
         });
       }
@@ -525,7 +525,7 @@ describe("dashboard", () => {
       throw new Error("unexpected GitHub request: " + target);
     };
     try {
-      const response = await app.request("/dashboard/workflows/faceless-studio/123/cancel", { method: "POST", headers }, env);
+      const response = await app.request("/dashboard/workflows/trendscope-studio/123/cancel", { method: "POST", headers }, env);
       assert.equal(response.status, 202);
       const data = await response.json();
       assert.equal(data.ok, true);
@@ -561,7 +561,7 @@ describe("dashboard", () => {
     let calls = 0;
     globalThis.fetch = async () => { calls++; throw new Error("GitHub must not be called while global stop is active"); };
     try {
-      const response = await app.request("/dashboard/workflows/faceless-studio/123/retry", { method: "POST", headers }, env);
+      const response = await app.request("/dashboard/workflows/trendscope-studio/123/retry", { method: "POST", headers }, env);
       assert.equal(response.status, 423);
       assert.equal(calls, 0);
     } finally {
@@ -585,7 +585,7 @@ describe("dashboard", () => {
         return new Response(JSON.stringify({
           status: "completed",
           conclusion: "failure",
-          repository: { full_name: "ParadisLabs/faceless-studio" },
+          repository: { full_name: "ParadisLabs/trendscope-studio" },
         }), { status: 200, headers: { "content-type": "application/json" } });
       }
       if (target.endsWith("/actions/runs/321/rerun-failed-jobs") && options.method === "POST") {
@@ -594,7 +594,7 @@ describe("dashboard", () => {
       throw new Error("unexpected GitHub request: " + target);
     };
     try {
-      const response = await app.request("/dashboard/workflows/faceless-studio/321/retry", { method: "POST", headers }, env);
+      const response = await app.request("/dashboard/workflows/trendscope-studio/321/retry", { method: "POST", headers }, env);
       assert.equal(response.status, 202);
       assert.equal((await response.json()).ok, true);
       assert.equal(calls.length, 2);

@@ -593,3 +593,74 @@ export async function loadLayer(layerId, { env = {}, bounds = null } = {}) {
   if (id === "quakes") return cached("quakes", CACHE_TTL_S, quakes);
   return cached("satellites", SATELLITE_TTL_S, satellites);
 }
+
+/**
+ * Place context for the map explorer: nearby Wikipedia articles and Wikimedia
+ * Commons photographs (keyless, CC-licensed with attribution), plus links to
+ * independent street-level and drone searches. Nothing is copied from a
+ * restricted service; images keep their source page and licence text.
+ */
+export async function placeDetails({ lat, lon, name = "", fetchImpl = fetch } = {}) {
+  const latitude = Number(lat);
+  const longitude = Number(lon);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+    return { ok: false, error: "valid lat and lon are required" };
+  }
+  const label = String(name || "").slice(0, 160);
+  const coord = latitude.toFixed(5) + "|" + longitude.toFixed(5);
+  const wikiUrl = "https://en.wikipedia.org/w/api.php?action=query&format=json&list=geosearch&gscoord=" + coord + "&gsradius=10000&gslimit=6";
+  const commonsUrl = "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=geosearch&ggscoord=" + coord +
+    "&ggsradius=10000&ggslimit=10&ggsnamespace=6&prop=imageinfo&iiprop=url%7Cextmetadata&iiurlwidth=480";
+  const [wikiRes, commonsRes] = await Promise.allSettled([
+    getJson(wikiUrl, 10000),
+    getJson(commonsUrl, 10000),
+  ]);
+  const articles = [];
+  if (wikiRes.status === "fulfilled") {
+    for (const row of (wikiRes.value.query?.geosearch || []).slice(0, 6)) {
+      articles.push({
+        title: String(row.title || ""),
+        distance_m: Number(row.dist) || null,
+        url: "https://en.wikipedia.org/wiki/" + encodeURIComponent(String(row.title || "").replace(/ /g, "_")),
+      });
+    }
+  }
+  const images = [];
+  if (commonsRes.status === "fulfilled") {
+    const pages = commonsRes.value.query?.pages || {};
+    for (const page of Object.values(pages)) {
+      const info = (page.imageinfo || [])[0];
+      if (!info) continue;
+      const meta = info.extmetadata || {};
+      const clean = (v) => String(v || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+      images.push({
+        title: String(page.title || "").replace(/^File:/, ""),
+        thumb: info.thumburl || info.url || "",
+        url: info.descriptionurl || info.url || "",
+        license: clean(meta.LicenseShortName?.value) || "see source page",
+        artist: clean(meta.Artist?.value).slice(0, 120),
+        source: "Wikimedia Commons",
+      });
+    }
+  }
+  const q = label || (latitude.toFixed(3) + "," + longitude.toFixed(3));
+  const links = [
+    { id: "street_view", label: "Street View (Google Maps, opens in a new tab)", url: `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${latitude},${longitude}` },
+    { id: "mapillary", label: "Street-level photos (Mapillary)", url: `https://www.mapillary.com/app/?lat=${latitude}&lng=${longitude}&z=17` },
+    { id: "commons_drone", label: "Drone / aerial video search (Wikimedia Commons)", url: "https://commons.wikimedia.org/w/index.php?search=" + encodeURIComponent(q + " drone video") + "&title=Special:MediaSearch&type=video" },
+    { id: "youtube_drone", label: "Drone footage search (YouTube)", url: "https://www.youtube.com/results?search_query=" + encodeURIComponent(q + " drone footage") },
+    { id: "osm", label: "OpenStreetMap object page", url: "https://www.openstreetmap.org/#map=17/" + latitude.toFixed(5) + "/" + longitude.toFixed(5) },
+  ];
+  return {
+    ok: true,
+    label: q,
+    lat: latitude,
+    lon: longitude,
+    provider: "Wikipedia GeoSearch + Wikimedia Commons GeoSearch (keyless)",
+    articles,
+    images: images.slice(0, 10),
+    links,
+    note: "Photographs come from Wikimedia Commons with their source page and licence. Street View, Mapillary and drone searches open the provider's own page; no feed is scraped and no location is estimated.",
+    fetched_at: nowSec(),
+  };
+}

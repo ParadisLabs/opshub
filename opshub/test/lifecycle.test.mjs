@@ -59,12 +59,12 @@ async function freshEnv() {
 
 describe("lifecycle registry", () => {
   test("covers every dispatchable project and maps studios", () => {
-    for (const repo of ["opshub", "faceless-studio", "faceless-turkce-studio",
-      "deep-history-studio", "icc-engine", "business-flip-", "rwanda-crypto-access-platform"]) {
+    for (const repo of ["opshub", "trendscope-studio", "turkish-true-crime-studio",
+      "deep-history-studio", "icc-engine", "flip-broker", "rwanda-crypto-access-platform"]) {
       assert.ok(projectForRepo(repo), "missing project for " + repo);
     }
-    assert.equal(projectForStudio("trendscope").id, "faceless-studio");
-    assert.equal(projectForStudio("true-crime").id, "faceless-turkce-studio");
+    assert.equal(projectForStudio("trendscope").id, "trendscope-studio");
+    assert.equal(projectForStudio("true-crime").id, "turkish-true-crime-studio");
     assert.equal(projectForStudio("deep-history").id, "deep-history-studio");
     assert.equal(PROJECTS.length, 7);
   });
@@ -92,7 +92,7 @@ describe("lifecycle registry", () => {
       jobs: [
         { job_id: "a", service: "icc-engine", status: "running", updated_at: now - 10 },
         { job_id: "b", service: "icc-engine", status: "running", updated_at: now - STALE_AFTER_S - 5 },
-        { job_id: "c", service: "business-flip-", status: "failed", updated_at: now - 10 },
+        { job_id: "c", service: "flip-broker", status: "failed", updated_at: now - 10 },
       ],
       productions: [
         { job_id: "p1", studio: "trendscope", status: "quality_review", updated_at: now - 10 },
@@ -104,7 +104,7 @@ describe("lifecycle registry", () => {
     assert.equal(icc.blocked, true);
     assert.equal(icc.active_jobs, 1);
     assert.deepEqual(icc.stale_jobs.map((j) => j.job_id), ["b"]);
-    const studio = view.projects.find((p) => p.id === "faceless-studio");
+    const studio = view.projects.find((p) => p.id === "trendscope-studio");
     assert.equal(studio.active_jobs, 1);
     const summary = lifecycleSummary(view);
     assert.equal(summary.total, 7);
@@ -186,7 +186,7 @@ describe("lifecycle routes", () => {
 
   test("stopped studio blocks produce and resume restores it without starting work", async () => {
     const { env } = await freshEnv();
-    const stop = await app.request("/dashboard/lifecycle/faceless-studio", {
+    const stop = await app.request("/dashboard/lifecycle/trendscope-studio", {
       method: "POST", headers: HEADERS, body: JSON.stringify({ action: "stop" }),
     }, env);
     assert.equal(stop.status, 200);
@@ -197,10 +197,10 @@ describe("lifecycle routes", () => {
     }, env);
     assert.equal(blocked.status, 423);
     const payload = await blocked.json();
-    assert.equal(payload.project, "faceless-studio");
+    assert.equal(payload.project, "trendscope-studio");
     assert.equal(payload.state, "stopped");
 
-    const resume = await app.request("/dashboard/lifecycle/faceless-studio", {
+    const resume = await app.request("/dashboard/lifecycle/trendscope-studio", {
       method: "POST", headers: HEADERS, body: JSON.stringify({ action: "resume" }),
     }, env);
     assert.equal(resume.status, 200);
@@ -223,7 +223,7 @@ describe("lifecycle routes", () => {
     const icc = view.projects.find((p) => p.id === "icc-engine");
     assert.deepEqual(icc.stale_jobs.map((j) => j.job_id), ["stale-run"]);
     assert.equal(icc.active_jobs, 1);
-    const studioRow = view.projects.find((p) => p.id === "faceless-studio");
+    const studioRow = view.projects.find((p) => p.id === "trendscope-studio");
     assert.deepEqual(studioRow.stale_jobs.map((j) => j.job_id), ["stale-production"]);
     assert.equal(view.summary.stale, 2);
 

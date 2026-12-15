@@ -245,7 +245,7 @@ describe("telegram /run all: independent jobs and failure isolation", () => {
     const calls = [];
     globalThis.fetch = async (url) => {
       calls.push(String(url));
-      if (String(url).includes("faceless-turkce-studio")) {
+      if (String(url).includes("turkish-true-crime-studio")) {
         throw new Error("simulated github outage");
       }
       return { ok: true, status: 204, json: async () => ({}) };
@@ -274,9 +274,9 @@ describe("telegram /run all: independent jobs and failure isolation", () => {
     assert.equal(new Set(rows.map((r) => r.job_id)).size, 3, "job ids must be unique");
     assert.deepEqual(rows.map((r) => r.studio), ["deep-history", "trendscope", "true-crime"]);
     assert.deepEqual(rows.map((r) => r.status), ["dispatched", "dispatched", "failed"]);
-    assert.equal(calls.filter((u) => u.includes("faceless-turkce-studio")).length, 3, "transient failures retry exactly three times");
+    assert.equal(calls.filter((u) => u.includes("turkish-true-crime-studio")).length, 3, "transient failures retry exactly three times");
     assert.ok(calls.some((u) => u.includes("icc-engine")));
-    assert.ok(calls.some((u) => u.includes("business-flip-")));
+    assert.ok(calls.some((u) => u.includes("flip-broker")));
   });
 
   test("an unknown studio is refused without creating a job", async () => {
@@ -347,7 +347,7 @@ describe("telegram /run all: independent jobs and failure isolation", () => {
     assert.match(flip, /flip: dispatched/);
     assert.match(benji, /benji: unavailable/);
     assert.equal(calls.filter((u) => u.includes("icc-engine")).length, 1);
-    assert.equal(calls.filter((u) => u.includes("business-flip-")).length, 1);
+    assert.equal(calls.filter((u) => u.includes("flip-broker")).length, 1);
     const engineJobs = sqlite.prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'repository_dispatch'").get().n;
     assert.equal(engineJobs, 2);
   });

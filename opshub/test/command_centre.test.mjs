@@ -41,9 +41,9 @@ describe("notifications", () => {
     const warm = await app.request("/dashboard/notifications", { headers: AUTH }, env);
     assert.equal(warm.status, 200);
     sqlite.prepare("INSERT INTO jobs (job_id, service, kind, status, detail, created_at, updated_at) VALUES (?,?,?,?,?,?,?)")
-      .run("job-1", "faceless-studio", "opshub.synthetic_test", "failed", "render failed", 100, 100);
+      .run("job-1", "trendscope-studio", "opshub.synthetic_test", "failed", "render failed", 100, 100);
     sqlite.prepare("INSERT INTO jobs (job_id, service, kind, status, detail, created_at, updated_at) VALUES (?,?,?,?,?,?,?)")
-      .run("job-2", "business-flip-", "opshub.flip", "success", "ok", 101, 101);
+      .run("job-2", "flip-broker", "opshub.flip", "success", "ok", 101, 101);
     sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
       .run("ep-1", "deep-history", "Rome", "awaiting_approval", "qa", 90, "needs review", 102, 102);
 
@@ -52,7 +52,7 @@ describe("notifications", () => {
     const one = await first.json();
     assert.equal(one.notifications.length, 2, "only real failed/awaiting records become notifications");
     assert.equal(one.unread, 2);
-    assert.ok(one.notifications.some((n) => n.type === "job.failed" && n.source === "faceless-studio"));
+    assert.ok(one.notifications.some((n) => n.type === "job.failed" && n.source === "trendscope-studio"));
     assert.ok(one.notifications.some((n) => n.type === "production.awaiting_approval"));
     assert.ok(one.notifications.every((n) => n.read === false));
 
@@ -258,7 +258,7 @@ describe("workspace notification routing", () => {
 
     const insertJob = sqlite.prepare("INSERT INTO jobs (job_id, service, kind, status, detail, created_at, updated_at) VALUES (?,?,?,?,?,?,?)");
     insertJob.run("job-fail", "deep-history-studio", "opshub.synthetic_smoke", "failed", "dispatch rejected", 400, 400);
-    insertJob.run("job-ok", "business-flip-", "opshub.flip", "success", "ok", 401, 401);
+    insertJob.run("job-ok", "flip-broker", "opshub.flip", "success", "ok", 401, 401);
 
     const insertProduction = sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)");
     insertProduction.run("ep-en", "trendscope", "Ocean energy", "awaiting_approval", "qa", 90, "awaiting review", 402, 402);
@@ -351,7 +351,7 @@ describe("workspace notification routing", () => {
     const sqlite = new DatabaseSync(":memory:");
     sqlite.exec("CREATE TABLE notifications (id TEXT PRIMARY KEY, dedup_key TEXT NOT NULL UNIQUE, type TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'info', source TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, ref TEXT, link TEXT, action_required INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, read_at INTEGER)");
     sqlite.prepare("INSERT INTO notifications (id, dedup_key, type, source, title, created_at) VALUES (?,?,?,?,?,?)")
-      .run("old-1", "job:old-1:failed", "job.failed", "faceless-studio", "Old failed job", 500);
+      .run("old-1", "job:old-1:failed", "job.failed", "trendscope-studio", "Old failed job", 500);
 
     const file = fs.readFileSync(new URL("../migrations/0001_notification_workspace.sql", import.meta.url), "utf8");
     const statements = file

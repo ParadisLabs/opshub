@@ -111,32 +111,32 @@ describe("telegram dispatch honours per-project intent", () => {
 
   test("a paused studio is refused and nothing is dispatched", async () => {
     const { env } = freshEnv();
-    await setIntent(env, "faceless-studio", "pause");
+    await setIntent(env, "trendscope-studio", "pause");
     const res = await telegram(env, "/run trendscope");
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.match(String(body.reply), /blocked/i);
     assert.match(String(body.reply), /paused/i);
-    assert.equal(calls.filter((c) => c.url.includes("faceless-studio/dispatches")).length, 0);
+    assert.equal(calls.filter((c) => c.url.includes("trendscope-studio/dispatches")).length, 0);
   });
 
   test("resuming the project allows the dispatch again", async () => {
     const { env } = freshEnv();
-    await setIntent(env, "faceless-studio", "pause");
-    await setIntent(env, "faceless-studio", "resume");
+    await setIntent(env, "trendscope-studio", "pause");
+    await setIntent(env, "trendscope-studio", "resume");
     const res = await telegram(env, "/run trendscope");
     const body = await res.json();
     assert.doesNotMatch(String(body.reply), /blocked/i);
-    assert.equal(calls.filter((c) => c.url.includes("faceless-studio/dispatches")).length, 1);
+    assert.equal(calls.filter((c) => c.url.includes("trendscope-studio/dispatches")).length, 1);
   });
 
   test("/sync flip respects the Flip project intent", async () => {
     const { env } = freshEnv();
-    await setIntent(env, "business-flip-", "stop");
+    await setIntent(env, "flip-broker", "stop");
     const res = await telegram(env, "/sync flip");
     const body = await res.json();
     assert.match(String(body.reply), /blocked/i);
-    assert.equal(calls.filter((c) => c.url.includes("business-flip-/dispatches")).length, 0);
+    assert.equal(calls.filter((c) => c.url.includes("flip-broker/dispatches")).length, 0);
   });
 });
 
@@ -213,7 +213,7 @@ describe("ingest route uses the timestamped window", () => {
 
   test("fresh signed event is stored once; a stale replay is refused", async () => {
     const { env } = freshEnv();
-    const raw = JSON.stringify({ event_id: "e-1", type: "studio.ready", repo: "faceless-studio" });
+    const raw = JSON.stringify({ event_id: "e-1", type: "studio.ready", repo: "trendscope-studio" });
     const now = Math.floor(Date.now() / 1000);
 
     const fresh = await app.request(
@@ -289,8 +289,8 @@ describe("durable rate limits", () => {
 
 describe("connection readiness is consumed by projects", () => {
   test("every declared consumer is a registered project id", () => {
-    const ids = new Set(["opshub", "faceless-studio", "faceless-turkce-studio", "deep-history-studio",
-      "icc-engine", "business-flip-", "rwanda-crypto-access-platform"]);
+    const ids = new Set(["opshub", "trendscope-studio", "turkish-true-crime-studio", "deep-history-studio",
+      "icc-engine", "flip-broker", "rwanda-crypto-access-platform"]);
     for (const [provider, consumers] of Object.entries(PROVIDER_CONSUMERS)) {
       assert.ok(providerById(provider), "unknown provider in consumer map: " + provider);
       assert.ok(consumers.length > 0, "no consumer for " + provider);
@@ -299,16 +299,16 @@ describe("connection readiness is consumed by projects", () => {
   });
 
   test("a studio is only ready when its required and any-of providers are verified", () => {
-    const none = projectConnectionReadiness("faceless-studio", []);
+    const none = projectConnectionReadiness("trendscope-studio", []);
     assert.equal(none.ready, false);
     assert.deepEqual(none.required_missing, ["github-actions"]);
     assert.deepEqual(none.any_of_missing, [["groq", "gemini"]]);
 
-    const partial = projectConnectionReadiness("faceless-studio", ["github-actions", "groq"]);
+    const partial = projectConnectionReadiness("trendscope-studio", ["github-actions", "groq"]);
     assert.equal(partial.ready, true);
     assert.equal(partial.publishing_ready, false);
 
-    const publish = projectConnectionReadiness("faceless-studio", [
+    const publish = projectConnectionReadiness("trendscope-studio", [
       "github-actions", "gemini", "google-youtube", "tiktok", "meta", "postiz",
     ]);
     assert.equal(publish.publishing_ready, true);
@@ -324,10 +324,10 @@ describe("connection readiness is consumed by projects", () => {
     assert.ok(ids.includes("open-meteo"));
     const youtube = body.providers.find((p) => p.id === "google-youtube");
     assert.deepEqual(youtube.consumers, PROVIDER_CONSUMERS["google-youtube"]);
-    const studio = body.projects.find((p) => p.id === "faceless-studio");
+    const studio = body.projects.find((p) => p.id === "trendscope-studio");
     assert.equal(studio.ready, false);
     assert.ok(studio.required_missing.includes("github-actions"));
-    assert.ok(body.summary.projects_incomplete.includes("faceless-studio"));
+    assert.ok(body.summary.projects_incomplete.includes("trendscope-studio"));
   });
 
   test("keyless Open-Meteo needs no secret and verifies with a live call", async () => {

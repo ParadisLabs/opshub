@@ -1,6 +1,6 @@
 [submodule "business-flip-"]
 	path = business-flip-
-	url = https://github.com/ParadisLabs/business-flip-.git
+	url = https://github.com/ParadisLabs/flip-broker.git
 	branch = main
 [submodule "deep-history-studio"]
 	path = deep-history-studio
@@ -8,11 +8,11 @@
 	branch = main
 [submodule "faceless-studio"]
 	path = faceless-studio
-	url = https://github.com/ParadisLabs/faceless-studio.git
+	url = https://github.com/ParadisLabs/trendscope-studio.git
 	branch = main
 [submodule "faceless-turkce-studio"]
 	path = faceless-turkce-studio
-	url = https://github.com/ParadisLabs/faceless-turkce-studio.git
+	url = https://github.com/ParadisLabs/turkish-true-crime-studio.git
 	branch = main
 [submodule "icc-engine"]
 	path = icc-engine

@@ -17,11 +17,11 @@ export const PROJECT_STATES = ["running", "paused", "stopped"];
 // Role of each project in the fleet (operator-facing, shown in the dashboard).
 export const PROJECTS = [
   { id: "opshub", label: "OpsHub control plane", role: "Operator command centre and provider connections", repo: "opshub", kind: "platform" },
-  { id: "faceless-studio", label: "English Faceless · trends & general interest", role: "Trends and general-interest shorts", repo: "faceless-studio", kind: "studio" },
-  { id: "faceless-turkce-studio", label: "Turkish Studio · true crime", role: "Turkish true-crime / documentary storytelling", repo: "faceless-turkce-studio", kind: "studio" },
-  { id: "deep-history-studio", label: "Deep History · historical storytelling", role: "Historical documentary storytelling", repo: "deep-history-studio", kind: "studio" },
+  { id: "trendscope-studio", label: "TrendScope Studio · English trends & internet culture", role: "Trends and general-interest shorts", repo: "trendscope-studio", kind: "studio" },
+  { id: "turkish-true-crime-studio", label: "Turkish True Crime Studio", role: "Turkish true-crime / documentary storytelling", repo: "turkish-true-crime-studio", kind: "studio" },
+  { id: "deep-history-studio", label: "Deep History Studio · historical storytelling", role: "Historical documentary storytelling", repo: "deep-history-studio", kind: "studio" },
   { id: "icc-engine", label: "ICC engine · research/shadow/paper only", role: "Research, shadow and paper trading only — no live orders", repo: "icc-engine", kind: "engine" },
-  { id: "business-flip-", label: "Business Flip · electronics & vehicles", role: "Deal discovery; approval required before any purchase or seller contact", repo: "business-flip-", kind: "engine" },
+  { id: "flip-broker", label: "Flip Broker · deal discovery", role: "Deal discovery; approval required before any purchase or seller contact", repo: "flip-broker", kind: "engine" },
   { id: "rwanda-crypto-access-platform", label: "Rwanda Crypto Access · simulation", role: "Simulation only — no custody, deposits or withdrawals", repo: "rwanda-crypto-access-platform", kind: "platform" },
 ];
 
@@ -32,12 +32,12 @@ export const PROJECTS = [
 // report a project's missing capabilities instead of assuming a connection.
 export const PROJECT_CONNECTIONS = {
   opshub: { required: ["github-actions"], any_of: [["cloudflare"], ["open-meteo"]] },
-  "faceless-studio": {
+  "trendscope-studio": {
     required: ["github-actions"],
     any_of: [["groq", "gemini"]],
     publish: ["google-youtube", "tiktok", "meta", "postiz"],
   },
-  "faceless-turkce-studio": {
+  "turkish-true-crime-studio": {
     required: ["github-actions"],
     any_of: [["groq", "gemini"]],
     publish: ["google-youtube", "tiktok", "meta", "postiz"],
@@ -48,7 +48,7 @@ export const PROJECT_CONNECTIONS = {
     publish: ["google-youtube", "tiktok", "meta", "postiz"],
   },
   "icc-engine": { required: ["github-actions"], any_of: [["oanda"]] },
-  "business-flip-": { required: ["github-actions"], any_of: [["business-flip"]] },
+  "flip-broker": { required: ["github-actions"], any_of: [["business-flip"]] },
   "rwanda-crypto-access-platform": { required: [], any_of: [["render"], ["rwanda-hosting"]] },
 };
 
@@ -89,8 +89,8 @@ export function connectionReadiness(verifiedIds = []) {
 
 // Studio identifiers used by the production contract map onto their projects.
 export const STUDIO_PROJECT = {
-  trendscope: "faceless-studio",
-  "true-crime": "faceless-turkce-studio",
+  trendscope: "trendscope-studio",
+  "true-crime": "turkish-true-crime-studio",
   "deep-history": "deep-history-studio",
 };
 

@@ -30,7 +30,7 @@ test("production deployment runs real Chromium UI smoke checks", () => {
   const dashboard = readFileSync(dashboardPath, "utf8");
   assert.match(workflow, /npm install --no-save playwright/);
   assert.match(workflow, /node scripts\/verify-dashboard\.mjs/);
-  assert.match(dashboard, /business-flip-search-form/);
+  assert.match(dashboard, /flip-brokersearch-form/);
   assert.match(dashboard, /icc-signal-opens-chart-and-tracking-controls/);
   assert.match(dashboard, /icc-paper-tracking-data/);
 });
