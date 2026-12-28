@@ -172,12 +172,10 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
     var host=byId("engines");host.textContent="";
     var permissions=(data.access&&data.access.permissions)||[];
     byId("engines-note").textContent=permissions.length?("You can open "+permissions.length+" engine(s). Other engines are hidden."):"No engines are assigned to your account yet. Ask the owner to grant access.";
-    var viewMap={icc:"icc",trades:"icc",business_flip:"flip",faceless_studio:"studio-en",faceless_turkce:"studio-tr",deep_history:"studio-dh",osint:"osint",infrastructure:"jobs",market:"overview",news:"overview"};
-    permissions.forEach(function(perm){
-      var card=node("div","engine");
-      card.style.cursor="pointer";
-      var targetView=viewMap[perm.engine_id]||"overview";
-      var targetUrl="/dashboard#"+targetView;
+          permissions.forEach(function(perm){
+        var card=node("div","engine");
+        card.style.cursor="pointer";
+        var targetUrl="/user/engine/"+encodeURIComponent(perm.engine_id);
       card.addEventListener("click",function(){window.open(targetUrl,"_blank","noopener");});
       var head=node("div","engine-head");
       var title=document.createElement("a");title.href=targetUrl;title.textContent=perm.engine_label||perm.engine_id;title.className="engine-title";title.style.cssText="color:inherit;text-decoration:none";title.target="_blank";title.rel="noopener";head.appendChild(title);

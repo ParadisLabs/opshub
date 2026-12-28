@@ -39,6 +39,7 @@ import {
 import { dashboardHtml } from "./dashboard.js";
 import { dashboardAccessMiddleware, filterSnapshotForActor, registerUserRoutes } from "./users.js";
 import { userDashboardPage } from "./user_dashboard.js";
+import { scopedEnginePage } from "./scoped_engine.js";
 import { verifyProviders, healthSnapshot, complete as aiComplete } from "./ai.js";
 import { runResearch, listResearch, browserRuntimeStatus, normaliseProject } from "./research.js";
 import {
@@ -6366,6 +6367,7 @@ registerUserRoutes(app, {
   rateLimitKey,
   buildSnapshot: buildDashboardSnapshot,
   userDashboardPage: () => userDashboardPage(VERSION),
+  scopedEnginePage: (view) => scopedEnginePage(view, VERSION),
 });
 
 // Manual, admin-only retention. Dry-run by default; approved jobs are preserved.

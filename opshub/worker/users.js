@@ -734,7 +734,8 @@ export async function actorFromRequest(ctx) {
 
 // Route table for secondary users. Anything not listed here is owner-only.
 const USER_ROUTES = [
-  { access: "public", methods: ["GET"], pattern: /^\/dashboard$/ },
+  // The owner dashboard shell (/dashboard) is owner-only: secondary users never
+  // receive it. They use /user (personal dashboard) and /user/engine/:view.
   { access: "public", methods: ["GET"], pattern: /^\/dashboard\/data$/ },
   { access: "public", methods: ["GET"], pattern: /^\/dashboard\/weather$/ },
 
@@ -1180,7 +1181,7 @@ async function readJson(ctx) {
 }
 
 export function registerUserRoutes(app, deps = {}) {
-  const { takeLimit, rateLimitKey, buildSnapshot, userDashboardPage } = deps;
+  const { takeLimit, rateLimitKey, buildSnapshot, userDashboardPage, scopedEnginePage } = deps;
   const limiter = typeof takeLimit === "function" ? takeLimit : null;
 
   async function limitLogin(ctx, username) {
@@ -1197,6 +1198,25 @@ export function registerUserRoutes(app, deps = {}) {
     }
     return null;
   }
+
+  // ---- Scoped engine views (secondary users only, no owner shell) ----------
+
+  app.get("/user/engine/:view", async (ctx) => {
+    const view = String(ctx.req.param("view") || "").toLowerCase();
+    if (!/^[a-z0-9_-]{1,32}$/.test(view)) return ctx.json({ error: "unknown engine view" }, 404);
+    const page = scopedEnginePage ? scopedEnginePage(view, "3.9.3") : "";
+    if (!page) return ctx.json({ error: "scoped view unavailable" }, 503);
+    return new Response(page, {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        "permissions-policy": "camera=(), microphone=(), geolocation=()",
+      },
+    });
+  });
 
   // ---- Secondary dashboard entry point -------------------------------------
 
