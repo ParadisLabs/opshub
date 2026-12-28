@@ -172,16 +172,22 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
     var host=byId("engines");host.textContent="";
     var permissions=(data.access&&data.access.permissions)||[];
     byId("engines-note").textContent=permissions.length?("You can open "+permissions.length+" engine(s). Other engines are hidden."):"No engines are assigned to your account yet. Ask the owner to grant access.";
+    var viewMap={icc:"icc",trades:"icc",business_flip:"flip",faceless_studio:"studio-en",faceless_turkce:"studio-tr",deep_history:"studio-dh",osint:"osint",infrastructure:"jobs",market:"overview",news:"overview"};
     permissions.forEach(function(perm){
       var card=node("div","engine");
+      card.style.cursor="pointer";
+      var targetView=viewMap[perm.engine_id]||"overview";
+      var targetUrl="/dashboard#"+targetView;
+      card.addEventListener("click",function(){window.open(targetUrl,"_blank","noopener");});
       var head=node("div","engine-head");
-      var title=node("div","engine-title",perm.engine_label||perm.engine_id);head.appendChild(title);
+      var title=document.createElement("a");title.href=targetUrl;title.textContent=perm.engine_label||perm.engine_id;title.className="engine-title";title.style.cssText="color:inherit;text-decoration:none";title.target="_blank";title.rel="noopener";head.appendChild(title);
       head.appendChild(node("span","pill "+(perm.can_write?"warn":"good"),perm.can_write?"Approved actions":"Read-only"));
       card.appendChild(head);
       if(perm.description)card.appendChild(node("div","small",perm.description));
       card.appendChild(node("div","small",engineStatus(perm,data)));
       if(perm.read){var caps=node("div","caps");var r=document.createElement("strong");r.textContent="You can read: ";caps.appendChild(r);caps.appendChild(document.createTextNode(perm.read));card.appendChild(caps);}
       if(perm.can_write&&perm.approved){var caps2=node("div","caps");var w=document.createElement("strong");w.textContent="You can do: ";caps2.appendChild(w);caps2.appendChild(document.createTextNode(perm.approved));card.appendChild(caps2);}else{card.appendChild(node("div","foot","View only. Write actions are refused by the server."));}
+      var openLink=document.createElement("a");openLink.href=targetUrl;openLink.textContent="Open engine view ↗";openLink.style.cssText="display:inline-block;margin-top:8px;font-size:12px;color:var(--blue);text-decoration:none";      openLink.target="_blank";openLink.rel="noopener";card.appendChild(openLink);
       host.appendChild(card);
     });
   }

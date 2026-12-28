@@ -734,6 +734,7 @@ export async function actorFromRequest(ctx) {
 
 // Route table for secondary users. Anything not listed here is owner-only.
 const USER_ROUTES = [
+  { access: "public", methods: ["GET"], pattern: /^\/dashboard$/ },
   { access: "public", methods: ["GET"], pattern: /^\/dashboard\/data$/ },
   { access: "public", methods: ["GET"], pattern: /^\/dashboard\/weather$/ },
 
