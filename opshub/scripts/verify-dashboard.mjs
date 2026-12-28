@@ -242,11 +242,24 @@ for (const [name, viewport] of VIEWPORTS) {
         detail: "Not exercised: production has no stored paper plan.",
       });
     } else {
+      // Paper plans auto-load tracking only while open. When every plan is
+      // closed, press "Refresh live" on the first row so the provider tracking
+      // endpoint is still exercised instead of waiting on text that never comes.
+      const paperHasTracking = async () => {
+        const value = String((await page.locator("#paper-trades").textContent()) || "");
+        return /Current price|Tracking unavailable|unavailable/i.test(value);
+      };
+      if (!(await paperHasTracking())) {
+        const refresh = page.locator("#paper-trades button").filter({ hasText: "Refresh live" }).first();
+        if ((await refresh.count()) > 0) {
+          await refresh.click().catch(() => {});
+        }
+      }
       await page.waitForFunction(() => {
         const el = document.querySelector("#paper-trades");
         const value = el ? el.textContent || "" : "";
         return value.includes("Current price") || value.includes("Tracking unavailable") || value.includes("unavailable");
-      }, { timeout: 20000 }).catch(() => {});
+      }, { timeout: 30000 }).catch(() => {});
       const updatedPaperText = String((await page.locator("#paper-trades").textContent()) || "").trim();
       record({
         viewport: name,
