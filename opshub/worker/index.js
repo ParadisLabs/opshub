@@ -842,6 +842,24 @@ async function _ensureTables(db) {
   // ICC signals: the dashboard copy of every setup the engine already sent to
   // Telegram. Additive; an environment without rows simply shows none.
   await ensureSignalTables(db);
+  // Secondary-user trade notices: a user flags a signal for the owner to review.
+  // Additive; an environment without rows simply shows none.
+  await db.prepare(`CREATE TABLE IF NOT EXISTS icc_trade_notices (
+     id TEXT PRIMARY KEY,
+     signal_id TEXT,
+     symbol TEXT NOT NULL,
+     timeframe TEXT,
+     direction INTEGER,
+     entry REAL, sl REAL, tp REAL,
+     note TEXT,
+     submitted_by TEXT NOT NULL,
+     submitted_at INTEGER NOT NULL,
+     status TEXT NOT NULL DEFAULT 'pending',
+     reviewed_by TEXT,
+     reviewed_at INTEGER,
+     review_note TEXT
+   )`).run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_icc_trade_notices_status ON icc_trade_notices(status, submitted_at DESC)").run();
   // Signal outcomes, outcome history and imported fills: additive tables, so a
   // database that predates them simply starts empty.
   await ensureOutcomeTables(db);
@@ -5078,6 +5096,81 @@ app.get("/dashboard/icc/instruments/:symbol", async (ctx) => {
   }
   const result = await probeInstrument(symbol, interval);
   return ctx.json(result, result.ok ? 200 : result.error === "unsupported_symbol" ? 404 : 502);
+});
+
+// ---------------- ICC trade notices ----------------
+// A secondary user can flag a pending ICC signal for the owner to review.
+// The owner then marks it "taken" or "skipped". No live order is sent.
+app.get("/dashboard/icc/notices", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    await ensureTables(ctx.env.DB);
+    const actor = ctx.get("actor");
+    const isOwner = !actor || actor.type === "owner";
+    let sql = "SELECT * FROM icc_trade_notices";
+    const binds = [];
+    if (!isOwner) {
+      sql += " WHERE submitted_by = ?";
+      binds.push(actor.username);
+    }
+    sql += " ORDER BY submitted_at DESC LIMIT 200";
+    const res = await ctx.env.DB.prepare(sql).bind(...binds).all();
+    return ctx.json({ notices: res.results || [] });
+  } catch (e) {
+    return ctx.json({ error: "Notice list failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+app.post("/dashboard/icc/notices", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  try {
+    await ensureTables(ctx.env.DB);
+    const actor = ctx.get("actor");
+    const username = (actor && actor.username) || "user";
+    const signalId = String(body.signal_id || "").trim();
+    if (!signalId) return ctx.json({ error: "signal_id is required" }, 400);
+    const row = await ctx.env.DB.prepare("SELECT signal_id, symbol, timeframe, direction, entry, sl, tp FROM icc_signals WHERE signal_id = ?").bind(signalId).first();
+    if (!row) return ctx.json({ error: "Unknown signal" }, 404);
+    const id = crypto.randomUUID();
+    const now = Math.floor(Date.now() / 1000);
+    await ctx.env.DB.prepare(
+      "INSERT INTO icc_trade_notices (id, signal_id, symbol, timeframe, direction, entry, sl, tp, note, submitted_by, submitted_at, status) VALUES (?,?,?,?,?,?,?,?,?,?,?, 'pending')"
+    ).bind(id, signalId, row.symbol, row.timeframe, row.direction, row.entry, row.sl, row.tp, String(body.note || "").slice(0, 500), username, now).run();
+    return ctx.json({ ok: true, id, status: "pending" }, 201);
+  } catch (e) {
+    return ctx.json({ error: "Notice submit failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+app.patch("/dashboard/icc/notices/:id", async (ctx) => {
+  // Owner-only review: mark a notice taken or skipped.
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const actor = ctx.get("actor");
+  if (actor && actor.type !== "owner") return ctx.json({ error: "owner access is required for this route" }, 403);
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  const status = String(body.status || "").trim().toLowerCase();
+  if (!["taken", "skipped"].includes(status)) return ctx.json({ error: "status must be taken or skipped" }, 400);
+  try {
+    await ensureTables(ctx.env.DB);
+    const id = ctx.req.param("id");
+    const now = Math.floor(Date.now() / 1000);
+    const reviewer = (actor && actor.username) || "operator";
+    await ctx.env.DB.prepare(
+      "UPDATE icc_trade_notices SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ? WHERE id = ?"
+    ).bind(status, reviewer, now, String(body.note || "").slice(0, 500), id).run();
+    return ctx.json({ ok: true, id, status });
+  } catch (e) {
+    return ctx.json({ error: "Notice review failed: " + String(e).slice(0, 160) }, 500);
+  }
 });
 
 // ---------------- ICC watchlist ----------------
