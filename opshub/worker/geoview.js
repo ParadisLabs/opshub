@@ -552,12 +552,48 @@ async function vessels() {
   };
 }
 
+async function issFallback(layer) {
+  let payload;
+  try {
+    payload = await getJson("https://api.wheretheiss.at/v1/satellites/25544", 10000);
+  } catch (e) {
+    return null;
+  }
+  const lat = Number(payload && payload.latitude);
+  const lon = Number(payload && payload.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const alt = Number(payload.altitude);
+  const velKmh = Number(payload.velocity);
+  return {
+    ...emptyLayer(layer, "live"),
+    provider: "wheretheiss.at (ISS live)",
+    source_url: "https://wheretheiss.at/",
+    attribution: "wheretheiss.at live ISS position (keyless)",
+    count: 1,
+    items: [{
+      id: "25544",
+      label: "ISS (ZARYA) · live",
+      lat: Number(lat.toFixed(3)),
+      lon: Number(lon.toFixed(3)),
+      altitude_km: Number.isFinite(alt) ? Number(alt.toFixed(1)) : null,
+      velocity_ms: Number.isFinite(velKmh) ? Number((velKmh / 3.6).toFixed(1)) : null,
+      observed_at: Number(payload.timestamp) || nowSec(),
+      url: "https://www.n2yo.com/?s=25544",
+      provider: "wheretheiss.at",
+    }],
+    note: "CelesTrak did not answer, so this layer shows the live ISS position from wheretheiss.at at " +
+      new Date().toISOString() + ". Only the ISS is shown; no other satellite position is invented.",
+  };
+}
+
 async function satellites() {
   const layer = LAYERS.find((l) => l.id === "satellites");
   let payload;
   try {
-    payload = await getJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json", 12000);
+    payload = await getJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json", 15000);
   } catch (e) {
+    const fallback = await issFallback(layer);
+    if (fallback) return fallback;
     return emptyLayer(layer, "unavailable", { error: String(e.message || e).slice(0, 120) });
   }
   const rows = Array.isArray(payload) ? payload : [];
