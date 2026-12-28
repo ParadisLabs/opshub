@@ -115,19 +115,19 @@ describe("provider layers", () => {
     assert.match(layer.error, /503/);
   });
 
-  test("flights keep only state vectors with a real position", async () => {
+  test("flights keep only aircraft with a real position", async () => {
     globalThis.fetch = respond({
-      time: 1_800_000_000,
-      states: [
-        ["abc123", "TEST1 ", "Greece", 1, 1, 25.5, 35.1, 3000, false, 210, 90, 0, null, 3100],
-        ["def456", "NOPOS ", "Greece", 1, 1, null, null, null, false, null, null],
+      now: 1_800_000_000_000,
+      aircraft: [
+        { hex: "abc123", flight: "TEST1 ", lat: 35.1, lon: 25.5, alt_baro: 30000, gs: 210, track: 90 },
+        { hex: "def456", flight: "NOPOS ", lat: null, lon: null, alt_baro: 10000 },
       ],
     });
-    const layer = await loadLayer("flights", { bounds: { south: 30, west: 20, north: 40, east: 30 } });
+    const layer = await loadLayer("flights", { bounds: { south: 30, west: 20, north: 41, east: 31 } });
     assert.equal(layer.state, "live");
     assert.equal(layer.count, 1);
     assert.equal(layer.items[0].label, "TEST1");
-    assert.equal(layer.items[0].altitude_m, 3000);
+    assert.equal(layer.items[0].altitude_m, 9144);
   });
 
   test("satellites are propagated to a sub-point with an honest note", async () => {
@@ -189,9 +189,8 @@ describe("provider layers", () => {
     assert.equal(layer.items[0].observed_at, 1_800_000_000);
   });
 
-  test("flights fall back to adsb.lol when adsb.fi and OpenSky fail", async () => {
+  test("flights fall back to adsb.lol when adsb.fi fails", async () => {
     globalThis.fetch = async (url) => {
-      if (String(url).includes("opensky")) return { ok: false, status: 429, json: async () => ({}), text: async () => "" };
       if (String(url).includes("adsb.fi")) return { ok: false, status: 503, json: async () => ({}), text: async () => "" };
       return {
         ok: true, status: 200,
@@ -206,6 +205,28 @@ describe("provider layers", () => {
     assert.equal(layer.items[0].label, "RYR1");
     assert.equal(layer.items[0].altitude_m, 9754);
     assert.equal(layer.items[0].observed_at, 1_800_000_000);
+  });
+
+  test("flights retry adsb.lol once after a 429 and then use it", async () => {
+    let calls = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("adsb.fi")) return { ok: false, status: 403, json: async () => ({}), text: async () => "" };
+      if (String(url).includes("adsb.lol")) {
+        calls++;
+        if (calls === 1) return { ok: false, status: 429, json: async () => ({}), text: async () => "" };
+        return {
+          ok: true, status: 200,
+          json: async () => ({ now: 1_800_000_000_000, ac: [{ hex: "4ca777", flight: "RETRY1 ", lat: 35.4, lon: 25.4, alt_baro: 31000, gs: 420, track: 10 }] }),
+          text: async () => "",
+        };
+      }
+      return { ok: false, status: 429, json: async () => ({}), text: async () => "" };
+    };
+    const layer = await loadLayer("flights", { bounds: { south: 30, west: 20, north: 40, east: 31 } });
+    assert.equal(layer.state, "live");
+    assert.equal(layer.provider, "adsb.lol");
+    assert.equal(layer.count, 1);
+    assert.equal(calls, 2);
   });
 
   test("flights fall back to AvioADSB when adsb.fi and adsb.lol fail", async () => {
@@ -227,11 +248,24 @@ describe("provider layers", () => {
     assert.equal(layer.items[0].altitude_m, 9144);
   });
 
-  test("both aircraft providers failing is unavailable, not empty", async () => {
+  test("every aircraft provider failing is unavailable, not empty", async () => {
     globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => "" });
     const layer = await loadLayer("flights", { bounds: { south: 30, west: 20, north: 40, east: 30 } });
     assert.equal(layer.state, "unavailable");
-    assert.equal(layer.error, "opensky_and_adsblol_failed");
+    assert.equal(layer.error, "aircraft_providers_failed");
+    assert.match(layer.note, /adsb\.fi/);
+  });
+
+  test("flights report empty when a provider answers with no aircraft", async () => {
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("adsb.fi")) return { ok: true, status: 200, json: async () => ({ now: 1_800_000_000_000, aircraft: [] }), text: async () => "" };
+      return { ok: false, status: 429, json: async () => ({}), text: async () => "" };
+    };
+    const layer = await loadLayer("flights", { bounds: { south: 30, west: 20, north: 40, east: 32 } });
+    assert.equal(layer.state, "empty");
+    assert.equal(layer.ok, true);
+    assert.equal(layer.count, 0);
+    assert.match(layer.note, /no aircraft/i);
   });
 
   test("a configured FIRMS key reads the VIIRS CSV and keeps detection fields", async () => {

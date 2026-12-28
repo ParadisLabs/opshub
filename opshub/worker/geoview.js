@@ -25,10 +25,10 @@ export const LAYERS = [
   {
     id: "flights",
     label: "Aircraft",
-    provider: "adsb.fi, adsb.lol, AvioADSB, then OpenSky",
+    provider: "adsb.fi, adsb.lol, then AvioADSB",
     source_url: "https://adsb.fi/",
-    attribution: "adsb.fi open ADS-B data, adsb.lol community feed, AvioADSB community network and OpenSky Network (anonymous)",
-    note: "Live aircraft positions for the requested area from adsb.fi, then adsb.lol, then AvioADSB, then OpenSky. A missing position is left out, not placed on the map.",
+    attribution: "adsb.fi open ADS-B data, adsb.lol community feed and AvioADSB community network",
+    note: "Live aircraft positions near the map centre (up to 250 nm) from adsb.fi, then adsb.lol, then AvioADSB. A missing position is left out, not placed on the map.",
   },
   {
     id: "quakes",
@@ -102,11 +102,14 @@ export function resetGeoCache() {
 
 function cached(key, ttl, loader) {
   const hit = cache.get(key);
-  if (hit && Date.now() / 1000 - hit.at < ttl) {
+  if (hit && Date.now() / 1000 - hit.at < (hit.ttl != null ? hit.ttl : ttl)) {
     return Promise.resolve({ ...hit.value, cached: true });
   }
   return loader().then((value) => {
-    cache.set(key, { at: nowSec(), value });
+    // Keep failures for only 15 s so a provider that recovers is retried
+    // soon, without every page load hitting the provider again.
+    const storeTtl = value && value.state === "unavailable" ? Math.min(ttl, 15) : ttl;
+    cache.set(key, { at: nowSec(), ttl: storeTtl, value });
     return { ...value, cached: false };
   });
 }
@@ -136,78 +139,6 @@ function emptyLayer(layer, state, extra = {}) {
 }
 
 // ---------------------------------------------------------------- flights
-async function flights(bounds) {
-  const layer = LAYERS.find((l) => l.id === "flights");
-  // Open ADS-B aggregators answer fast per area. Try adsb.fi, then adsb.lol,
-  // then the OpenSky anonymous endpoint. A provider that fails never invents
-  // aircraft; the next provider is tried.
-  const area = bounds || { south: -60, west: -180, north: 80, east: 180 };
-  const adsbFi = await adsbFiFallback(area);
-  if (adsbFi && adsbFi.ok) return adsbFi;
-  const adsbFiError = adsbFi && adsbFi.error ? adsbFi.error : "no_aircraft";
-  const adsb = await adsbFallback(area);
-  if (adsb && adsb.ok) return adsb;
-  const adsbError = adsb && adsb.error ? adsb.error : "no_aircraft";
-  const avio = await avioFallback(area);
-  if (avio && avio.ok) return avio;
-  const avioError = avio && avio.error ? avio.error : "no_aircraft";
-  let url = "https://opensky-network.org/api/states/all";
-  {
-    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-    url += `?lamin=${clamp(area.south, -90, 90)}&lomin=${clamp(area.west, -180, 180)}` +
-      `&lamax=${clamp(area.north, -90, 90)}&lomax=${clamp(area.east, -180, 180)}`;
-  }
-  let payload;
-  try {
-    payload = await getJson(url, 9000);
-  } catch (e) {
-    return emptyLayer(layer, "unavailable", {
-      error: "opensky_and_adsblol_failed",
-      note: "No aircraft provider answered (adsb.fi: " + String(adsbFiError).slice(0, 40) +
-        ", adsb.lol: " + String(adsbError).slice(0, 40) +
-        ", AvioADSB: " + String(avioError).slice(0, 40) +
-        ", OpenSky: " + String(e.message || e).slice(0, 40) + "). No aircraft is shown.",
-    });
-  }
-  const rows = Array.isArray(payload && payload.states) ? payload.states : [];
-  const items = [];
-  for (const row of rows) {
-    if (!Array.isArray(row) || row.length < 11) continue;
-    // OpenSky uses null for an unknown position. Number(null) is 0, which
-    // would place an aircraft at the Gulf of Guinea, so null is rejected first.
-    if (row[5] == null || row[6] == null) continue;
-    const lon = Number(row[5]);
-    const lat = Number(row[6]);
-    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
-    items.push({
-      id: String(row[0] || ""),
-      label: String(row[1] || "").trim() || String(row[0] || "unknown"),
-      lat, lon,
-      altitude_m: Number.isFinite(Number(row[7])) ? Number(row[7]) : (Number.isFinite(Number(row[13])) ? Number(row[13]) : null),
-      velocity_ms: Number.isFinite(Number(row[9])) ? Number(row[9]) : null,
-      heading: Number.isFinite(Number(row[10])) ? Number(row[10]) : null,
-      on_ground: row[8] === true,
-      country: String(row[2] || ""),
-      observed_at: Number(payload && payload.time) || null,
-    });
-  }
-  if (!items.length) {
-    return emptyLayer(layer, "empty", { note: "OpenSky returned no aircraft with a position for this area, and adsb.lol returned none." });
-  }
-  return {
-    ...emptyLayer(layer, "live"),
-    count: items.length,
-    items: items.slice(0, 1500),
-    provider_time: Number(payload.time) || null,
-    note: "Live state vectors from OpenSky. Coverage depends on their volunteer receivers.",
-  };
-}
-
-/**
- * adsb.lol is a keyless community ADS-B feed. It is used only when OpenSky
- * fails or returns nothing, and every item still carries its own position and
- * observation time. No position is estimated.
- */
 function adsbArea(bounds) {
   const b = bounds || { south: -60, west: -180, north: 80, east: 180 };
   const lat = (b.south + b.north) / 2;
@@ -220,6 +151,10 @@ function adsbArea(bounds) {
 function adsbItems(rows, now) {
   const items = [];
   for (const row of rows) {
+    // adsb.fi, adsb.lol and AvioADSB use null for an unknown position.
+    // Number(null) is 0, which would place an aircraft at the Gulf of Guinea,
+    // so null is rejected before conversion.
+    if (row.lat == null || row.lon == null) continue;
     const plat = Number(row.lat);
     const plon = Number(row.lon);
     if (!Number.isFinite(plat) || !Number.isFinite(plon)) continue;
@@ -238,10 +173,18 @@ function adsbItems(rows, now) {
   return items;
 }
 
-async function adsbProvider(payload, layer, provider, sourceUrl, attribution, note, errPrefix) {
+function adsbResult(payload, layer, provider, sourceUrl, attribution, note) {
   const rows = Array.isArray(payload && payload.ac) ? payload.ac : [];
   const items = adsbItems(rows, payload && payload.now);
-  if (!items.length) return null;
+  if (!items.length) {
+    return {
+      ...emptyLayer(layer, "empty"),
+      provider,
+      source_url: sourceUrl,
+      attribution,
+      note: provider + " answered with no aircraft with a position in range. No position is estimated.",
+    };
+  }
   return {
     ...emptyLayer(layer, "live"),
     count: items.length,
@@ -259,13 +202,21 @@ async function adsbFiFallback(bounds) {
   const { lat, lon, radius } = adsbArea(bounds);
   let payload;
   try {
-    payload = await getJson(`https://opendata.adsb.fi/api/v2/lat/${lat.toFixed(3)}/lon/${lon.toFixed(3)}/dist/${radius}`, 12000);
+    payload = await getJson(`https://opendata.adsb.fi/api/v2/lat/${lat.toFixed(3)}/lon/${lon.toFixed(3)}/dist/${radius}`, 8000);
   } catch (e) {
-    return { ...emptyLayer(layer, "unavailable", {}), ok: false, error: "adsbfi_" + String(e.message || e).slice(0, 80) };
+    return { ...emptyLayer(layer, "unavailable"), ok: false, error: "adsbfi_" + String(e.message || e).slice(0, 80) };
   }
   const rows = Array.isArray(payload && payload.aircraft) ? payload.aircraft : [];
   const items = adsbItems(rows, payload && payload.now);
-  if (!items.length) return null;
+  if (!items.length) {
+    return {
+      ...emptyLayer(layer, "empty"),
+      provider: "adsb.fi",
+      source_url: "https://adsb.fi/",
+      attribution: "adsb.fi open ADS-B data",
+      note: "adsb.fi answered with no aircraft with a position in range. No position is estimated.",
+    };
+  }
   return {
     ...emptyLayer(layer, "live"),
     count: items.length,
@@ -274,8 +225,39 @@ async function adsbFiFallback(bounds) {
     source_url: "https://adsb.fi/",
     attribution: "adsb.fi open ADS-B data",
     provider_time: Number(payload && payload.now) ? Math.floor(Number(payload.now) / 1000) : null,
-    note: "Live aircraft positions from the adsb.fi open ADS-B feed. Coverage depends on volunteer receivers.",
+    note: "Live aircraft positions from the adsb.fi open ADS-B feed, up to " + radius +
+      " nm around the map centre. Coverage depends on volunteer receivers.",
   };
+}
+
+async function adsbFallback(bounds) {
+  const layer = LAYERS.find((l) => l.id === "flights");
+  const { lat, lon, radius } = adsbArea(bounds);
+  const url = `https://api.adsb.lol/v2/point/${lat.toFixed(3)}/${lon.toFixed(3)}/${radius}`;
+  let payload = null;
+  let lastError = null;
+  // adsb.lol allows one call per second. Cloudflare egress is shared, so a 429
+  // is common; wait one window and try once more before moving on.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      payload = await getJson(url, 8000);
+      lastError = null;
+      break;
+    } catch (e) {
+      lastError = e;
+      if (attempt === 0 && /http_429/.test(String(e.message || e))) {
+        await new Promise((resolve) => setTimeout(resolve, 1100));
+        continue;
+      }
+      break;
+    }
+  }
+  if (lastError) {
+    return { ...emptyLayer(layer, "unavailable"), ok: false, error: "adsblol_" + String(lastError.message || lastError).slice(0, 80) };
+  }
+  return adsbResult(payload, layer, "adsb.lol", "https://adsb.lol/", "adsb.lol community ADS-B feed",
+    "adsb.fi did not answer, so this layer shows adsb.lol live positions up to " + radius +
+    " nm around the map centre. Coverage depends on volunteer receivers.");
 }
 
 async function avioFallback(bounds) {
@@ -286,27 +268,36 @@ async function avioFallback(bounds) {
   const radius = 100;
   let payload;
   try {
-    payload = await getJson(`https://avioadsb.org/v1/point/${lat.toFixed(3)}/${lon.toFixed(3)}/${radius}`, 12000);
+    payload = await getJson(`https://avioadsb.org/v1/point/${lat.toFixed(3)}/${lon.toFixed(3)}/${radius}`, 8000);
   } catch (e) {
-    return { ...emptyLayer(layer, "unavailable", {}), ok: false, error: "avioadsb_" + String(e.message || e).slice(0, 80) };
+    return { ...emptyLayer(layer, "unavailable"), ok: false, error: "avioadsb_" + String(e.message || e).slice(0, 80) };
   }
-  return adsbProvider(payload, layer, "AvioADSB", "https://avioadsb.org/",
+  return adsbResult(payload, layer, "AvioADSB", "https://avioadsb.org/",
     "AvioADSB community ADS-B network (keyless, anonymous quota)",
-    "adsb.fi and adsb.lol did not answer, so this layer shows the AvioADSB community feed for up to 100 nm around the map centre. Coverage depends on volunteer receivers.",
-    "avioadsb");
+    "adsb.fi and adsb.lol did not answer, so this layer shows the AvioADSB community feed for up to 100 nm around the map centre. Coverage depends on volunteer receivers.");
 }
 
-async function adsbFallback(bounds) {
+async function flights(bounds) {
   const layer = LAYERS.find((l) => l.id === "flights");
-  const { lat, lon, radius } = adsbArea(bounds);
-  let payload;
-  try {
-    payload = await getJson(`https://api.adsb.lol/v2/point/${lat.toFixed(3)}/${lon.toFixed(3)}/${radius}`, 12000);
-  } catch (e) {
-    return { ...emptyLayer(layer, "unavailable", {}), ok: false, error: "adsblol_" + String(e.message || e).slice(0, 80) };
+  // Open ADS-B aggregators answer fast per area. The anonymous OpenSky feed
+  // no longer answers from Worker or datacenter networks, so it is not in the
+  // chain. A provider that fails never invents aircraft; the next provider is
+  // tried, and an empty answer from one provider is kept if all others fail.
+  const area = bounds || { south: -60, west: -180, north: 80, east: 180 };
+  const errors = [];
+  let empty = null;
+  const providers = [["adsb.fi", adsbFiFallback], ["adsb.lol", adsbFallback], ["AvioADSB", avioFallback]];
+  for (const [name, load] of providers) {
+    const result = await load(area);
+    if (result && result.state === "live") return result;
+    if (result && result.state === "empty") { empty = empty || result; continue; }
+    errors.push(name + ": " + String((result && result.error) || "no_aircraft").slice(0, 40));
   }
-  return adsbProvider(payload, layer, "adsb.lol", "https://adsb.lol/", "adsb.lol community ADS-B feed",
-    "adsb.fi did not answer, so this layer shows the adsb.lol community feed. Coverage depends on volunteer receivers.", "adsblol");
+  if (empty) return empty;
+  return emptyLayer(layer, "unavailable", {
+    error: "aircraft_providers_failed",
+    note: "No aircraft provider answered (" + errors.join(", ") + "). No aircraft is shown.",
+  });
 }
 
 // ---------------------------------------------------------------- fires
