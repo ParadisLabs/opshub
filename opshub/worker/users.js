@@ -22,22 +22,81 @@ export const ACCESS_LEVELS = ["hidden", "read_only", "approved"];
 // Each entry maps to real routes and modules that exist in this worker:
 //  - faceless_studio / faceless_turkce are the two studios that were renamed to
 //    trendscope-studio and turkish-true-crime-studio (same engines/routes).
-//  - osint is an existing dashboard module (OSINT + God's Eye) added so the
+//  - osint is the OSINT workspace plus the OSINT View live map, added so the
 //    owner can grant or hide it like any other engine.
 export const ENGINES = [
-  { id: "market", label: "Market intelligence", description: "Economic calendar, market headlines and market news." },
-  { id: "icc", label: "ICC Engine", description: "ICC signals, instruments, watchlist and outcome statistics (shadow and paper only)." },
-  { id: "trades", label: "Trade tracking", description: "Paper trade ledger, tracking and trade import." },
-  { id: "business_flip", label: "Business Flip", description: "Saved deals, deal evidence and deal workflow decisions." },
-  { id: "faceless_studio", label: "TrendScope Studio", description: "TrendScope Studio engine (former Faceless Studio, repo trendscope-studio)." },
-  { id: "faceless_turkce", label: "Turkish True Crime Studio", description: "Turkish True Crime Studio engine (former Faceless Turkce Studio, repo turkish-true-crime-studio)." },
-  { id: "deep_history", label: "Deep History Studio", description: "Deep History Studio engine (repo deep-history-studio)." },
-  { id: "news", label: "News", description: "RSS headlines and the notification feed." },
-  { id: "infrastructure", label: "Infrastructure", description: "Project lifecycle, schedules and platform status." },
-  { id: "osint", label: "OSINT & God's Eye", description: "Public-source OSINT investigations and the God's Eye map." },
+  {
+    id: "market", label: "Market intelligence",
+    description: "Economic calendar, market headlines and market news.",
+    read: "View the economic calendar, market headlines and market news.",
+    approved: null,
+  },
+  {
+    id: "icc", label: "ICC Engine",
+    description: "ICC signals, instruments, watchlist and outcome statistics (shadow and paper only).",
+    read: "View ICC signals, instruments, watchlist, outcome statistics and performance.",
+    approved: "Run the ICC shadow scan, manage the watchlist and evaluate signal outcomes.",
+  },
+  {
+    id: "trades", label: "Trade tracking",
+    description: "Paper trade ledger, tracking and trade import.",
+    read: "View paper trade plans, paper trade history and trade tracking.",
+    approved: "Create paper plans from stored signals, track signals and import trades.",
+  },
+  {
+    id: "business_flip", label: "Business Flip",
+    description: "Saved deals, deal evidence and deal workflow decisions.",
+    read: "View saved deals, deal evidence and the deal pipeline.",
+    approved: "Search deals, import listings, change deal state or draft, archive deals and queue a saved-deal sync.",
+  },
+  {
+    id: "faceless_studio", label: "TrendScope Studio",
+    description: "TrendScope Studio engine (former Faceless Studio, repo trendscope-studio).",
+    read: "View TrendScope Studio production status and recent jobs.",
+    approved: null,
+  },
+  {
+    id: "faceless_turkce", label: "Turkish True Crime Studio",
+    description: "Turkish True Crime Studio engine (former Faceless Turkce Studio, repo turkish-true-crime-studio).",
+    read: "View Turkish True Crime Studio production status and recent jobs.",
+    approved: null,
+  },
+  {
+    id: "deep_history", label: "Deep History Studio",
+    description: "Deep History Studio engine (repo deep-history-studio).",
+    read: "View Deep History Studio production status and recent jobs.",
+    approved: null,
+  },
+  {
+    id: "news", label: "News",
+    description: "RSS headlines and the notification feed.",
+    read: "Read RSS headlines and the notification feed.",
+    approved: "Mark notifications as read.",
+  },
+  {
+    id: "infrastructure", label: "Infrastructure",
+    description: "Project lifecycle, schedules and platform status.",
+    read: "View project lifecycle, schedules and platform status.",
+    approved: null,
+  },
+  {
+    id: "osint", label: "OSINT View",
+    description: "Public-source OSINT investigations and the OSINT View live map (aircraft, satellites, earthquakes, wildfires and vessels).",
+    read: "View OSINT investigations and open the OSINT View live map.",
+    approved: "Run and import OSINT investigations.",
+  },
 ];
 export const ENGINE_IDS = ENGINES.map((e) => e.id);
 const ENGINE_LABELS = Object.fromEntries(ENGINES.map((e) => [e.id, e.label]));
+const ENGINE_BY_ID = Object.fromEntries(ENGINES.map((e) => [e.id, e]));
+
+// Only engines with a capability string expose approved write actions. This
+// keeps the owner UI honest: it never offers "Approved actions" for an engine
+// that has no write route for secondary users.
+export function canEngineWrite(engineId) {
+  const engine = ENGINE_BY_ID[engineId];
+  return !!(engine && engine.approved);
+}
 
 export const REPO_ENGINES = {
   "trendscope-studio": ["faceless_studio"],
@@ -267,8 +326,10 @@ export function normalizePermissions(input) {
     if (!raw || typeof raw !== "object") return { error: "invalid permission entry" };
     const engineId = String(raw.engine_id || "").trim();
     if (!ENGINE_IDS.includes(engineId)) return { error: `unknown engine: ${engineId || "(empty)"}` };
-    const level = String(raw.access_level || "read_only").trim().toLowerCase();
+    let level = String(raw.access_level || "read_only").trim().toLowerCase();
     if (!ACCESS_LEVELS.includes(level)) return { error: `unknown access level: ${level}` };
+    // A read-only engine cannot use the approved level; store the truthful level.
+    if (level === "approved" && !canEngineWrite(engineId)) level = "read_only";
     if (level === "hidden" || raw.enabled === false || raw.enabled === 0) {
       map.delete(engineId);
     } else {
@@ -851,12 +912,129 @@ function compactPermissions(permissions) {
     const perm = permissions && permissions[engine.id];
     if (!perm || perm.enabled === false) continue;
     if (perm.access_level !== "read_only" && perm.access_level !== "approved") continue;
+    const writable = !!engine.approved && perm.access_level === "approved";
     out.push({
       engine_id: engine.id,
       engine_label: engine.label,
       description: engine.description,
-      access_level: perm.access_level,
-      can_write: perm.access_level === "approved",
+      access_level: writable ? "approved" : "read_only",
+      can_write: writable,
+      read: engine.read || null,
+      approved: engine.approved || null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Build one "engine signal" notification per authorized engine for the
+ * secondary dashboard. Every value comes from the already-filtered snapshot,
+ * so a signal can never reveal an engine or record the user cannot access.
+ */
+export function engineSignals(snapshot, permissions) {
+  const list = Array.isArray(permissions) ? permissions : compactPermissions(permissions);
+  const at = Number(snapshot && snapshot.generated_at) || Math.floor(Date.now() / 1000);
+  const rows = (snapshot && snapshot.engines) || [];
+  const iso = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? new Date(n * 1000).toISOString() : null;
+  };
+  const STUDIO_KEYS = {
+    faceless_studio: ["trendscope", "trendscope-studio"],
+    faceless_turkce: ["true-crime", "turkish-true-crime-studio"],
+    deep_history: ["deep-history", "deep-history-studio"],
+  };
+  const out = [];
+  for (const perm of list) {
+    const id = perm.engine_id;
+    const label = perm.engine_label || id;
+    const row = rows.find((r) => (r.engine_ids || []).includes(id));
+    const rowDetail = row
+      ? "Latest " + row.repo + " workflow: " + (row.state || "unknown") + " / " + (row.result || "unknown") +
+        (iso(row.updated_at) ? " · updated " + iso(row.updated_at) : "")
+      : null;
+
+    if (id === "business_flip") {
+      const deals = (snapshot && snapshot.deals) || [];
+      const latest = deals[0];
+      out.push({
+        engine_id: id, engine_label: label,
+        severity: deals.length ? "good" : "info",
+        title: deals.length
+          ? label + ": " + deals.length + " saved deal" + (deals.length === 1 ? "" : "s") + " visible"
+          : label + ": no saved deal yet",
+        detail: latest
+          ? "Latest: " + (latest.title || latest.deal_id) + (latest.status ? " · " + latest.status : "")
+          : (rowDetail || "Saved deals appear here after the engine reports one."),
+        created_at: Number(latest && latest.updated_at) || Number(row && row.updated_at) || at,
+      });
+      continue;
+    }
+
+    if (STUDIO_KEYS[id]) {
+      const keys = STUDIO_KEYS[id];
+      const jobs = ((snapshot && snapshot.productions) || []).filter((p) => keys.includes(String(p.studio || "").toLowerCase()));
+      const latest = jobs[0];
+      const status = latest ? String(latest.status || "recorded") : "";
+      out.push({
+        engine_id: id, engine_label: label,
+        severity: !latest ? "info" : status === "failed" ? "bad" : status === "complete" ? "good" : "warn",
+        title: latest
+          ? label + ": " + jobs.length + " recent production job" + (jobs.length === 1 ? "" : "s") + " · latest " + status
+          : label + ": no production job yet",
+        detail: latest
+          ? "Latest: " + (latest.topic || latest.job_id) + (iso(latest.updated_at) ? " · updated " + iso(latest.updated_at) : "")
+          : (rowDetail || "Studio runs appear here after the owner dispatches one."),
+        created_at: Number(latest && latest.updated_at) || Number(row && row.updated_at) || at,
+      });
+      continue;
+    }
+
+    if (id === "icc" || id === "trades") {
+      const recent = ((snapshot && snapshot.tasks && snapshot.tasks.recent) || []).filter((job) => {
+        const service = String(job.service || "").toLowerCase();
+        const kind = String(job.kind || "").toLowerCase();
+        if (!service.includes("icc")) return false;
+        return id === "icc" ? true : /track|trade|paper/.test(kind);
+      });
+      const latest = recent[0];
+      const status = latest ? String(latest.status || "").toLowerCase() : "";
+      const bad = ["failed", "dispatch_failed", "failure", "timed_out"].includes(status);
+      const good = ["success", "complete", "completed"].includes(status);
+      out.push({
+        engine_id: id, engine_label: label,
+        severity: latest ? (bad ? "bad" : good ? "good" : "warn") : "info",
+        title: latest
+          ? label + ": " + recent.length + " recent job" + (recent.length === 1 ? "" : "s") + " · latest " + (status || "recorded")
+          : label + " access is active",
+        detail: latest
+          ? (latest.kind || "job") + (latest.detail ? " · " + String(latest.detail).slice(0, 120) : "")
+          : (rowDetail || perm.read || "Open the Markets workspace to view this engine."),
+        created_at: Number(latest && latest.updated_at) || Number(row && row.updated_at) || at,
+      });
+      continue;
+    }
+
+    if (id === "infrastructure") {
+      const projects = ((snapshot && snapshot.lifecycle && snapshot.lifecycle.projects) || []);
+      out.push({
+        engine_id: id, engine_label: label,
+        severity: projects.length ? "good" : "info",
+        title: label + ": " + projects.length + " project" + (projects.length === 1 ? "" : "s") + " tracked",
+        detail: rowDetail || "Project lifecycle, schedules and platform status are visible under your account.",
+        created_at: Number(row && row.updated_at) || at,
+      });
+      continue;
+    }
+
+    // Market, News and OSINT View have no workflow row: the signal is the
+    // server-confirmed availability of the engine plus its read capability.
+    out.push({
+      engine_id: id, engine_label: label,
+      severity: "info",
+      title: label + " is available on your dashboard",
+      detail: perm.read || perm.description || "Open this engine from your dashboard.",
+      created_at: at,
     });
   }
   return out;
@@ -890,7 +1068,7 @@ export function filterSnapshotForActor(snapshot, actor) {
   const publishRequests = (publishingSource.requests || []).filter((req) => allowed(enginesForStudio(req.studio)));
   const safety = snapshot.safety || {};
 
-  return {
+  const result = {
     generated_at: snapshot.generated_at,
     location: null,
     access: {
@@ -949,6 +1127,9 @@ export function filterSnapshotForActor(snapshot, actor) {
       project_states: Object.fromEntries(projects.map((p) => [p.id, p.state])),
     },
   };
+  // One notification per authorized engine for the welcoming dashboard.
+  result.signals = engineSignals(result, list);
+  return result;
 }
 
 /** Effective permission map for a stored user, for owner preview. */

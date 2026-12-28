@@ -1,6 +1,6 @@
 /**
  * Natural Earth 1:110m land outlines, reduced to 0.1 degree and used only to
- * draw coastlines behind the God's Eye View layers. Source: Natural Earth
+ * draw coastlines behind the OSINT View layers. Source: Natural Earth
  * (public domain), via the natural-earth-geojson mirror.
  *
  * The map is a background, not evidence. Every marker comes from a named

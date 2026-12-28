@@ -137,7 +137,7 @@ jobs:
             || { echo "::error::an available instrument has no provider attribution"; exit 1; }
           echo "OK: every available instrument names its provider and last bar"
 
-      - name: God's Eye View layers in production
+      - name: OSINT View layers in production
         env:
           HUB_URL: ${{ secrets.HUB_URL }}
           DEFAULT_HUB_URL: https://opshub.landryparadis012.workers.dev
@@ -159,7 +159,7 @@ jobs:
           test "$quakes" = "live" || { echo "::error::the earthquake layer is $quakes in production"; exit 1; }
           count=$(jq '.count' /tmp/layer-quakes.json)
           test "$count" -gt 0 || { echo "::error::the earthquake layer returned no records"; exit 1; }
-          echo "OK: God's Eye View serves $count real earthquake records from USGS"
+          echo "OK: OSINT View serves $count real earthquake records from USGS"
 
       - name: OSINT workspace in production
         env:

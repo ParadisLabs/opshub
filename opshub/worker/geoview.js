@@ -1,5 +1,5 @@
 /**
- * God's Eye View — real public data, one layer per provider.
+ * OSINT View — real public data, one layer per provider.
  *
  * Every layer reports its own state: live, empty (provider answered with no
  * records), unavailable (provider failed), or not_configured (no credential).
@@ -8,7 +8,7 @@
  * can open to check it.
  *
  * Providers
- *   flights    OpenSky Network anonymous REST API (no key, rate limited)
+ *   flights    adsb.fi, adsb.lol, AvioADSB and OpenSky (all keyless, rate limited)
  *   quakes     USGS earthquake feed (no key, 1-minute feed)
  *   satellites CelesTrak GP elements (no key). Positions are a two-body
  *              propagation from the published element set, labelled as an
@@ -25,10 +25,10 @@ export const LAYERS = [
   {
     id: "flights",
     label: "Aircraft",
-    provider: "adsb.fi, then adsb.lol, then OpenSky",
+    provider: "adsb.fi, adsb.lol, AvioADSB, then OpenSky",
     source_url: "https://adsb.fi/",
-    attribution: "adsb.fi open ADS-B data, adsb.lol community feed and OpenSky Network (anonymous)",
-    note: "Live aircraft positions for the requested area from adsb.fi, then adsb.lol, then OpenSky. A missing position is left out, not placed on the map.",
+    attribution: "adsb.fi open ADS-B data, adsb.lol community feed, AvioADSB community network and OpenSky Network (anonymous)",
+    note: "Live aircraft positions for the requested area from adsb.fi, then adsb.lol, then AvioADSB, then OpenSky. A missing position is left out, not placed on the map.",
   },
   {
     id: "quakes",
@@ -40,11 +40,11 @@ export const LAYERS = [
   },
   {
     id: "satellites",
-    label: "Orbital objects",
+    label: "Satellites",
     provider: "CelesTrak",
     source_url: "https://celestrak.org/",
-    attribution: "CelesTrak GP data (NORAD element sets)",
-    note: "Positions come from a two-body propagation of the published elements, not SGP4. Expect a small positional error; this is context, not tracking.",
+    attribution: "CelesTrak GP data (NORAD element sets); each satellite links to n2yo.com for live pass viewing",
+    note: "Satellites and stations from CelesTrak elements. Positions come from a two-body propagation of the published elements, not SGP4. Expect a small positional error; this is context, not tracking. Select a satellite for its coordinates, altitude and a live tracking link.",
   },
   {
     id: "fires",
@@ -113,7 +113,7 @@ function cached(key, ttl, loader) {
 
 async function getJson(url, timeoutMs = 9000) {
   const res = await fetch(url, {
-    headers: { "user-agent": "OpsHub-GodsEyeView/1 (+https://opshub.landryparadis012.workers.dev)", accept: "application/json" },
+    headers: { "user-agent": "OpsHub-OSINTView/1 (+https://opshub.landryparadis012.workers.dev)", accept: "application/json" },
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error("http_" + res.status);
@@ -148,6 +148,9 @@ async function flights(bounds) {
   const adsb = await adsbFallback(area);
   if (adsb && adsb.ok) return adsb;
   const adsbError = adsb && adsb.error ? adsb.error : "no_aircraft";
+  const avio = await avioFallback(area);
+  if (avio && avio.ok) return avio;
+  const avioError = avio && avio.error ? avio.error : "no_aircraft";
   let url = "https://opensky-network.org/api/states/all";
   {
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -162,6 +165,7 @@ async function flights(bounds) {
       error: "opensky_and_adsblol_failed",
       note: "No aircraft provider answered (adsb.fi: " + String(adsbFiError).slice(0, 40) +
         ", adsb.lol: " + String(adsbError).slice(0, 40) +
+        ", AvioADSB: " + String(avioError).slice(0, 40) +
         ", OpenSky: " + String(e.message || e).slice(0, 40) + "). No aircraft is shown.",
     });
   }
@@ -274,6 +278,24 @@ async function adsbFiFallback(bounds) {
   };
 }
 
+async function avioFallback(bounds) {
+  const layer = LAYERS.find((l) => l.id === "flights");
+  const { lat, lon } = adsbArea(bounds);
+  // AvioADSB keys anonymous point queries to at most 100 nm. Its response
+  // follows the adsb.lol v2 shape, so the same parser is used.
+  const radius = 100;
+  let payload;
+  try {
+    payload = await getJson(`https://avioadsb.org/v1/point/${lat.toFixed(3)}/${lon.toFixed(3)}/${radius}`, 12000);
+  } catch (e) {
+    return { ...emptyLayer(layer, "unavailable", {}), ok: false, error: "avioadsb_" + String(e.message || e).slice(0, 80) };
+  }
+  return adsbProvider(payload, layer, "AvioADSB", "https://avioadsb.org/",
+    "AvioADSB community ADS-B network (keyless, anonymous quota)",
+    "adsb.fi and adsb.lol did not answer, so this layer shows the AvioADSB community feed for up to 100 nm around the map centre. Coverage depends on volunteer receivers.",
+    "avioadsb");
+}
+
 async function adsbFallback(bounds) {
   const layer = LAYERS.find((l) => l.id === "flights");
   const { lat, lon, radius } = adsbArea(bounds);
@@ -381,7 +403,7 @@ async function fires(env) {
     "/VIIRS_SNPP_NRT/world/1";
   let text;
   try {
-    const res = await fetch(url, { headers: { "user-agent": "OpsHub-GodsEyeView/1" }, signal: AbortSignal.timeout(15000) });
+    const res = await fetch(url, { headers: { "user-agent": "OpsHub-OSINTView/1" }, signal: AbortSignal.timeout(15000) });
     if (!res.ok) throw new Error("http_" + res.status);
     text = await res.text();
   } catch (e) {
@@ -492,7 +514,7 @@ async function vessels() {
   let payload;
   try {
     const res = await fetch("https://meri.digitraffic.fi/api/ais/v1/locations", {
-      headers: { "user-agent": "OpsHub-GodsEyeView/1", accept: "application/json", "accept-encoding": "gzip" },
+      headers: { "user-agent": "OpsHub-OSINTView/1", accept: "application/json", "accept-encoding": "gzip" },
       signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) throw new Error("http_" + res.status);
@@ -552,6 +574,8 @@ async function satellites() {
       altitude_km: Number(pos.altitude_km.toFixed(1)),
       epoch: el.EPOCH || null,
       observed_at: at,
+      url: "https://www.n2yo.com/?s=" + encodeURIComponent(String(el.NORAD_CAT_ID || "")),
+      provider: "CelesTrak",
     });
   }
   if (!items.length) return emptyLayer(layer, "empty", { note: "CelesTrak returned no usable element set." });
