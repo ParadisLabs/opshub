@@ -63,7 +63,6 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
   <div class="topbar">
     <div class="brand"><span class="brand-mark">O</span><span>OpsHub</span><span class="small">v${String(version).replace(/[^0-9.]/g, "")}</span></div>
     <div class="account-actions">
-      <span class="pill" id="access-pill" hidden>Checking</span>
       <button type="button" id="logout-btn" hidden>Log out</button>
     </div>
   </div>
@@ -83,8 +82,8 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
 
   <section id="app-view" hidden class="stack">
     <div class="card">
-      <h1 id="greeting">Welcome</h1>
-      <div class="small" id="identity">Signed in</div>
+      <h1>Your dashboard</h1>
+      <div class="small">Your approved engines and their latest status.</div>
       <div class="banner" id="access-note" style="margin-top:10px" hidden></div>
     </div>
     <div class="card">
@@ -134,7 +133,7 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
   }
   function showLogin(message){
     byId("login-view").hidden=false;byId("app-view").hidden=true;
-    byId("logout-btn").hidden=true;byId("access-pill").hidden=true;
+    byId("logout-btn").hidden=true;
     if(message){byId("login-msg").className="msg bad";byId("login-msg").textContent=message;}
     var pass=byId("login-passcode");if(pass)pass.value="";
   }
@@ -173,39 +172,20 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
     var host=byId("engines");host.textContent="";
     var permissions=(data.access&&data.access.permissions)||[];
     byId("engines-note").textContent=permissions.length?("You can open "+permissions.length+" engine(s). Other engines are hidden."):"No engines are assigned to your account yet. Ask the owner to grant access.";
-    var viewMap={icc:"icc",trades:"icc",business_flip:"flip",faceless_studio:"studio-en",faceless_turkce:"studio-tr",deep_history:"studio-dh",osint:"osint",infrastructure:"jobs",market:"overview",news:"overview"};
     permissions.forEach(function(perm){
       var card=node("div","engine");
-      card.style.cursor="pointer";
-      var targetView=viewMap[perm.engine_id]||"overview";
-      var targetUrl="/dashboard#"+targetView;
-      card.addEventListener("click",function(){window.open(targetUrl,"_blank","noopener");});
       var head=node("div","engine-head");
-      var title=document.createElement("a");title.href=targetUrl;title.textContent=perm.engine_label||perm.engine_id;title.className="engine-title";title.style.cssText="color:inherit;text-decoration:none";title.target="_blank";title.rel="noopener";head.appendChild(title);
+      var title=node("div","engine-title",perm.engine_label||perm.engine_id);head.appendChild(title);
       head.appendChild(node("span","pill "+(perm.can_write?"warn":"good"),perm.can_write?"Approved actions":"Read-only"));
       card.appendChild(head);
       if(perm.description)card.appendChild(node("div","small",perm.description));
       card.appendChild(node("div","small",engineStatus(perm,data)));
       if(perm.read){var caps=node("div","caps");var r=document.createElement("strong");r.textContent="You can read: ";caps.appendChild(r);caps.appendChild(document.createTextNode(perm.read));card.appendChild(caps);}
       if(perm.can_write&&perm.approved){var caps2=node("div","caps");var w=document.createElement("strong");w.textContent="You can do: ";caps2.appendChild(w);caps2.appendChild(document.createTextNode(perm.approved));card.appendChild(caps2);}else{card.appendChild(node("div","foot","View only. Write actions are refused by the server."));}
-      var openLink=document.createElement("a");openLink.href=targetUrl;openLink.textContent="Open engine view ↗";openLink.style.cssText="display:inline-block;margin-top:8px;font-size:12px;color:var(--blue);text-decoration:none";      openLink.target="_blank";openLink.rel="noopener";card.appendChild(openLink);
       host.appendChild(card);
     });
   }
 
-  function applyAccessNote(){
-    var list=(state.data&&state.data.access&&state.data.access.permissions)||[];
-    var writeCount=list.filter(function(p){return p.can_write;}).length;
-    var pill=byId("access-pill");pill.hidden=false;
-    if(!list.length){pill.className="pill";pill.textContent="No engines";}
-    else if(writeCount===0){pill.className="pill good";pill.textContent="Read-only";}
-    else{pill.className="pill warn";pill.textContent="Approved actions";}
-    var note=byId("access-note");
-    note.hidden=false;
-    note.textContent=writeCount===0
-      ?"Your account is read-only. You can view authorized engines but cannot change data."
-      :"Your account has read access and approved write actions for "+writeCount+" engine(s). Everything else is blocked.";
-  }
 
   function signalClass(sev){return sev==="bad"?"bad":sev==="warn"?"warn":sev==="good"?"good":"unknown";}
   function signalLabel(sev){return sev==="bad"?"Action needed":sev==="warn"?"Watch":sev==="good"?"Active":"Info";}
@@ -231,7 +211,7 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
 
   function loadData(){
     api("/dashboard/data",{cache:"no-store"}).then(function(data){
-      state.data=data;renderSignals(data);renderEngines(data);applyAccessNote();
+      state.data=data;renderSignals(data);renderEngines(data);
     }).catch(function(e){
       byId("engines-note").textContent="Your dashboard data could not be loaded: "+e.message;
       byId("signals-note").textContent="Your engine signals could not be loaded: "+e.message;
@@ -241,9 +221,6 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
   function showApp(me){
     state.me=me;
     byId("login-view").hidden=true;byId("app-view").hidden=false;byId("logout-btn").hidden=false;
-    var name=me.user&&me.user.display_name?me.user.display_name:"there";
-    byId("greeting").textContent="Welcome, "+name;
-    byId("identity").textContent="@"+(me.user?me.user.username:"")+" · personal dashboard";
     byId("account-identity").textContent=(me.user?me.user.display_name:"")+" (@"+(me.user?me.user.username:"")+")";
     byId("session-expiry").textContent=fmtTime(me.expires_at);
     if(me.user&&me.user.must_change_password){
