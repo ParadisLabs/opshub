@@ -146,6 +146,29 @@ describe("provider layers", () => {
     assert.equal(layer.items[0].provider, "CelesTrak");
   });
 
+  test("satellites fall back to the live ISS position when CelesTrak fails", async () => {
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("wheretheiss.at")) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({ name: "iss", id: 25544, latitude: 12.34, longitude: 56.78, altitude: 420.5, velocity: 27580.2, timestamp: 1_800_000_000 }),
+          text: async () => "",
+        };
+      }
+      return { ok: false, status: 503, json: async () => ({}), text: async () => "" };
+    };
+    const layer = await loadLayer("satellites");
+    assert.equal(layer.state, "live");
+    assert.match(layer.provider, /wheretheiss\.at/);
+    assert.equal(layer.count, 1);
+    assert.equal(layer.items[0].lat, 12.34);
+    assert.equal(layer.items[0].lon, 56.78);
+    assert.equal(layer.items[0].altitude_km, 420.5);
+    assert.equal(layer.items[0].velocity_ms, 7661.2);
+    assert.match(layer.items[0].url, /n2yo\.com/);
+    assert.match(layer.note, /Only the ISS is shown/);
+  });
+
   test("flights use adsb.fi first when it answers", async () => {
     globalThis.fetch = async (url) => {
       if (String(url).includes("adsb.fi")) {
