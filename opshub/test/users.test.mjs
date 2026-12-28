@@ -595,6 +595,7 @@ describe("secondary dashboard page and secret exposure", () => {
     const html = await res.text();
     for (const marker of [
       'name="viewport"',
+      "[hidden]{display:none !important}",
       "Sign in to your dashboard",
       "This link does not open access by itself.",
       "grid-template-columns:repeat(auto-fit,minmax(250px,1fr))",
