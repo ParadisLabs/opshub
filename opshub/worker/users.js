@@ -469,7 +469,9 @@ export async function createUser(db, input = {}, actor = "owner") {
   }
   const passError = validatePasscode(passcode);
   if (passError) return { error: passError, status: 400 };
-  const perms = normalizePermissions(input.permissions || input.engines || []);
+  const hasPerms = input.permissions !== undefined || input.engines !== undefined;
+  const permsInput = hasPerms ? (input.permissions !== undefined ? input.permissions : input.engines) : ENGINES.map((e) => ({ engine_id: e.id, access_level: "read_only" }));
+  const perms = normalizePermissions(permsInput);
   if (perms.error) return { error: perms.error, status: 400 };
 
   const existing = await db.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").bind(username).first();
@@ -732,6 +734,7 @@ export async function actorFromRequest(ctx) {
 
 // Route table for secondary users. Anything not listed here is owner-only.
 const USER_ROUTES = [
+  { access: "public", methods: ["GET"], pattern: /^\/dashboard$/ },
   { access: "public", methods: ["GET"], pattern: /^\/dashboard\/data$/ },
   { access: "public", methods: ["GET"], pattern: /^\/dashboard\/weather$/ },
 
