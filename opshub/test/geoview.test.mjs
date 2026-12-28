@@ -1,5 +1,5 @@
 /**
- * God's Eye View: layer states, provider normalisation and honest failures.
+ * OSINT View: layer states, provider normalisation and honest failures.
  * No network: the global fetch is replaced for each test.
  */
 import { test, describe, beforeEach, afterEach } from "node:test";
@@ -142,6 +142,8 @@ describe("provider layers", () => {
     assert.equal(layer.count, 1);
     assert.ok(Math.abs(layer.items[0].lat) <= 51.7);
     assert.match(layer.note, /not SGP4/);
+    assert.match(layer.items[0].url, /n2yo\.com\/\?s=25544/);
+    assert.equal(layer.items[0].provider, "CelesTrak");
   });
 
   test("flights use adsb.fi first when it answers", async () => {
@@ -181,6 +183,25 @@ describe("provider layers", () => {
     assert.equal(layer.items[0].label, "RYR1");
     assert.equal(layer.items[0].altitude_m, 9754);
     assert.equal(layer.items[0].observed_at, 1_800_000_000);
+  });
+
+  test("flights fall back to AvioADSB when adsb.fi and adsb.lol fail", async () => {
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("avioadsb.org/v1/point/")) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({ now: 1_800_000_000_000, ac: [{ hex: "4ca999", flight: "AVI1 ", lat: 35.5, lon: 25.5, alt_baro: 30000, gs: 410, track: 90 }] }),
+          text: async () => "",
+        };
+      }
+      return { ok: false, status: 503, json: async () => ({}), text: async () => "" };
+    };
+    const layer = await loadLayer("flights", { bounds: { south: 30, west: 20, north: 40, east: 30 } });
+    assert.equal(layer.state, "live");
+    assert.equal(layer.provider, "AvioADSB");
+    assert.equal(layer.count, 1);
+    assert.equal(layer.items[0].label, "AVI1");
+    assert.equal(layer.items[0].altitude_m, 9144);
   });
 
   test("both aircraft providers failing is unavailable, not empty", async () => {

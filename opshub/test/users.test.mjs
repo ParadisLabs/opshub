@@ -582,6 +582,69 @@ describe("lifecycle: reset, deactivate, reactivate, revoke, preview, audit", () 
   });
 });
 
+describe("engine signals and capability-driven permissions", () => {
+  test("each authorized engine emits one engine signal and hidden engines emit none", async () => {
+    const { sqlite, env } = seeded();
+    const { data: created } = await createUser(env, {
+      permissions: [
+        { engine_id: "icc", access_level: "read_only" },
+        { engine_id: "business_flip", access_level: "approved" },
+        { engine_id: "deep_history", access_level: "read_only" },
+        { engine_id: "market", access_level: "approved" },
+      ],
+    });
+    // market has no approved actions for secondary users: level is clamped truthfully.
+    assert.equal(created.user.permissions.find((p) => p.engine_id === "market").access_level, "read_only");
+    await owner(env, "/dashboard/data");
+    sqlite.prepare("INSERT INTO events (event_id, type, payload, received_at) VALUES (?,?,?,?)").run(
+      "flip-signal", "flip.deal_found",
+      JSON.stringify({ event_id: "flip-signal", type: "flip.deal_found", source: "flip-broker", deal_id: "deal-s1", title: "Signal deal", asking: 100 }),
+      100,
+    );
+    sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(
+      "job-s1", "deep-history", "History topic", "complete", "done", 100, "", "", "{}", null, 1, 1,
+    );
+    const cookie = await loginCookie(env, "alice", "InitialPass123");
+    const data = await (await userRequest(env, cookie, "/dashboard/data")).json();
+    assert.deepEqual(data.signals.map((s) => s.engine_id).sort(), ["business_flip", "deep_history", "icc", "market"]);
+    for (const signal of data.signals) {
+      assert.ok(signal.title, "signal title");
+      assert.ok(signal.detail, "signal detail");
+      assert.ok(signal.engine_label, "signal engine label");
+      assert.ok(["info", "good", "warn", "bad"].includes(signal.severity), "signal severity");
+    }
+    assert.match(data.signals.find((s) => s.engine_id === "business_flip").title, /1 saved deal/);
+    assert.match(data.signals.find((s) => s.engine_id === "deep_history").title, /1 recent production job/);
+    const serialized = JSON.stringify(data.signals);
+    assert.ok(!serialized.includes("trendscope"), "hidden studio data must not leak into signals");
+    assert.ok(!serialized.includes("osint"), "hidden engine must not emit a signal");
+    const preview = await (await owner(env, "/dashboard/users/" + created.user.id + "/preview")).json();
+    assert.deepEqual(preview.signals.map((s) => s.engine_id), data.signals.map((s) => s.engine_id));
+  });
+
+  test("engine registry exposes capabilities, OSINT View naming and the fixed user-management wiring", async () => {
+    const { env } = seeded();
+    const body = await (await owner(env, "/dashboard/users")).json();
+    const icc = body.engines.find((e) => e.id === "icc");
+    assert.match(icc.read, /ICC signals/);
+    assert.match(icc.approved, /watchlist/);
+    for (const id of ["market", "faceless_studio", "faceless_turkce", "deep_history", "infrastructure"]) {
+      const engine = body.engines.find((x) => x.id === id);
+      assert.equal(engine.approved, null, id + " has no approved actions");
+      assert.ok(engine.read, id + " names its read capability");
+    }
+    assert.equal(body.engines.find((e) => e.id === "osint").label, "OSINT View");
+    const dashboard = await (await owner(env, "/dashboard")).text();
+    assert.ok(dashboard.includes(">OSINT View<"), "nav tab renamed to OSINT View");
+    assert.ok(dashboard.includes("OSINT View · live public data layers"));
+    assert.ok(!dashboard.includes("God's Eye"), "old God's Eye name must not remain in the dashboard");
+    assert.ok(dashboard.includes("um-preset-read"), "read-only preset exists");
+    assert.ok(dashboard.includes("loadUsers();clock();load();setInterval(load,30000)"), "user list loads once at init, not in the telemetry refresh");
+    assert.ok(!dashboard.includes("loadDiscovery();loadUsers();"), "user list is no longer refreshed with the telemetry cycle");
+    assert.ok(dashboard.includes("Creating user…"), "create button shows immediate feedback");
+  });
+});
+
 describe("secondary dashboard page and secret exposure", () => {
   test("personal dashboard link serves a static responsive shell with no data before sign-in", async () => {
     const { env } = seeded();
@@ -602,6 +665,9 @@ describe("secondary dashboard page and secret exposure", () => {
       "@media(max-width:560px)",
       "Read-only",
       "Approved actions",
+      "Engine signals",
+      "renderSignals",
+      "You can read:",
       "Change my passcode",
       "Log out",
       "/user/api/me",

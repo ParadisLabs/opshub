@@ -48,6 +48,13 @@ details{margin-top:14px}
 summary{cursor:pointer;color:var(--muted);font-size:12px}
 .stack{display:grid;gap:14px}
 .banner{border:1px solid var(--line);border-radius:11px;padding:10px 12px;background:#0b1420;color:var(--muted);font-size:12px}
+.signal{border:1px solid var(--line);border-radius:11px;padding:11px 12px;background:#0b1420;min-width:0}
+.signal-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap}
+.signal-title{font-weight:600;font-size:14px;overflow-wrap:anywhere}
+.signal-meta{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:4px}
+.inline-pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 8px;font-size:11px;color:var(--muted)}
+.caps{margin-top:6px;font-size:12px;color:var(--muted)}
+.caps strong{color:var(--text);font-weight:600}
 @media(max-width:560px){main{padding:14px}.card{padding:13px}.account-actions{width:100%}.account-actions button{flex:1 1 auto}.grid{grid-template-columns:1fr}}
 </style>
 </head>
@@ -79,6 +86,11 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
       <h1 id="greeting">Welcome</h1>
       <div class="small" id="identity">Signed in</div>
       <div class="banner" id="access-note" style="margin-top:10px" hidden></div>
+    </div>
+    <div class="card">
+      <h2>Engine signals</h2>
+      <div class="small" id="signals-note" style="margin-bottom:10px">Notifications from the engines approved for your account.</div>
+      <div class="stack" id="signals"></div>
     </div>
     <div class="card">
       <h2>Your engines</h2>
@@ -153,7 +165,7 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
     if(perm.engine_id==="icc"){return "ICC signals, instruments and watchlist are available.";}
     if(perm.engine_id==="trades"){return "Paper trades and trade tracking are available.";}
     if(perm.engine_id==="infrastructure"){return "Lifecycle, schedules and platform status are available.";}
-    if(perm.engine_id==="osint"){return "OSINT investigations and God's Eye are available.";}
+    if(perm.engine_id==="osint"){return "OSINT investigations and the OSINT View live map are available.";}
     return "Access granted.";
   }
 
@@ -169,7 +181,8 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
       card.appendChild(head);
       if(perm.description)card.appendChild(node("div","small",perm.description));
       card.appendChild(node("div","small",engineStatus(perm,data)));
-      card.appendChild(node("div","foot",perm.can_write?"Read access plus the approved actions the owner enabled.":"View only. Write actions are refused by the server."));
+      if(perm.read){var caps=node("div","caps");var r=document.createElement("strong");r.textContent="You can read: ";caps.appendChild(r);caps.appendChild(document.createTextNode(perm.read));card.appendChild(caps);}
+      if(perm.can_write&&perm.approved){var caps2=node("div","caps");var w=document.createElement("strong");w.textContent="You can do: ";caps2.appendChild(w);caps2.appendChild(document.createTextNode(perm.approved));card.appendChild(caps2);}else{card.appendChild(node("div","foot","View only. Write actions are refused by the server."));}
       host.appendChild(card);
     });
   }
@@ -188,11 +201,34 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
       :"Your account has read access and approved write actions for "+writeCount+" engine(s). Everything else is blocked.";
   }
 
+  function signalClass(sev){return sev==="bad"?"bad":sev==="warn"?"warn":sev==="good"?"good":"unknown";}
+  function signalLabel(sev){return sev==="bad"?"Action needed":sev==="warn"?"Watch":sev==="good"?"Active":"Info";}
+  function renderSignals(data){
+    var host=byId("signals"),note=byId("signals-note");host.textContent="";
+    var list=(data&&data.signals)||[];
+    if(!list.length){note.textContent="No engine is approved for your account yet. Ask the owner to grant engine access.";host.appendChild(node("div","empty","No signal yet."));return;}
+    note.textContent="One signal per approved engine · "+list.length+" active · generated "+fmtTime(data.generated_at);
+    list.forEach(function(sigItem){
+      var card=node("div","signal");
+      var head=node("div","signal-head");
+      head.appendChild(node("div","signal-title",sigItem.title||sigItem.engine_label||"Engine signal"));
+      head.appendChild(node("span","pill "+signalClass(sigItem.severity),signalLabel(sigItem.severity)));
+      card.appendChild(head);
+      if(sigItem.detail)card.appendChild(node("div","small",sigItem.detail));
+      var meta=node("div","signal-meta");
+      meta.appendChild(node("span","inline-pill",sigItem.engine_label||sigItem.engine_id));
+      meta.appendChild(node("span","inline-pill",sigItem.created_at?("Updated "+fmtTime(sigItem.created_at)):"Live"));
+      card.appendChild(meta);
+      host.appendChild(card);
+    });
+  }
+
   function loadData(){
     api("/dashboard/data",{cache:"no-store"}).then(function(data){
-      state.data=data;renderEngines(data);applyAccessNote();
+      state.data=data;renderSignals(data);renderEngines(data);applyAccessNote();
     }).catch(function(e){
       byId("engines-note").textContent="Your dashboard data could not be loaded: "+e.message;
+      byId("signals-note").textContent="Your engine signals could not be loaded: "+e.message;
     });
   }
 

@@ -5204,7 +5204,7 @@ app.get("/dashboard/osint/:id/export", async (ctx) => {
   });
 });
 
-// ---------------- God's Eye View (public data globe) ----------------
+// ---------------- OSINT View (public data globe) ----------------
 // Each layer is proxied here so the browser never needs a third-party origin
 // (the dashboard CSP allows same-origin only). A provider failure is returned
 // as a failed layer, never as an empty map with invented markers.
