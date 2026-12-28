@@ -742,6 +742,7 @@ const USER_ROUTES = [
   { access: "engine", engine: "news", methods: ["POST"], write: true, pattern: /^\/dashboard\/notifications\/(read-all|[^/]+\/read)$/ },
 
   { access: "engine", engine: "icc", methods: ["GET"], pattern: /^\/dashboard\/signals$/ },
+  { access: "engine", engine: "icc", methods: ["POST"], write: true, pattern: /^\/dashboard\/signals\/[^/]+\/decision$/ },
   { access: "engine", engine: "icc", methods: ["POST"], write: true, pattern: /^\/dashboard\/icc\/run$/ },
   { access: "engine", engine: "icc", methods: ["POST"], write: true, pattern: /^\/dashboard\/icc\/outcomes\/evaluate$/ },
   { access: "engine", engine: "icc", methods: ["GET", "POST", "DELETE"], write: true, pattern: /^\/dashboard\/icc\/watchlist(\/.*)?$/ },

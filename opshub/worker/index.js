@@ -2772,13 +2772,14 @@ async function handleCommand(text, chatId, ctx, settings) {
         if (qa.verdict !== "pass" || (Array.isArray(qa.blocking_failures) && qa.blocking_failures.length)) {
           return `Cannot approve ${id}: QA is ${qa.verdict || "missing"}. An empty or blocked QA cannot pass.`;
         }
-        if (qa.synthetic === true || qa.publishable === false) {
-          return `Cannot approve ${id}: this is a synthetic fixture, not publishable editorial content.`;
-        }
+        const synthetic = qa.synthetic === true || qa.publishable !== true;
         await updateProduction(db, id, {
-          status: "approved", approved_at: nowSec(), detail: "approved from Telegram",
+          status: "approved", approved_at: nowSec(),
+          detail: synthetic ? "test result reviewed (synthetic, not publishable)" : "approved from Telegram",
         });
-        return `✅ ${id} approved for the next authorized stage. Publishing is still disabled.`;
+        return synthetic
+          ? `✅ ${id} test result marked reviewed. It is synthetic and can never be published.`
+          : `✅ ${id} approved for the next authorized stage. Publishing is still disabled.`;
       }
       if (verb === "cancel") {
         if (job.status === "complete") return `${id} is already complete.`;
@@ -4473,22 +4474,29 @@ app.post("/dashboard/jobs/:id/approve", async (ctx) => {
       (Array.isArray(qa.blocking_failures) && qa.blocking_failures.length)) {
     return ctx.json({ error: "QA must pass with no blocking failures before approval." }, 409);
   }
-  if (qa.synthetic === true || qa.publishable !== true) {
-    return ctx.json({ error: "Synthetic or not-yet-cleared content cannot be approved. QA must explicitly mark it publishable." }, 409);
-  }
+  const synthetic = qa.synthetic === true || qa.publishable !== true;
   const approved = await updateProduction(ctx.env.DB, jobId, {
     status: "approved", approved_at: nowSec(),
-    detail: "approved from OpsHub dashboard; public publishing remains disabled",
+    detail: synthetic
+      ? "test result reviewed and approved (synthetic, not publishable); public publishing remains disabled"
+      : "approved from OpsHub dashboard; public publishing remains disabled",
   });
   await recordJob(ctx.env.DB, {
     job_id: "production:" + jobId + ":approved",
     service: job.studio, kind: "production_status", status: "approved",
-    detail: "Editorial approval recorded from OpsHub; publishing remains disabled",
+    detail: synthetic
+      ? "Synthetic test result approved from OpsHub; it can never be published"
+      : "Editorial approval recorded from OpsHub; publishing remains disabled",
   });
+  try {
+    await ctx.env.DB.prepare("UPDATE notifications SET read_at = ? WHERE ref = ? AND type = 'production.awaiting_approval' AND read_at IS NULL").bind(nowSec(), jobId).run();
+  } catch (_) { /* the approval still counts without the feed update */ }
   return ctx.json({
-    ok: true, job_id: jobId, status: approved.status,
+    ok: true, job_id: jobId, status: approved.status, synthetic,
     publishing_enabled: false,
-    message: "Editorial approval recorded. Public publishing remains disabled until a platform publisher is configured and separately enabled.",
+    message: synthetic
+      ? "Test result approved for review. It is synthetic and can never be published."
+      : "Editorial approval recorded. Public publishing remains disabled until a platform publisher is configured and separately enabled.",
   });
 });
 
@@ -4590,7 +4598,10 @@ app.post("/dashboard/deals/:id/decision", async (ctx) => {
     return ctx.json({ error: "decision must be take, skip or clear" }, 400);
   }
   const note = String(body.note || "").slice(0, 500);
+  const notify = body.notify !== false;
   const now = nowSec();
+  const priorRow = await ctx.env.DB.prepare("SELECT decision FROM deal_decisions WHERE deal_id = ?").bind(dealId).first();
+  const previousDecision = priorRow && priorRow.decision ? String(priorRow.decision) : "";
   if (decision === "clear") {
     await ctx.env.DB.prepare("DELETE FROM deal_decisions WHERE deal_id = ?").bind(dealId).run();
   } else {
@@ -4607,7 +4618,7 @@ app.post("/dashboard/deals/:id/decision", async (ctx) => {
   try {
     const botToken = String(ctx.env.TELEGRAM_BOT_TOKEN || "");
     const chatId = String(ctx.env.TELEGRAM_CHAT_ID || "");
-    if (botToken && chatId && decision !== "clear") {
+    if (botToken && chatId && decision !== "clear" && notify && previousDecision !== decision) {
       await sendTelegram(botToken, chatId,
         "Business Flip · " + decision.toUpperCase() + "\nDeal: " + dealId +
         (note ? "\nNote: " + note : "") +
@@ -4967,6 +4978,56 @@ app.get("/dashboard/signals", async (ctx) => {
     });
   } catch (e) {
     return ctx.json({ error: "Signal read failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+// Review a pending ICC signal from the dashboard. Approval marks the stored
+// setup as reviewed for shadow/paper tracking only; no live order is sent and
+// no price or outcome is invented. The engine's Telegram buttons remain the
+// path that starts its own paper plan.
+app.post("/dashboard/signals/:id/decision", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  const decision = String(body.decision || "").trim().toLowerCase();
+  if (!["approve", "dismiss"].includes(decision)) {
+    return ctx.json({ error: "decision must be approve or dismiss" }, 400);
+  }
+  try {
+    await ensureTables(ctx.env.DB);
+    await ensureSignalTables(ctx.env.DB);
+    const id = ctx.req.param("id");
+    const row = await ctx.env.DB.prepare("SELECT signal_id, symbol, status FROM icc_signals WHERE signal_id = ?").bind(id).first();
+    if (!row) return ctx.json({ error: "Unknown signal" }, 404);
+    if (String(row.status || "").toLowerCase() !== "pending") {
+      return ctx.json({ error: "This signal is already " + row.status + "." }, 409);
+    }
+    const now = nowSec();
+    const status = decision === "approve" ? "opened" : "dismissed";
+    const reason = decision === "approve"
+      ? "Approved from OpsHub dashboard (shadow/paper only)"
+      : "Dismissed from OpsHub dashboard";
+    await ctx.env.DB.prepare(
+      "UPDATE icc_signals SET status = ?, reason = ?, updated_at = ?, revision = revision + 1 WHERE signal_id = ? AND status = 'pending'"
+    ).bind(status, reason, now, id).run();
+    try {
+      await ctx.env.DB.prepare("UPDATE notifications SET read_at = ? WHERE ref = ? AND type = 'icc.signal_pending' AND read_at IS NULL").bind(now, id).run();
+    } catch (_) { /* feed update is best-effort */ }
+    await recordJob(ctx.env.DB, {
+      job_id: "signal-review:" + id + ":" + now, service: "icc-engine",
+      kind: "signal_review", status: status,
+      detail: row.symbol + " signal " + (decision === "approve" ? "approved" : "dismissed") + " from OpsHub dashboard; shadow/paper only, no live order",
+    }).catch(() => {});
+    return ctx.json({
+      ok: true, signal_id: id, status,
+      message: decision === "approve"
+        ? "Signal approved for paper tracking. Use Track this signal to open a paper plan; no live order is sent."
+        : "Signal dismissed and removed from the pending review queue.",
+    });
+  } catch (e) {
+    return ctx.json({ error: "Signal review failed: " + String(e).slice(0, 160) }, 500);
   }
 });
 

@@ -167,7 +167,7 @@ describe("job contract: status + transitions", () => {
     assert.equal(body.publishing_enabled, false);
   });
 
-  test("empty QA and synthetic fixtures cannot be approved", async () => {
+  test("empty QA cannot be approved and a synthetic test result can be reviewed but not published", async () => {
     const { env } = makeEnv();
     await createJob(env);
     await signedPost("/jobs/job-1/status", { status: "awaiting_approval", stage: "approval" }, env);
@@ -177,7 +177,13 @@ describe("job contract: status + transitions", () => {
       status: "awaiting_approval", stage: "approval",
       qa: { verdict: "pass", blocking_failures: [], synthetic: true },
     }, env);
-    assert.equal((await signedPost("/jobs/job-1/approve", {}, env)).status, 409);
+    const reviewed = await signedPost("/jobs/job-1/approve", {}, env);
+    assert.equal(reviewed.status, 200);
+    const body = await reviewed.json();
+    assert.equal(body.status, "approved");
+    assert.equal(body.synthetic, true);
+    assert.equal(body.publishing_enabled, false);
+    assert.match(body.job.detail, /not publishable/i);
   });
 
   test("cancel is final", async () => {
