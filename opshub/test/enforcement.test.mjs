@@ -274,13 +274,20 @@ describe("durable rate limits", () => {
   test("produce refuses the eleventh request in a minute", async () => {
     const { env } = freshEnv();
     let statuses = [];
-    for (let i = 0; i < 11; i++) {
-      const res = await app.request(
-        "/dashboard/produce",
-        { method: "POST", headers: HEADERS, body: JSON.stringify({ studio: "trendscope", topic: "topic " + i }) },
-        env,
-      );
-      statuses.push(res.status);
+    // Pin the clock so the loop cannot cross a 60-second window boundary.
+    const realNow = Date.now;
+    Date.now = () => 1_800_000_000_000;
+    try {
+      for (let i = 0; i < 11; i++) {
+        const res = await app.request(
+          "/dashboard/produce",
+          { method: "POST", headers: HEADERS, body: JSON.stringify({ studio: "trendscope", topic: "topic " + i }) },
+          env,
+        );
+        statuses.push(res.status);
+      }
+    } finally {
+      Date.now = realNow;
     }
     assert.deepEqual(statuses.slice(0, 10).every((s) => s === 200 || s === 202), true);
     assert.equal(statuses[10], 429);
