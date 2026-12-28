@@ -3611,7 +3611,7 @@ async function buildDashboardSnapshot(ctx) {
       ctx.env.DB.prepare("SELECT kind, status, COUNT(*) AS count FROM jobs GROUP BY kind, status").all(),
       ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM productions GROUP BY status").all(),
       ctx.env.DB.prepare("SELECT job_id, service, kind, status, detail, url, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 40").all(),
-      ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, output, qa, approved_at, created_at, updated_at FROM productions ORDER BY updated_at DESC LIMIT 30").all(),
+      ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, output, qa, approved_at, created_at, updated_at FROM productions WHERE status IN ('awaiting_approval','quality_review','blocked') OR job_id IN (SELECT job_id FROM productions ORDER BY updated_at DESC LIMIT 30) ORDER BY updated_at DESC LIMIT 120").all(),
       ctx.env.DB.prepare("SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at DESC, rowid DESC LIMIT 150").all(),
       ctx.env.DB.prepare("SELECT id, text, due_at, repeat_h FROM reminders WHERE active = 1 ORDER BY due_at ASC LIMIT 12").all(),
       ctx.env.DB.prepare("SELECT id, episode_id, studio, platform, channel_key, visibility, status, attempt_count, last_error, owner_message, decided_by, decided_at, created_at, updated_at, published_at FROM platform_posts ORDER BY created_at DESC LIMIT 20").all(),
