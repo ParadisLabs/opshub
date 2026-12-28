@@ -111,6 +111,11 @@ const READINESS_PROVIDERS = [
 ];
 
 export function dashboardAuthResponse(ctx) {
+  // The access middleware resolves the actor for every /dashboard and /social
+  // route: owner (HTTP Basic) or a secondary user session with its engine
+  // permissions already checked. Without an actor this falls back to the
+  // original owner Basic check so direct callers keep failing closed.
+  if (typeof ctx.get === "function" && ctx.get("actor")) return null;
   const password = String(ctx.env.DASHBOARD_PASSWORD || "");
   if (!password) return ctx.json({ error: "dashboard authentication is not configured" }, 503);
   const header = ctx.req.header("authorization") || "";

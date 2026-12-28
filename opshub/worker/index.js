@@ -37,6 +37,8 @@ import {
   dashboardAuthResponse,
 } from "./productions.js";
 import { dashboardHtml } from "./dashboard.js";
+import { dashboardAccessMiddleware, filterSnapshotForActor, registerUserRoutes } from "./users.js";
+import { userDashboardPage } from "./user_dashboard.js";
 import { verifyProviders, healthSnapshot, complete as aiComplete } from "./ai.js";
 import { runResearch, listResearch, browserRuntimeStatus, normaliseProject } from "./research.js";
 import {
@@ -169,6 +171,12 @@ import {
 } from "./scheduler.js";
 
 const app = new Hono();
+// Server-side access control for every dashboard and social route. The actor is
+// the owner (existing HTTP Basic) or a secondary user session from D1. A
+// secondary user only reaches routes allowed by the current engine permissions.
+app.use("/dashboard", dashboardAccessMiddleware());
+app.use("/dashboard/*", dashboardAccessMiddleware());
+app.use("/social/*", dashboardAccessMiddleware());
 const VERSION = "3.9.3";
 const HTTP_UNAVAILABLE = { error: "hub misconfigured" };
 const REPOS = [
@@ -3591,11 +3599,7 @@ app.post("/set-webhook", async (ctx) => {
 
 // Authenticated, read-only command-centre snapshot. This is the single dashboard
 // contract: D1 ledger + production jobs + Flip events + repository workflow signals.
-app.get("/dashboard/data", async (ctx) => {
-  const denied = dashboardAuthResponse(ctx);
-  if (denied) return denied;
-  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
-  try {
+async function buildDashboardSnapshot(ctx) {
     await ensureTables(ctx.env.DB);
     const settings = await getSettings(ctx.env.DB);
     const [engineSignal, jobCounts, productionCounts, jobs, productions, flipEvents, reminders, platformPosts, dealDecisionRows] = await Promise.all([
@@ -3723,7 +3727,7 @@ app.get("/dashboard/data", async (ctx) => {
       url: run.url || null,
       last_activity: lastActivity.get(run.repo) || lastActivity.get(activityAliases[run.repo] || "") || null,
     }));
-    return ctx.json({
+    const snapshot = {
       generated_at: nowSec(),
       location: { place: settings.place, timezone: settings.tz, lat: settings.lat, lon: settings.lon },
       // Weather is deliberately absent: the card reads /dashboard/weather so a
@@ -3780,7 +3784,21 @@ app.get("/dashboard/data", async (ctx) => {
         publishing_enabled: false, live_trading_enabled: false, unattended_purchases_enabled: false,
         project_states: Object.fromEntries(lifecycleView.projects.map((p) => [p.id, p.state])),
       },
-    });
+    };
+    return snapshot;
+}
+
+// Secondary users receive the same snapshot filtered on the server to their
+// current engine permissions; the owner response shape is unchanged.
+app.get("/dashboard/data", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    const snapshot = await buildDashboardSnapshot(ctx);
+    const actor = typeof ctx.get === "function" ? ctx.get("actor") : null;
+    if (actor && actor.type === "user") return ctx.json(filterSnapshotForActor(snapshot, actor));
+    return ctx.json(snapshot);
   } catch (e) {
     console.error("Dashboard snapshot failed:", e);
     return ctx.json({ error: "dashboard snapshot unavailable" }, 500);
@@ -6187,6 +6205,14 @@ registerProductionRoutes(app, {
 
 // Signed R2 object storage (upload / read / list / delete).
 registerFileRoutes(app, { verifySignature, HTTP_UNAVAILABLE });
+
+// Multi-user dashboard access: secondary sign-in and owner-only user management.
+registerUserRoutes(app, {
+  takeLimit,
+  rateLimitKey,
+  buildSnapshot: buildDashboardSnapshot,
+  userDashboardPage: () => userDashboardPage(VERSION),
+});
 
 // Manual, admin-only retention. Dry-run by default; approved jobs are preserved.
 app.post("/retention/run", async (ctx) => {

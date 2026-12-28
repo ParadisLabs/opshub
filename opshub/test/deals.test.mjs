@@ -34,12 +34,14 @@ const JSON_HEADERS = { ...AUTH, "content-type": "application/json" };
 const SECRET = "deal-test-webhook-secret";
 const CHAT = "5150";
 
+// Comp dates are relative to today so the 30-day recency rule stays testable.
+const day = (daysAgo) => new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
 const comps = (overrides = []) => [
-  { price: 380, source: "swappa_sold", date: "2026-11-20", condition: "good", note: "avg sale" },
-  { price: 390, source: "swappa_sold", date: "2026-11-28", condition: "good", note: "avg sale" },
-  { price: 400, source: "backmarket_good_sold", date: "2026-11-25", condition: "good", note: "sold" },
-  { price: 300, source: "swappa_sold", date: "2026-01-02", condition: "good", note: "old sale" },
-  { price: 470, source: "swappa_asking", date: "2026-12-01", condition: "good", note: "asking only" },
+  { price: 380, source: "swappa_sold", date: day(20), condition: "good", note: "avg sale" },
+  { price: 390, source: "swappa_sold", date: day(10), condition: "good", note: "avg sale" },
+  { price: 400, source: "backmarket_good_sold", date: day(15), condition: "good", note: "sold" },
+  { price: 300, source: "swappa_sold", date: day(400), condition: "good", note: "old sale" },
+  { price: 470, source: "swappa_asking", date: day(1), condition: "good", note: "asking only" },
   ...overrides,
 ];
 
@@ -120,9 +122,9 @@ describe("deal detail and evidence-backed offer", () => {
 
   test("shows no offer when every sold comp is stale", async () => {
     const stale = [
-      { price: 500, source: "swappa_sold", date: "2026-01-05" },
-      { price: 510, source: "swappa_sold", date: "2026-02-05" },
-      { price: 520, source: "swappa_sold", date: "2026-03-05" },
+      { price: 500, source: "swappa_sold", date: day(120) },
+      { price: 510, source: "swappa_sold", date: day(110) },
+      { price: 520, source: "swappa_sold", date: day(100) },
     ];
     const { env } = await seeded({ evidence: stale });
     const deal = (await (await app.request("/dashboard/deals/ps5-1", { headers: AUTH }, env)).json()).deal;
