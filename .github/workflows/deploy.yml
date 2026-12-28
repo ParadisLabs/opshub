@@ -814,17 +814,21 @@ jobs:
             expect(snapshot.status === 200, "Dashboard snapshot returned HTTP " + snapshot.status);
             const deal = (snapshot.data.deals || [])[0];
             if (deal) {
+              const priorDecision = deal.decision === "take" || deal.decision === "skip" ? deal.decision : null;
               const decided = await call("/dashboard/deals/" + encodeURIComponent(deal.deal_id) + "/decision", {
-                method: "POST", body: { decision: "take" },
+                method: "POST", body: { decision: "take", notify: false },
               });
               expect(decided.status === 200, "TAKE returned HTTP " + decided.status);
               const after = await call("/dashboard/data");
               const updated = (after.data.deals || []).find((d) => d.deal_id === deal.deal_id);
               expect(updated && updated.decision === "take", "TAKE did not persist");
+              // Restore the operator's prior decision (or clear it). notify:false and
+              // the decision restore keep this check from sending Telegram messages
+              // or changing the operator's saved decision on every deploy.
               await call("/dashboard/deals/" + encodeURIComponent(deal.deal_id) + "/decision", {
-                method: "POST", body: { decision: "clear" },
+                method: "POST", body: priorDecision ? { decision: priorDecision, notify: false } : { decision: "clear", notify: false },
               });
-              console.log("Business Flip TAKE persisted and was cleared for verification on " + deal.deal_id + ".");
+              console.log("Business Flip TAKE persisted and was restored to " + (priorDecision || "undecided") + " for verification on " + deal.deal_id + ".");
 
               // ---- Deal detail, comps evidence and transition rules ----
               const detail = await call("/dashboard/deals/" + encodeURIComponent(deal.deal_id));

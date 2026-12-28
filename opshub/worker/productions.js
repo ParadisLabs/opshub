@@ -302,13 +302,12 @@ export function registerProductionRoutes(app, deps) {
       if (qa.verdict !== "pass" || (Array.isArray(qa.blocking_failures) && qa.blocking_failures.length)) {
         return ctx.json({ error: `QA is ${qa.verdict || "missing"}; empty or blocked QA cannot pass` }, 409);
       }
-      if (qa.synthetic === true || qa.publishable === false) {
-        return ctx.json({ error: "synthetic fixtures cannot be approved for publishing" }, 409);
-      }
+      const synthetic = qa.synthetic === true || qa.publishable !== true;
       const job = await updateProduction(ctx.env.DB, cur.job_id, {
-        status: "approved", approved_at: nowSec(), detail: "approved",
+        status: "approved", approved_at: nowSec(),
+        detail: synthetic ? "test result reviewed (synthetic, not publishable)" : "approved",
       });
-      return ctx.json({ status: "approved", job, publishing_enabled: false });
+      return ctx.json({ status: "approved", job, synthetic, publishing_enabled: false });
     } catch (e) {
       return ctx.json({ error: String(e).slice(0, 200) }, 500);
     }

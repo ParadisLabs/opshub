@@ -419,7 +419,7 @@ describe("dashboard", () => {
     }
   });
 
-  test("dashboard approval rejects synthetic output and approves only passing editorial QA", async () => {
+  test("dashboard approval reviews synthetic test output without publishing and approves passing editorial QA", async () => {
     const sqlite = new DatabaseSync(":memory:");
     const env = { DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password" };
     const headers = {
@@ -435,8 +435,13 @@ describe("dashboard", () => {
       .run("editorial-1","trendscope","Verified editorial video","awaiting_approval","approval",100,"real QA","https://github.com/ParadisLabs/trendscope-studio/actions/runs/123",
         JSON.stringify({verdict:"pass",synthetic:false,publishable:true,blocking_failures:[]}),null,now,now);
 
-    const blocked = await app.request("/dashboard/jobs/synthetic-1/approve", {method:"POST",headers}, env);
-    assert.equal(blocked.status, 409);
+    const reviewed = await app.request("/dashboard/jobs/synthetic-1/approve", {method:"POST",headers}, env);
+    assert.equal(reviewed.status, 200);
+    const reviewedBody = await reviewed.json();
+    assert.equal(reviewedBody.status, "approved");
+    assert.equal(reviewedBody.synthetic, true);
+    assert.equal(reviewedBody.publishing_enabled, false);
+    assert.match(reviewedBody.message, /never be published/i);
     const approved = await app.request("/dashboard/jobs/editorial-1/approve", {method:"POST",headers}, env);
     assert.equal(approved.status, 200);
     const body = await approved.json();
@@ -444,6 +449,32 @@ describe("dashboard", () => {
     assert.equal(body.publishing_enabled, false);
     const row = sqlite.prepare("SELECT status FROM productions WHERE job_id = ?").get("editorial-1");
     assert.equal(row.status, "approved");
+  });
+
+  test("dashboard can approve or dismiss a pending ICC signal for paper tracking only", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = { DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password" };
+    const headers = {
+      authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=",
+    };
+    const warm = await app.request("/dashboard/data", { headers }, env);
+    assert.equal(warm.status, 200);
+    const now = Math.floor(Date.now() / 1000);
+    sqlite.prepare("INSERT INTO icc_signals (signal_id,symbol,direction,timeframe,entry,sl,tp,tp_r,tier,quality,momentum,session,regime,status,reason,source,source_ts,created_at,updated_at,revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("BTC|1|50000|1","BTC",1,"15m",50000,49000,52000,2,"A",80,60,"ny",1,"pending","","icc-engine",now,now,now,1);
+    const approved = await app.request("/dashboard/signals/" + encodeURIComponent("BTC|1|50000|1") + "/decision", {
+      method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ decision: "approve" }),
+    }, env);
+    assert.equal(approved.status, 200);
+    const body = await approved.json();
+    assert.equal(body.status, "opened");
+    assert.match(body.message, /no live order/i);
+    const row = sqlite.prepare("SELECT status FROM icc_signals WHERE signal_id = ?").get("BTC|1|50000|1");
+    assert.equal(row.status, "opened");
+    const again = await app.request("/dashboard/signals/" + encodeURIComponent("BTC|1|50000|1") + "/decision", {
+      method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ decision: "dismiss" }),
+    }, env);
+    assert.equal(again.status, 409);
   });
 
   test("health reports cron authentication readiness without exposing the secret", async () => {
