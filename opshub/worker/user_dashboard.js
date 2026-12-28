@@ -188,7 +188,7 @@ summary{cursor:pointer;color:var(--muted);font-size:12px}
       card.appendChild(node("div","small",engineStatus(perm,data)));
       if(perm.read){var caps=node("div","caps");var r=document.createElement("strong");r.textContent="You can read: ";caps.appendChild(r);caps.appendChild(document.createTextNode(perm.read));card.appendChild(caps);}
       if(perm.can_write&&perm.approved){var caps2=node("div","caps");var w=document.createElement("strong");w.textContent="You can do: ";caps2.appendChild(w);caps2.appendChild(document.createTextNode(perm.approved));card.appendChild(caps2);}else{card.appendChild(node("div","foot","View only. Write actions are refused by the server."));}
-      var openLink=document.createElement("a");openLink.href=targetUrl;openLink.textContent="Open in full dashboard ↗";openLink.style.cssText="display:inline-block;margin-top:8px;font-size:12px;color:var(--blue);text-decoration:none";      openLink.target="_blank";openLink.rel="noopener";card.appendChild(openLink);
+      var openLink=document.createElement("a");openLink.href=targetUrl;openLink.textContent="Open engine view ↗";openLink.style.cssText="display:inline-block;margin-top:8px;font-size:12px;color:var(--blue);text-decoration:none";      openLink.target="_blank";openLink.rel="noopener";card.appendChild(openLink);
       host.appendChild(card);
     });
   }
