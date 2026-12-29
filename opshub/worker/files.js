@@ -32,7 +32,7 @@ function json(body, status = 200) {
 }
 
 export function registerFileRoutes(app, deps) {
-  const { verifySignature, HTTP_UNAVAILABLE } = deps;
+  const { verifySignature, HTTP_UNAVAILABLE, onStored } = deps;
 
   async function authorize(ctx, bytes, key) {
     const secret = ctx.env.HUB_WEBHOOK_SECRET;
@@ -58,6 +58,11 @@ export function registerFileRoutes(app, deps) {
         httpMetadata: { contentType },
         customMetadata: { sha256: auth.bodyHash },
       });
+      // Register production artifacts (jobs/<job_id>/<kind>/<file>) in the
+      // shared deliverable table. A registration failure never fails upload.
+      if (typeof onStored === "function") {
+        try { await onStored(ctx, key, { contentType, size: bytes.byteLength }); } catch (_) { /* best effort */ }
+      }
       return json({ stored: true, path: key, sha256: auth.bodyHash, size: bytes.byteLength });
     } catch (e) {
       return json({ error: "store failed: " + String(e).slice(0, 160) }, 500);

@@ -87,6 +87,65 @@ export const ENGINES = [
   },
 ];
 export const ENGINE_IDS = ENGINES.map((e) => e.id);
+
+// Granular organization permissions. They are separate from the engine
+// read_only/approved level: an approved ICC user still cannot decide on a
+// trade opportunity unless the specific grant is present. Studio grants are
+// per studio, so a user can trigger one studio and only read another.
+export const ORG_STUDIOS = [
+  { id: "trendscope", label: "TrendScope Studio (Faceless Studio)", engine_id: "faceless_studio" },
+  { id: "true-crime", label: "Turkish True Crime Studio (Faceless Türkçe Studio)", engine_id: "faceless_turkce" },
+  { id: "deep-history", label: "Deep History Studio", engine_id: "deep_history" },
+];
+export const STUDIO_GRANT_ACTIONS = [
+  ["view", "View studio"],
+  ["history", "View production history"],
+  ["trigger", "Trigger production"],
+  ["monitor", "Monitor jobs"],
+  ["download", "Download deliverables"],
+  ["deliver", "Upload or confirm delivery"],
+  ["review", "Review and approve output"],
+];
+export const ICC_GRANTS = [
+  ["icc.view_analytics", "View ICC historical performance analytics"],
+  ["icc.view_opportunities", "View assigned trade opportunities"],
+  ["icc.decide_take", "TAKE an assigned opportunity"],
+  ["icc.decide_skip", "SKIP an assigned opportunity"],
+  ["icc.view_trade_history", "View resolved trade history"],
+  ["icc.record_execution", "Record an actual execution against an accepted opportunity"],
+  ["icc.manage_assignments", "Assign opportunities to operators"],
+  ["icc.manage_opportunities", "Publish opportunities from eligible signals"],
+];
+export const GRANULAR_PERMISSIONS = [
+  ...ICC_GRANTS.map(([id, label]) => ({ id, label, group: "icc" })),
+  ...ORG_STUDIOS.flatMap((studio) => STUDIO_GRANT_ACTIONS.map(([action, label]) => ({
+    id: `studio.${studio.id}.${action}`,
+    label: `${studio.label}: ${label}`,
+    group: "studio",
+    studio: studio.id,
+    action,
+  }))),
+];
+export const GRANT_IDS = GRANULAR_PERMISSIONS.map((g) => g.id);
+export const ORG_ROLES = ["director", "trading_operator", "studio_operator", "collaborator", "viewer"];
+export function normalizeGrants(input) {
+  if (input == null) return { value: [] };
+  if (!Array.isArray(input)) return { error: "grants must be an array" };
+  const out = [];
+  const seen = new Set();
+  for (const raw of input) {
+    const id = String(typeof raw === "object" && raw ? (raw.id || raw.permission || "") : (raw || "")).trim();
+    if (!GRANT_IDS.includes(id)) return { error: `unknown permission grant: ${id || "(empty)"}` };
+    if (!seen.has(id)) { seen.add(id); out.push(id); }
+  }
+  return { value: out };
+}
+export function normalizeOrgRole(value) {
+  if (value === undefined) return null;
+  const role = String(value || "").trim().toLowerCase() || "collaborator";
+  if (!ORG_ROLES.includes(role)) return { error: "org_role must be one of " + ORG_ROLES.join(", ") };
+  return { value: role };
+}
 const ENGINE_LABELS = Object.fromEntries(ENGINES.map((e) => [e.id, e.label]));
 const ENGINE_BY_ID = Object.fromEntries(ENGINES.map((e) => [e.id, e]));
 
@@ -188,6 +247,19 @@ export const USER_DDL = [
      created_at INTEGER NOT NULL
    )`,
   `CREATE INDEX IF NOT EXISTS idx_access_audit_created ON access_audit_log(created_at)`,
+  `CREATE TABLE IF NOT EXISTS user_grants (
+     id TEXT PRIMARY KEY,
+     user_id TEXT NOT NULL,
+     permission TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     UNIQUE (user_id, permission)
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_user_grants_user ON user_grants(user_id)`,
+  `CREATE TABLE IF NOT EXISTS user_profiles (
+     user_id TEXT PRIMARY KEY,
+     org_role TEXT NOT NULL DEFAULT 'collaborator',
+     updated_at INTEGER NOT NULL
+   )`,
 ];
 
 export async function ensureUserTables(db) {
@@ -388,13 +460,15 @@ export async function listPermissionRows(db, userId) {
   }));
 }
 
-export function publicUser(row, permissions = []) {
+export function publicUser(row, permissions = [], grants = []) {
   const active = permissions.filter((p) => p.enabled && p.access_level !== "hidden");
   return {
     id: row.id,
     username: row.username,
     display_name: row.display_name,
     role: row.role || "user",
+    org_role: row.org_role || "collaborator",
+    grants: grants.map((g) => ({ id: g, label: (GRANULAR_PERMISSIONS.find((p) => p.id === g) || {}).label || g })),
     status: row.status,
     must_change_password: Number(row.must_change_password) === 1,
     created_at: row.created_at,
@@ -411,15 +485,30 @@ export function publicUser(row, permissions = []) {
 
 async function getUserRow(db, id) {
   return db.prepare(
-    "SELECT id, username, display_name, role, status, must_change_password, created_at, updated_at, last_login_at FROM users WHERE id = ?",
+    "SELECT u.id, u.username, u.display_name, u.role, u.status, u.must_change_password, u.created_at, u.updated_at, u.last_login_at, COALESCE(p.org_role, 'collaborator') AS org_role FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id WHERE u.id = ?",
   ).bind(id).first();
+}
+
+export async function listGrantIds(db, userId) {
+  const rows = await db.prepare("SELECT permission FROM user_grants WHERE user_id = ? ORDER BY permission").bind(userId).all();
+  return (rows.results || []).map((r) => String(r.permission)).filter((id) => GRANT_IDS.includes(id));
+}
+
+async function replaceGrants(db, userId, grants) {
+  await db.prepare("DELETE FROM user_grants WHERE user_id = ?").bind(userId).run();
+  const now = Math.floor(Date.now() / 1000);
+  for (const permission of grants) {
+    await db.prepare("INSERT INTO user_grants (id, user_id, permission, created_at) VALUES (?,?,?,?)")
+      .bind(randomId("grt"), userId, permission, now).run();
+  }
 }
 
 export async function getUserWithPermissions(db, id) {
   const row = await getUserRow(db, id);
   if (!row) return null;
   const permissions = await listPermissionRows(db, id);
-  return publicUser(row, permissions);
+  const grants = await listGrantIds(db, id);
+  return publicUser(row, permissions, grants);
 }
 
 export async function listUsers(db) {
@@ -440,7 +529,19 @@ export async function listUsers(db) {
       updated_at: row.updated_at,
     });
   }
-  return (rows.results || []).map((row) => publicUser(row, byUser.get(row.id) || []));
+  const grantRows = await db.prepare("SELECT user_id, permission FROM user_grants ORDER BY permission").all();
+  const grantsByUser = new Map();
+  for (const row of grantRows.results || []) {
+    if (!grantsByUser.has(row.user_id)) grantsByUser.set(row.user_id, []);
+    grantsByUser.get(row.user_id).push(row.permission);
+  }
+  const profileRows = await db.prepare("SELECT user_id, org_role FROM user_profiles").all();
+  const roleByUser = new Map((profileRows.results || []).map((r) => [r.user_id, r.org_role]));
+  return (rows.results || []).map((row) => publicUser(
+    { ...row, org_role: roleByUser.get(row.id) || "collaborator" },
+    byUser.get(row.id) || [],
+    grantsByUser.get(row.id) || [],
+  ));
 }
 
 async function replacePermissions(db, userId, permissions) {
@@ -473,6 +574,10 @@ export async function createUser(db, input = {}, actor = "owner") {
   const permsInput = hasPerms ? (input.permissions !== undefined ? input.permissions : input.engines) : ENGINES.map((e) => ({ engine_id: e.id, access_level: "read_only" }));
   const perms = normalizePermissions(permsInput);
   if (perms.error) return { error: perms.error, status: 400 };
+  const grants = normalizeGrants(input.grants);
+  if (grants.error) return { error: grants.error, status: 400 };
+  const orgRole = normalizeOrgRole(input.org_role);
+  if (orgRole && orgRole.error) return { error: orgRole.error, status: 400 };
 
   const existing = await db.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").bind(username).first();
   if (existing) return { error: "username already exists", status: 409 };
@@ -489,8 +594,11 @@ export async function createUser(db, input = {}, actor = "owner") {
     throw e;
   }
   await replacePermissions(db, id, perms.value);
+  await replaceGrants(db, id, grants.value);
+  await db.prepare("INSERT INTO user_profiles (user_id, org_role, updated_at) VALUES (?,?,?)")
+    .bind(id, (orgRole && orgRole.value) || "collaborator", now).run();
   const user = await getUserWithPermissions(db, id);
-  await audit(db, { actor, target: id, action: "user.created", details: { username, engines: perms.value.length } });
+  await audit(db, { actor, target: id, action: "user.created", details: { username, engines: perms.value.length, org_role: (orgRole && orgRole.value) || "collaborator", grants: grants.value } });
   return { user, passcode, generated };
 }
 
@@ -514,6 +622,26 @@ export async function updateUser(db, id, patch = {}, actor = "owner") {
   const now = Math.floor(Date.now() / 1000);
   await db.prepare("UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?").bind(displayName, now, id).run();
   if (permissionsChanged) await replacePermissions(db, id, perms.value);
+  let grantsChanged = false;
+  if (patch.grants !== undefined) {
+    const g = normalizeGrants(patch.grants);
+    if (g.error) return { error: g.error, status: 400 };
+    await replaceGrants(db, id, g.value);
+    grantsChanged = true;
+  }
+  let orgRoleChanged = false;
+  if (patch.org_role !== undefined) {
+    const r = normalizeOrgRole(patch.org_role);
+    if (r.error) return { error: r.error, status: 400 };
+    await db.prepare("INSERT INTO user_profiles (user_id, org_role, updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET org_role = excluded.org_role, updated_at = excluded.updated_at")
+      .bind(id, r.value, now).run();
+    orgRoleChanged = true;
+    await audit(db, { actor, target: id, action: "user.role_updated", details: { username: row.username, org_role: r.value } });
+  }
+  if (grantsChanged) {
+    const g = normalizeGrants(patch.grants);
+    await audit(db, { actor, target: id, action: "user.grants_updated", details: { username: row.username, grants: g.value } });
+  }
   const user = await getUserWithPermissions(db, id);
   if (permissionsChanged) {
     await audit(db, {
@@ -708,12 +836,20 @@ export async function actorFromToken(db, token) {
   if (row.status !== "active") return null;
   if (row.role !== "user") return null;
   const permissions = await loadPermissionMap(db, row.id);
+  const grants = await listGrantIds(db, row.id);
+  let orgRole = "collaborator";
+  try {
+    const profile = await db.prepare("SELECT org_role FROM user_profiles WHERE user_id = ?").bind(row.id).first();
+    if (profile && profile.org_role) orgRole = String(profile.org_role);
+  } catch (e) { /* profile table is created with user tables */ }
   return {
     type: "user",
     id: row.id,
     username: row.username,
     display_name: row.display_name,
     role: "user",
+    org_role: orgRole,
+    grants,
     session_id: row.session_id,
     expires_at: Number(row.expires_at),
     must_change_password: Number(row.must_change_password) === 1,
@@ -776,6 +912,11 @@ export function routeAccess(method, path) {
   const m = String(method || "GET").toUpperCase() === "HEAD" ? "GET" : String(method || "GET").toUpperCase();
   const p = String(path || "").split("?")[0];
   if (m === "GET" && p === "/dashboard/users") return { access: "owner" };
+  // Organization endpoints authenticate the actor here and enforce the
+  // specific granular grant or owner-only rule inside each handler.
+  if (/^\/dashboard\/org(\/|$)/.test(p)) return { access: "user" };
+  if (/^\/dashboard\/icc\/opportunities(\/|$)/.test(p)) return { access: "user" };
+  if (m === "POST" && p === "/dashboard/produce") return { access: "user" };
   for (const rule of USER_ROUTES) {
     if (!rule.methods.includes(m)) continue;
     if (!rule.pattern.test(p)) continue;
@@ -834,7 +975,7 @@ export async function resolveActor(ctx) {
   if (header.startsWith("Basic ")) {
     if (!password) return { response: notConfiguredResponse(ctx) };
     if (ownerBasicOk(header, password)) {
-      return { actor: { type: "owner", id: "owner", username: "operator", display_name: "Owner", role: "owner" } };
+      return { actor: { type: "owner", id: "owner", username: "operator", display_name: "Owner", role: "owner", org_role: "director", grants: GRANT_IDS.slice() } };
     }
     return { response: unauthorizedResponse(ctx) };
   }
@@ -1144,7 +1285,8 @@ export async function permissionsForPreview(db, userId) {
   const row = await getUserRow(db, userId);
   if (!row) return null;
   const permissions = await loadPermissionMap(db, userId);
-  return { type: "user", id: row.id, username: row.username, display_name: row.display_name, role: "user", permissions };
+  const grants = await listGrantIds(db, userId);
+  return { type: "user", id: row.id, username: row.username, display_name: row.display_name, role: "user", org_role: row.org_role || "collaborator", grants, permissions };
 }
 
 // ---------------------------------------------------------------------------
@@ -1324,6 +1466,8 @@ export function registerUserRoutes(app, deps = {}) {
         authenticated: true,
         user: { username: actor.username, display_name: actor.display_name, must_change_password: actor.must_change_password },
         permissions: compactPermissions(actor.permissions),
+        grants: actor.grants || [],
+        org_role: actor.org_role || "collaborator",
         expires_at: actor.expires_at,
       }, 200, { "cache-control": "no-store" });
     } catch (e) {
@@ -1367,7 +1511,7 @@ export function registerUserRoutes(app, deps = {}) {
     try {
       await ensureUserTables(ctx.env.DB);
       const users = await listUsers(ctx.env.DB);
-      return ctx.json({ users, engines: ENGINES, access_levels: ACCESS_LEVELS }, 200, { "cache-control": "no-store" });
+      return ctx.json({ users, engines: ENGINES, access_levels: ACCESS_LEVELS, granular_permissions: GRANULAR_PERMISSIONS, org_roles: ORG_ROLES }, 200, { "cache-control": "no-store" });
     } catch (e) {
       console.error("User list failed:", e);
       return clientError(ctx, "user list unavailable", 500);
@@ -1428,6 +1572,8 @@ export function registerUserRoutes(app, deps = {}) {
       if (body.display_name !== undefined) patch.display_name = body.display_name;
       if (body.permissions !== undefined) patch.permissions = body.permissions;
       else if (body.engines !== undefined) patch.engines = body.engines;
+      if (body.grants !== undefined) patch.grants = body.grants;
+      if (body.org_role !== undefined) patch.org_role = body.org_role;
       const actor = ctx.get("actor") || "owner";
       const result = await updateUser(ctx.env.DB, ctx.req.param("id"), patch, actor);
       if (result.error) return clientError(ctx, result.error, result.status || 400);
