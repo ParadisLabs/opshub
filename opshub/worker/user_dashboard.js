@@ -166,7 +166,8 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
   function node(tag,cls,text){var n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined&&text!==null)n.textContent=String(text);return n;}
   function fmtTime(sec){if(!sec)return "—";var d=new Date(Number(sec)*1000);return isNaN(d.getTime())?"—":d.toLocaleString();}
   function api(path,options){
-    var config=Object.assign({credentials:"same-origin",headers:{accept:"application/json"}},options||{});
+    var config=Object.assign({credentials:"same-origin"},options||{});
+    config.headers=Object.assign({accept:"application/json","x-opshub-user-session":"1"},config.headers||{});
     if(config.json!==undefined){config.body=JSON.stringify(config.json);config.headers["content-type"]="application/json";delete config.json;}
     return fetch(path,config).then(function(res){
       return res.text().then(function(raw){
@@ -388,10 +389,9 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
 
   function showApp(me){
     state.me=me;
-    // The personal page is retained only for passcode setup/account recovery.
-    // Normal sign-in lands in the shared, permission-filtered OpsHub shell.
-    var accountOnly=new URLSearchParams(location.search).get("account")==="1";
-    if(!(me.user&&me.user.must_change_password)&&!accountOnly){location.replace("/dashboard");return;}
+    // Keep secondary users on their own dashboard entry point. Sending them
+    // to /dashboard can collide with a browser-cached owner Basic credential;
+    // all personal-page API calls carry an explicit secondary-session marker.
     byId("login-view").hidden=true;byId("app-view").hidden=false;byId("logout-btn").hidden=false;
     byId("account-identity").textContent=(me.user?me.user.display_name:"")+" (@"+(me.user?me.user.username:"")+")";
     byId("session-expiry").textContent=fmtTime(me.expires_at);
