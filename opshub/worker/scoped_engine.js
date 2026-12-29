@@ -78,7 +78,8 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
   <div class="topbar">
     <div class="brand"><span class="brand-mark">O</span><span>OpsHub</span><span class="small">v${v} · scoped</span></div>
     <div class="account-actions" style="display:flex;gap:8px">
-      <a href="/user" style="color:var(--blue);text-decoration:none;font-size:12px">Personal dashboard</a>
+      <a href="/user" style="color:var(--blue);text-decoration:none;font-size:12px">Overview</a>
+      <span id="engine-nav" style="display:flex;gap:7px;flex-wrap:wrap"></span>
       <button type="button" id="logout-btn" hidden>Log out</button>
     </div>
   </div>
@@ -131,7 +132,10 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
   }
   function showApp(){
     byId("login-view").hidden=true;byId("app-view").hidden=false;byId("logout-btn").hidden=false;
-    byId("view-title").textContent=VIEW.toUpperCase()+" · scoped view";
+    var permissions=myPerms(state.me),active=permissions.find(function(p){return p.engine_id===VIEW;});
+    byId("view-title").textContent=(active&&active.engine_label?active.engine_label:VIEW.replace(/_/g," "))+" workspace";
+    var nav=byId("engine-nav");nav.textContent="";
+    permissions.forEach(function(p){var a=document.createElement("a");a.href="/user/engine/"+encodeURIComponent(p.engine_id);a.textContent=p.engine_label||p.engine_id;a.style.cssText="color:"+(p.engine_id===VIEW?"var(--cyan)":"var(--blue)")+";text-decoration:none;font-size:11px;padding:4px 7px;border:1px solid var(--line);border-radius:8px";if(p.engine_id===VIEW)a.setAttribute("aria-current","page");nav.appendChild(a);});
   }
 
   // Engine access check. /user/api/me returns permissions at the top level;
