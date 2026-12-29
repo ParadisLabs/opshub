@@ -78,13 +78,14 @@ describe("owner access and re-authentication", () => {
     assert.equal(r2.status, 200);
   });
 
-  test("secondary sign-in page routes established sessions to the shared shell", async () => {
+  test("secondary sign-in page keeps established sessions in the personal workspace", async () => {
     const { env } = seeded();
     const page = await app.request("/user", { method: "GET" }, env);
     assert.equal(page.status, 200);
     const html = await page.text();
-    assert.match(html, /location\.replace\("\/dashboard"\)/);
-    assert.match(html, /accountOnly/);
+    assert.match(html, /x-opshub-user-session/);
+    assert.match(html, /Your dashboard/);
+    assert.doesNotMatch(html, /location\.replace\("\/dashboard"\)/);
   });
 
   test("secondary user receives the shared dashboard shell but remains denied owner-only APIs", async () => {
@@ -110,6 +111,31 @@ describe("owner access and re-authentication", () => {
     assert.equal(res.status, 200);
     const res2 = await app.request("/dashboard/signals", { method: "GET", headers: { cookie } }, env);
     assert.equal(res2.status, 200);
+  });
+
+  test("secondary dashboard explicitly keeps its session when the browser also sends cached owner Basic auth", async () => {
+    const { env } = seeded();
+    await createUser(env);
+    const cookie = await loginCookie(env);
+    const res = await app.request("/dashboard/data", {
+      method: "GET",
+      headers: { authorization: AUTH, cookie, "x-opshub-user-session": "1" },
+    }, env);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.access.actor.type, "user");
+    assert.equal(data.access.actor.username, "alice");
+    assert.deepEqual((data.access.permissions || []).map((p) => p.engine_id), ["icc"]);
+    assert.equal(res.headers.get("set-cookie"), null);
+  });
+
+  test("secondary-session marker without a valid secondary cookie never falls back to owner Basic auth", async () => {
+    const { env } = seeded();
+    const res = await app.request("/dashboard/data", {
+      method: "GET",
+      headers: { authorization: AUTH, "x-opshub-user-session": "1" },
+    }, env);
+    assert.equal(res.status, 401);
   });
 
   test("owner re-authenticates after a secondary session: Basic auth wins and cookie is cleared", async () => {
