@@ -3781,13 +3781,13 @@ async function buildDashboardSnapshot(ctx) {
       location: { place: (settings && settings.place) || "Cyprus", timezone: (settings && settings.tz) || "Europe/Nicosia", lat: (settings && settings.lat) || 35.17, lon: (settings && settings.lon) || 33.36 },
       // Weather is deliberately absent: the card reads /dashboard/weather so a
       // slow Open-Meteo response can never hold the telemetry snapshot.
-      engines_source: engineSignal.source,
-      engines_age_s: engineSignal.age_s,
-      engines_degraded: engineSignal.degraded === true,
+      engines_source: (engineSignal && engineSignal.source) || "unknown",
+      engines_age_s: (engineSignal && engineSignal.age_s) || null,
+      engines_degraded: (engineSignal && engineSignal.degraded) === true,
       engines,
       tasks: {
         ...counts,
-        recent: (jobs.results || []).slice(0, 16).map((j) => ({
+        recent: ((jobs && jobs.results) || []).filter(Boolean).slice(0, 16).map((j) => ({
           id: j.job_id, service: j.service, kind: j.kind, status: j.status,
           detail: j.detail, url: j.url, updated_at: j.updated_at,
         })),
@@ -3853,7 +3853,7 @@ app.get("/dashboard/data", async (ctx) => {
     return ctx.json(snapshot);
   } catch (e) {
     console.error("Dashboard snapshot failed:", e && e.stack ? e.stack : e);
-    return ctx.json({ error: "dashboard snapshot unavailable" }, 500);
+    return ctx.json({ error: "dashboard snapshot unavailable", detail: String(e && e.message ? e.message : e).slice(0, 500) }, 500);
   }
 });
 
