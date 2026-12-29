@@ -440,7 +440,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
     api("/user/password",{method:"POST",json:{current_passcode:current,new_passcode:next}}).then(function(d){
       msg.className="msg good";msg.textContent=d.message||"Passcode updated.";
       byId("current-passcode").value="";byId("new-passcode").value="";byId("confirm-passcode").value="";
-      location.replace("/dashboard");
+      location.reload();
     }).catch(function(e){
       msg.className="msg bad";msg.textContent=e.message||"Passcode change failed.";
     }).finally(function(){btn.disabled=false;});
