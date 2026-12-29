@@ -366,9 +366,15 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
             var controls=node("div","control-row");
             var be=node("button","mini-button","Move stop to break-even");be.type="button";
             be.addEventListener("click",function(){if(confirm("Move this paper plan's stop to its original entry price?"))action(t,"move_stop_breakeven",{});});
+            var stopBtn=node("button","mini-button","Update stop");stopBtn.type="button";
+            stopBtn.addEventListener("click",function(){var price=prompt("New stop price:",String(t.stop));if(price===null)return;var n=Number(price);if(!Number.isFinite(n)||n<=0||(t.direction==="long"?n>=Number(t.entry):n<=Number(t.entry))){status("Stop must be positive and on the losing side of entry.",true);return;}action(t,"set_stop",{price:n,reason:"Updated from scoped trade workspace"});});
+            var targetBtn=node("button","mini-button","Set TP1");targetBtn.type="button";
+            targetBtn.addEventListener("click",function(){var price=prompt("TP1 target price:",String((t.targets||{}).tp1||""));if(price===null)return;var n=Number(price);if(!Number.isFinite(n)||n<=0||(t.direction==="long"?n<=Number(t.entry):n>=Number(t.entry))){status("Target must be positive and beyond entry in the profitable direction.",true);return;}action(t,"set_target",{label:"tp1",price:n,reason:"Updated from scoped trade workspace"});});
+            var partial=node("button","mini-button","Record partial close");partial.type="button";
+            partial.addEventListener("click",function(){var price=prompt("Verified partial-close price:");if(price===null)return;var percent=prompt("Percentage of initial position closed (1–100):");if(percent===null)return;var p=Number(percent),n=Number(price);if(!Number.isFinite(n)||n<=0||!Number.isFinite(p)||p<=0||p>100){status("Enter a valid price and percentage between 1 and 100.",true);return;}action(t,"partial_close",{price:n,percent:p,reason:"Partial close recorded from scoped trade workspace"});});
             var close=node("button","mini-button","Close paper plan");close.type="button";
             close.addEventListener("click",function(){var price=prompt("Closing price (use a verified market price):");if(price===null||!String(price).trim())return;if(!Number.isFinite(Number(price))||Number(price)<=0){status("Enter a valid positive closing price.",true);return;}if(confirm("Record a paper close at "+price+"? This does not place a broker order."))action(t,"close",{price:Number(price),reason:"Closed from scoped trade workspace"});});
-            controls.appendChild(be);controls.appendChild(close);card.appendChild(controls);
+            controls.appendChild(be);controls.appendChild(stopBtn);controls.appendChild(targetBtn);controls.appendChild(partial);controls.appendChild(close);card.appendChild(controls);
           }
           host.appendChild(card);
         });
