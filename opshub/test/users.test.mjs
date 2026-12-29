@@ -14,6 +14,7 @@ globalThis.fetch = async (url) => {
 };
 
 const app = (await import("../worker/index.js")).default;
+const { scopedEngineIdsFor, scopedEngineHtml } = await import("../worker/scoped_engine.js");
 
 function d1(sqlite) {
   return {
@@ -718,3 +719,31 @@ describe("secondary dashboard page and secret exposure", () => {
     assert.equal(noPassword.status, 503);
   });
 });
+
+
+describe("scoped engine view routing", () => {
+  test("ICC, trades and market views require distinct engine grants", () => {
+    assert.deepEqual(scopedEngineIdsFor("icc"), ["icc"]);
+    assert.deepEqual(scopedEngineIdsFor("trades"), ["trades"]);
+    assert.deepEqual(scopedEngineIdsFor("market"), ["market"]);
+
+    const tradeHtml = scopedEngineHtml("trades");
+    assert.match(tradeHtml, /if\(VIEW==="icc"\)renderIcc\(\);else renderGeneric\(\)/);
+    assert.match(tradeHtml, /"trades":\["\/dashboard\/icc\/paper-trades\?limit=50","\/dashboard\/icc\/trades"\]/);
+    assert.doesNotMatch(tradeHtml, /Paper trades \(backlog\)/);
+  });
+
+  test("trade-only users cannot read ICC signals or market data", async () => {
+    const { env } = seeded();
+    await createUser(env, {
+      permissions: [{ engine_id: "trades", access_level: "read_only" }],
+    });
+    const cookie = await loginCookie(env, "alice", "InitialPass123");
+    assert.equal((await userRequest(env, cookie, "/dashboard/icc/paper-trades?limit=50")).status, 200);
+    assert.equal((await userRequest(env, cookie, "/dashboard/icc/trades")).status, 200);
+    assert.equal((await userRequest(env, cookie, "/dashboard/signals")).status, 403);
+    assert.equal((await userRequest(env, cookie, "/dashboard/icc/instruments?interval=15m")).status, 403);
+    assert.equal((await userRequest(env, cookie, "/dashboard/markets/calendar")).status, 403);
+  });
+});
+
