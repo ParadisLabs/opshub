@@ -982,15 +982,26 @@ function notConfiguredResponse(ctx) {
 export async function resolveActor(ctx) {
   const header = ctx.req.header("authorization") || "";
   const password = String((ctx.env && ctx.env.DASHBOARD_PASSWORD) || "");
+  const cookies = parseCookies(ctx.req.header("cookie") || "");
+  const hasSecondaryCookie = Object.prototype.hasOwnProperty.call(cookies, SESSION_COOKIE);
   if (header.startsWith("Basic ")) {
     if (!password) return { response: notConfiguredResponse(ctx) };
     if (ownerBasicOk(header, password)) {
-      return { actor: { type: "owner", id: "owner", username: "operator", display_name: "Owner", role: "owner", org_role: "director", grants: GRANT_IDS.slice() } };
+      // Owner authentication takes precedence over any secondary session
+      // cookie. Revoke the secondary session (if present) so a stale cookie
+      // cannot override owner access on a later request, and mark the cookie
+      // for clearing on the response.
+      if (hasSecondaryCookie && ctx.env && ctx.env.DB) {
+        try { await revokeSessionByToken(ctx.env.DB, cookies[SESSION_COOKIE]); } catch (e) { /* best-effort */ }
+      }
+      return {
+        actor: { type: "owner", id: "owner", username: "operator", display_name: "Owner", role: "owner", org_role: "director", grants: GRANT_IDS.slice() },
+        clearSecondaryCookie: hasSecondaryCookie,
+      };
     }
     return { response: unauthorizedResponse(ctx) };
   }
-  const cookies = parseCookies(ctx.req.header("cookie") || "");
-  if (Object.prototype.hasOwnProperty.call(cookies, SESSION_COOKIE)) {
+  if (hasSecondaryCookie) {
     if (!ctx.env || !ctx.env.DB) return { response: unauthorizedResponse(ctx, "session unavailable") };
     let actor = null;
     try {
@@ -1018,6 +1029,8 @@ export function dashboardAccessMiddleware() {
     if (resolved.response) return resolved.response;
     const actor = resolved.actor;
     ctx.set("actor", actor);
+    const clearSecondaryCookie = resolved.clearSecondaryCookie === true;
+    if (clearSecondaryCookie) ctx.header("set-cookie", clearSessionCookie());
 
     if (actor.type === "user") {
       const method = String(ctx.req.method || "GET").toUpperCase();
