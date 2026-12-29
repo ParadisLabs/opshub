@@ -40,6 +40,16 @@ import { dashboardHtml } from "./dashboard.js";
 import { dashboardAccessMiddleware, filterSnapshotForActor, registerUserRoutes } from "./users.js";
 import { userDashboardPage } from "./user_dashboard.js";
 import { scopedEnginePage } from "./scoped_engine.js";
+import { decisionDeskPage, teamOperationsPage } from "./org_pages.js";
+import {
+  registerOrgRoutes,
+  onArtifactStored,
+  onProductionUpdated,
+  registerStudioJob,
+  recordActivity,
+  notifyUser,
+  hasGrant,
+} from "./org.js";
 import { verifyProviders, healthSnapshot, complete as aiComplete } from "./ai.js";
 import { runResearch, listResearch, browserRuntimeStatus, normaliseProject } from "./research.js";
 import {
@@ -5855,6 +5865,7 @@ app.post("/dashboard/sync/flip", async (ctx) => {
 app.post("/dashboard/produce", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
+  const produceActor = ctx.get("actor") || null;
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   await ensureTables(ctx.env.DB);
   if (await globalStopEnabled(ctx.env.DB)) {
@@ -5867,14 +5878,20 @@ app.post("/dashboard/produce", async (ctx) => {
   if (!produceLimit.allowed) {
     return ctx.json(rateLimitBody(produceLimit, "studio produce"), 429, { "retry-after": String(produceLimit.retry_after_s) });
   }
-  const token = ctx.env.HUB_GITHUB_TOKEN;
-  if (!token) return ctx.json({ error: "Studio dispatch is not configured" }, 503);
+  if (produceActor && produceActor.type === "user" && !(produceActor.grants || []).some((g) => /^studio\.[a-z-]+\.trigger$/.test(g))) {
+    return ctx.json({ error: "studio trigger permission is required", reason: "missing_studio_trigger_grant" }, 403);
+  }
   let body = {};
   try { body = await ctx.req.json(); } catch (_) {
     return ctx.json({ error: "A JSON request is required" }, 400);
   }
   const studio = canonStudio(body.studio);
   if (!studio || !STUDIO_REPO[studio]) return ctx.json({ error: "Unknown studio" }, 400);
+  if (produceActor && produceActor.type === "user" && !hasGrant(produceActor, `studio.${studio}.trigger`)) {
+    return ctx.json({ error: `studio.${studio}.trigger permission is required`, reason: "missing_studio_trigger_grant" }, 403);
+  }
+  const token = ctx.env.HUB_GITHUB_TOKEN;
+  if (!token) return ctx.json({ error: "Studio dispatch is not configured" }, 503);
   const topic = String(body.topic || "").trim().slice(0, 300);
   // A stored-episode render produces a real MP4 from a committed script. It is
   // Deep History only, and it never calls an AI writer.
@@ -5918,6 +5935,39 @@ app.post("/dashboard/produce", async (ctx) => {
       ? { synthetic: false, publishable: false, approval_required: true, render_stored: true, episode }
       : { synthetic: true, publishable: false, approval_required: true },
   });
+  // Organization metadata: who triggered the job and which operators are
+  // assigned. A secondary operator is always assigned to their own trigger;
+  // the owner may assign selected active users.
+  let assignedUsers = [];
+  if (produceActor && produceActor.type === "user") {
+    assignedUsers = [{ id: produceActor.id, username: produceActor.username }];
+  } else if (Array.isArray(body.user_ids) || Array.isArray(body.usernames) || Array.isArray(body.assignees)) {
+    const refs = Array.isArray(body.user_ids) ? body.user_ids : Array.isArray(body.usernames) ? body.usernames : body.assignees;
+    for (const ref of refs) {
+      const u = await ctx.env.DB.prepare("SELECT id, username FROM users WHERE (id = ? OR username = ? COLLATE NOCASE) AND status = 'active' AND role = 'user'").bind(String(ref || ""), String(ref || "")).first();
+      if (u && !assignedUsers.some((x) => x.id === u.id)) assignedUsers.push({ id: u.id, username: u.username });
+    }
+  }
+  await registerStudioJob(ctx.env.DB, {
+    job_id: jobId, studio, title: topic || episode || jobId, topic,
+    repo, status: "dispatched",
+    triggered_by_user_id: produceActor ? produceActor.id : "owner",
+    triggered_by_username: produceActor ? produceActor.username : "owner",
+    assigned_users: assignedUsers.map((u) => u.id),
+  });
+  await recordActivity(ctx.env.DB, produceActor || { id: "owner", username: "owner" }, "studio.production_triggered", "production", jobId, {
+    studio, title: topic || episode || jobId, render_stored: renderStored, assigned_users: assignedUsers.map((u) => u.username),
+  });
+  await notifyUser(ctx.env.DB, "owner", {
+    kind: "info", title: `Studio production triggered: ${studio}`,
+    body: `Job ${jobId} by @${produceActor ? produceActor.username : "owner"}`, refType: "production", refId: jobId,
+  });
+  for (const u of assignedUsers) {
+    await notifyUser(ctx.env.DB, u.id, {
+      kind: "info", title: `Studio job assigned: ${studio}`,
+      body: `Job ${jobId} (${topic || episode || "production"})`, refType: "production", refId: jobId,
+    });
+  }
   const eventType = renderStored ? "opshub.render_stored"
     : (studio === "deep-history" ? "opshub.synthetic_smoke" : "opshub.synthetic_test");
   // Order matters: the first nine keys stay top-level, everything else is
@@ -6373,10 +6423,40 @@ registerProductionRoutes(app, {
   rateLimitBody,
   projectCapabilities,
   capabilityWarnings,
+  onProductionUpdated: (env, job) => onProductionUpdated(env, job),
 });
 
 // Signed R2 object storage (upload / read / list / delete).
-registerFileRoutes(app, { verifySignature, HTTP_UNAVAILABLE });
+registerFileRoutes(app, {
+  verifySignature,
+  HTTP_UNAVAILABLE,
+  onStored: (ctx, key, meta) => onArtifactStored(ctx.env, key, meta),
+});
+
+// Organization operations: Decision Desk, shared deliverables, team queue.
+registerOrgRoutes(app, { dispatchGitHubDetailed, recordJob });
+
+// Owner-only organization pages.
+for (const [pagePath, renderPage] of [
+  ["/dashboard/decision-desk", () => decisionDeskPage(VERSION)],
+  ["/dashboard/team-operations", () => teamOperationsPage(VERSION)],
+]) {
+  app.get(pagePath, async (ctx) => {
+    const actor = ctx.get("actor");
+    if (!actor || actor.type !== "owner") return ctx.json({ error: "owner access is required for this page" }, 403);
+    const page = renderPage();
+    return new Response(page, {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        "permissions-policy": "camera=(), microphone=(), geolocation=()",
+      },
+    });
+  });
+}
 
 // Multi-user dashboard access: secondary sign-in and owner-only user management.
 registerUserRoutes(app, {

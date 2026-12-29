@@ -139,7 +139,7 @@ export function registerProductionRoutes(app, deps) {
   const {
     ensureTables, recordJob, verifySignature, dispatchGitHub, projectBlock, HTTP_UNAVAILABLE,
     checkSignedWrite, takeLimit, rateLimitKey, rateLimitBody,
-    projectCapabilities, capabilityWarnings,
+    projectCapabilities, capabilityWarnings, onProductionUpdated,
   } = deps;
 
   async function readSignedGet(ctx, key) {
@@ -259,6 +259,7 @@ export function registerProductionRoutes(app, deps) {
           detail: body.detail || "", qa: body.qa, output: body.output,
         });
         const job = created.job;
+        if (typeof onProductionUpdated === "function") await onProductionUpdated(ctx.env, job);
         await recordJob(ctx.env.DB, {
           job_id: `production:${jobId}:${next}`, service: job.studio,
           kind: "production_status", status: next,
@@ -277,6 +278,7 @@ export function registerProductionRoutes(app, deps) {
         status: next, stage: body.stage, progress: body.progress,
         detail: body.detail, output: body.output, qa: body.qa,
       });
+      if (typeof onProductionUpdated === "function") await onProductionUpdated(ctx.env, job);
       await recordJob(ctx.env.DB, {
         job_id: `production:${jobId}:${next}`, service: job.studio,
         kind: "production_status", status: next,
@@ -307,6 +309,7 @@ export function registerProductionRoutes(app, deps) {
         status: "approved", approved_at: nowSec(),
         detail: synthetic ? "test result reviewed (synthetic, not publishable)" : "approved",
       });
+      if (typeof onProductionUpdated === "function") await onProductionUpdated(ctx.env, job);
       return ctx.json({ status: "approved", job, synthetic, publishing_enabled: false });
     } catch (e) {
       return ctx.json({ error: String(e).slice(0, 200) }, 500);
@@ -383,6 +386,7 @@ export function registerProductionRoutes(app, deps) {
         detail: `dispatch requested by ${body.requested_by || "api"}` +
           (warnings.length ? ` (${warnings.join("; ")})` : ""),
       });
+      if (typeof onProductionUpdated === "function") await onProductionUpdated(ctx.env, created.job);
       let ok = false;
       try {
         ok = await dispatchGitHub(token, STUDIO_REPO[studio], "opshub.produce", {
