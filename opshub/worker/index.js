@@ -3732,7 +3732,7 @@ async function buildDashboardSnapshot(ctx) {
     // A TAKE/SKIP decision is operator intent stored separately from the imported
     // marketplace event stream, so a Flip sync can never overwrite it.
     const decisionMap = new Map();
-    for (const row of dealDecisionRows.results || []) decisionMap.set(String(row.deal_id), row);
+    for (const row of (dealDecisionRows && dealDecisionRows.results) || []) { if (!row) continue; decisionMap.set(String(row.deal_id), row); }
     for (const deal of deals) {
       const decision = decisionMap.get(deal.deal_id);
       if (decision) {
