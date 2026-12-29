@@ -416,3 +416,107 @@ PR #134 (`9b4e5e1`) contain this work.
 3. Turkish True Crime live production — BLOCKED — UNVERIFIED. No verified
    primary-source dossier.
 4. Telegram chat content cannot be read from this environment.
+
+## 9. Infrastructure reconciliation audit (all seven repositories)
+
+### 9.1 Repositories inspected
+
+| # | Repository | Local path | Purpose (actual) | Status |
+|---|---|---|---|---|
+| 1 | opshub | `opshub/` | Cloudflare Worker hub: dashboard, Telegram webhook, D1/R2, engines, org ops | VERIFIED |
+| 2 | icc-engine | `icc-engine/` | ICC shadow/paper signal engine; market data, risk, Telegram outbound | VERIFIED |
+| 3 | business-flip- | `business-flip-/` | Flip broker discovery, deal state, comps | VERIFIED |
+| 4 | faceless-studio | `faceless-studio/` | TrendScope studio production pipeline | VERIFIED |
+| 5 | faceless-turkce-studio | `faceless-turkce-studio/` | Turkish True Crime studio pipeline | VERIFIED |
+| 6 | deep-history-studio | `deep-history-studio/` | Deep History studio pipeline | VERIFIED |
+| 7 | rwanda-crypto-access-platform | `/tmp/rwanda` (cloned) | Simulation-only crypto access platform | VERIFIED |
+
+### 9.2 Telegram command and callback inventory
+
+OpsHub owns the single Telegram webhook (`/telegram`, `/_telegram`). Commands
+handled in `opshub/worker/index.js` `handleCommand`: `/start`, `/repos`, `/status`,
+`/trigger`, `/newseries`, `/reminders`, `/remind`, `/delete`, `/forget`,
+`/schedules`, `/where`, `/tz`, `/weather`, `/news`, `/headlines`, `/directions`,
+`/area`, and free-text AI with protocol lines (DELETE:, REMIND:, etc.).
+
+Callbacks: `delete:<id>` cancels a reminder; `T|take|contacted|posted:<deal>`
+relays Business Flip transitions through OpsHub to the engine; `T|take|risky|no|
+both|swap|cswap|tpup` and `C|close` store ICC setup choices in `tgacks` for the
+engine to claim via signed `POST /acks`.
+
+ICC engine (outbound only, no polling) sends signal notifications and risk
+commands documented in `icc-engine/docs/TELEGRAM-OPERATIONS.md`: `/kill`,
+`/resume`, `/risk`, `/taken SYMBOL BUY ENTRY STOP TARGET`. These are not handled
+by OpsHub; they are relayed to the engine as acks. OpsHub does not expose live
+broker execution to secondary users.
+
+### 9.3 Trade management capabilities
+
+| Capability | Source | Telegram | Owner dashboard | Secondary dashboard | Action |
+|---|---|---|---|---|---|
+| Paper plan create | `paper_trades.js` `createPaperTrade` | No direct command; buttons via tgacks | Yes (`/dashboard/icc/paper-trades`) | Yes (`/user/engine/trades`, `/user/engine/icc`) | Reconciled |
+| Move stop to break-even | `applyPaperAction` `move_stop_breakeven` | tgacks ack only | Yes | Yes (via scoped view endpoints) | Reconciled |
+| Set stop / set target / remove target | `applyPaperAction` | tgacks ack only | Yes | Yes | Reconciled |
+| Partial close / close | `applyPaperAction` | tgacks ack only | Yes | Yes | Reconciled |
+| ICC signal approve/dismiss | `/dashboard/signals/:id/decision` | tgacks ack | Yes (owner) | No (API now owner-only) | Fixed |
+| Trade notice flag | `/dashboard/icc/notices` POST | No | Yes | Yes (approved ICC) | Reconciled |
+| Trade notice review (taken/skipped) | `/dashboard/icc/notices/:id` PATCH | No | Yes (owner only) | No | Reconciled |
+| Live broker position management | icc-engine v2 (disabled) | No | No (shadow/paper only) | No | Not exposed |
+
+### 9.4 Owner dashboard access error investigation
+
+Route `PATCH /dashboard/icc/notices/:id` returns
+`{"error":"owner access is required for this route"}` for any non-owner actor.
+This is expected: notice review is owner-only by design and is not a regression.
+Secondary users can flag notices (`POST /dashboard/icc/notices`, approved ICC)
+but cannot review them. The frontend scoped view shows "Awaiting owner review"
+and never calls the PATCH endpoint.
+
+A second owner-only route, `POST /dashboard/signals/:id/decision`, was reachable
+by approved secondary ICC users through the route table even though signal
+review is an owner-only control. Fixed in this audit: removed from `USER_ROUTES`
+and added an actor-type check in the handler. Approved secondary users now
+receive 403 on direct API calls.
+
+### 9.5 Backend/dashboard mismatch fixes in this audit
+
+1. `opshub/worker/users.js`: removed `POST /dashboard/signals/:id/decision` from
+   the secondary route table (owner-only by default).
+2. `opshub/worker/index.js`: added owner-only actor check in the signal decision
+   handler (defense in depth, matching the notice review handler).
+3. No schema change. No new tables.
+
+### 9.6 Permission identifiers
+
+No new permission identifiers added in this audit. Existing identifiers remain:
+ICC grants and `studio.<studio>.<action>` grants as documented in section 8.1.
+Signal review is now enforced as owner-only at the route and handler level rather
+than through a granular grant.
+
+### 9.7 Database changes
+
+None in this audit.
+
+### 9.8 Test results
+
+- `opshub`: `node --test test/*.test.mjs` → 533 tests pass, 0 fail.
+- `rwanda-crypto-access-platform`: `npm test` 69/69 pass, `npm run typecheck` pass.
+- icc-engine, studios: not re-run in this audit (no code changes).
+
+### 9.9 Production verification
+
+Not re-deployed in this audit (no Cloudflare deploy token available in this
+environment; deployment remains on run #52552459139). Code change is covered by
+the existing test suite and follows the established owner-only pattern verified
+in production for notice review.
+
+### 9.10 Remaining blockers
+
+1. ICC fresh end-to-end signal — BLOCKED — UNVERIFIED (no keyed market data).
+2. Business Flip discovery — BLOCKED — UNVERIFIED (missing `APIFY_TOKEN`).
+3. Turkish True Crime live production — BLOCKED — UNVERIFIED (no verified dossier).
+4. Telegram chat content cannot be read from this environment.
+5. Secondary dashboard still uses a separate scoped view implementation rather
+   than the owner dashboard shell; full visual reuse is a larger follow-up that
+   requires component extraction and is not safe to do without broader test
+   coverage. Data endpoints and permission filtering are shared.
