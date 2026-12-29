@@ -388,6 +388,11 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
 
   function showApp(me){
     state.me=me;
+    // A signed-in user lands in a real permitted engine workspace by default.
+    // The operational summary remains available explicitly at /user?overview=1.
+    var overview=new URLSearchParams(location.search).get("overview")==="1";
+    var permissions=me.permissions||[];
+    if(!overview&&permissions.length){var priority=["icc","market","trades","news","business_flip","osint","infrastructure","faceless_studio","faceless_turkce","deep_history"];var first=priority.map(function(id){return permissions.find(function(p){return p.engine_id===id;});}).find(Boolean)||permissions[0];if(first&&first.engine_id){location.replace("/user/engine/"+encodeURIComponent(first.engine_id));return;}}
     byId("login-view").hidden=true;byId("app-view").hidden=false;byId("logout-btn").hidden=false;
     byId("account-identity").textContent=(me.user?me.user.display_name:"")+" (@"+(me.user?me.user.username:"")+")";
     byId("session-expiry").textContent=fmtTime(me.expires_at);
