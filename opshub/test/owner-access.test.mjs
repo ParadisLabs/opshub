@@ -78,6 +78,15 @@ describe("owner access and re-authentication", () => {
     assert.equal(r2.status, 200);
   });
 
+  test("secondary sign-in page routes established sessions to the shared shell", async () => {
+    const { env } = seeded();
+    const page = await app.request("/user", { method: "GET" }, env);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /location\.replace\("\/dashboard"\)/);
+    assert.match(html, /accountOnly/);
+  });
+
   test("secondary user receives the shared dashboard shell but remains denied owner-only APIs", async () => {
     const { env } = seeded();
     await createUser(env);
