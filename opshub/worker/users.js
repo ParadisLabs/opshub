@@ -262,8 +262,11 @@ export const USER_DDL = [
    )`,
 ];
 
+const userReady = new WeakSet();
 export async function ensureUserTables(db) {
+  if (userReady.has(db)) return;
   for (const sql of USER_DDL) await db.prepare(sql).run();
+  userReady.add(db);
 }
 
 // ---------------------------------------------------------------------------
@@ -825,8 +828,14 @@ export async function actorFromToken(db, token) {
   if (!token) return null;
   await ensureUserTables(db);
   const tokenHash = await sha256Hex(token);
+  // Fold permissions, grants and org role into the session lookup. Each D1
+  // call counts toward the Cloudflare per-invocation request limit, and
+  // /dashboard/data needs most of that budget for the snapshot itself.
   const row = await db.prepare(
-    "SELECT s.id AS session_id, s.expires_at, s.revoked_at, u.id, u.username, u.display_name, u.role, u.status, u.must_change_password " +
+    "SELECT s.id AS session_id, s.expires_at, s.revoked_at, u.id, u.username, u.display_name, u.role, u.status, u.must_change_password, " +
+    "(SELECT org_role FROM user_profiles WHERE user_id = u.id) AS org_role, " +
+    "(SELECT group_concat(permission, ',') FROM user_grants WHERE user_id = u.id) AS grant_csv, " +
+    "(SELECT group_concat(engine_id || ':' || access_level, ',') FROM user_permissions WHERE user_id = u.id AND enabled = 1) AS permission_csv " +
     "FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.session_token_hash = ?",
   ).bind(tokenHash).first();
   if (!row) return null;
@@ -835,13 +844,15 @@ export async function actorFromToken(db, token) {
   if (Number(row.expires_at) <= now) return null;
   if (row.status !== "active") return null;
   if (row.role !== "user") return null;
-  const permissions = await loadPermissionMap(db, row.id);
-  const grants = await listGrantIds(db, row.id);
-  let orgRole = "collaborator";
-  try {
-    const profile = await db.prepare("SELECT org_role FROM user_profiles WHERE user_id = ?").bind(row.id).first();
-    if (profile && profile.org_role) orgRole = String(profile.org_role);
-  } catch (e) { /* profile table is created with user tables */ }
+  const permissions = {};
+  for (const entry of String(row.permission_csv || "").split(",")) {
+    const [engineId, level] = entry.split(":");
+    if (!ENGINE_IDS.includes(engineId)) continue;
+    if (level !== "read_only" && level !== "approved") continue;
+    permissions[engineId] = { access_level: level, enabled: true };
+  }
+  const grants = String(row.grant_csv || "").split(",").filter((id) => GRANT_IDS.includes(id)).sort();
+  const orgRole = row.org_role ? String(row.org_role) : "collaborator";
   return {
     type: "user",
     id: row.id,
