@@ -5026,6 +5026,8 @@ app.get("/dashboard/signals", async (ctx) => {
 app.post("/dashboard/signals/:id/decision", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
+  const actor = ctx.get("actor");
+  if (actor && actor.type !== "owner") return ctx.json({ error: "owner access is required for this route" }, 403);
   if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
   let body = {};
   try { body = await ctx.req.json(); } catch (_) { body = {}; }
