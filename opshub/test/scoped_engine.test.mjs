@@ -25,4 +25,5 @@ test("secondary ICC workspace retains charting and permission-gated shadow scan"
   assert.ok(html.includes("Run shadow scan"));
   assert.ok(html.includes('/dashboard/icc/run'));
   assert.ok(html.includes("canWriteEngine(state.me,[\"icc\"])"));
+  assert.ok(html.includes("engine-nav"), "permitted workspaces should be reachable from engine navigation");
 });
