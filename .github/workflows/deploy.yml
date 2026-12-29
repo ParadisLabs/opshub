@@ -232,8 +232,10 @@ jobs:
               with urllib.request.urlopen(request, timeout=20) as response:
                   payload = json.loads(response.read().decode("utf-8"))
           except urllib.error.HTTPError as error:
+              detail = error.read().decode("utf-8", errors="replace")[:500]
               raise SystemExit(
-                  "Signed ICC acknowledgement bridge returned HTTP %s; verify D1 and HUB_WEBHOOK_SECRET." % error.code
+                  "Signed ICC acknowledgement bridge returned HTTP %s; response: %s"
+                  % (error.code, detail or "<empty body>")
               )
           if not isinstance(payload, dict) or not isinstance(payload.get("acks"), list):
               raise SystemExit("Signed ICC acknowledgement bridge returned an invalid response.")
