@@ -221,7 +221,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
         var card=node("div","engine");
         card.style.cursor="pointer";
         var targetUrl="/user/engine/"+encodeURIComponent(perm.engine_id);
-      card.addEventListener("click",function(){window.open(targetUrl,"_blank","noopener");});
+      card.addEventListener("click",function(){window.location.assign(targetUrl);});
       var head=node("div","engine-head");
       var title=document.createElement("a");title.href=targetUrl;title.textContent=perm.engine_label||perm.engine_id;title.className="engine-title";title.style.cssText="color:inherit;text-decoration:none";title.target="_blank";title.rel="noopener";head.appendChild(title);
       head.appendChild(node("span","pill "+(perm.can_write?"warn":"good"),perm.can_write?"Approved actions":"Read-only"));
