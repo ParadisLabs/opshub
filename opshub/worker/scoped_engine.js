@@ -161,7 +161,7 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
     ["","pending","opened","closed","rejected","dismissed"].forEach(function(v){var o=document.createElement("option");o.value=v;o.textContent=v||"All statuses";statusSel.appendChild(o);});
     var symSel=document.createElement("select");symSel.id="icc-sym-filter";var o0=document.createElement("option");o0.value="";o0.textContent="All instruments";symSel.appendChild(o0);
     var refreshBtn=node("button","mini-button","Refresh");refreshBtn.type="button";
-    sfilters.appendChild(statusSel);sfilters.appendChild(symSel);sfilters.appendChild(refreshBtn);
+    sfilters.appendChild(statusSel);sfilters.appendChild(symSel);sfilters.appendChild(refreshBtn);if(canWriteEngine(state.me,["icc"])){var runBtn=node("button","mini-button","Run shadow scan");runBtn.type="button";runBtn.addEventListener("click",function(){runBtn.disabled=true;api("/dashboard/icc/run",{method:"POST",json:{}}).then(function(d){var msg=byId("view-msg");msg.className="msg good";msg.textContent=d.message||"ICC shadow scan dispatched. No live order can be placed.";}).catch(function(e){var msg=byId("view-msg");msg.className="msg bad";msg.textContent="Scan failed: "+e.message;}).finally(function(){runBtn.disabled=false;});});sfilters.appendChild(runBtn);}
     scard.appendChild(sfilters);
     var signalsHost=node("div","scroll");signalsHost.id="icc-signals";signalsHost.appendChild(node("div","empty","Loading signals…"));
     scard.appendChild(signalsHost);
