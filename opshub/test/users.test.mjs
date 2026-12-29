@@ -203,6 +203,33 @@ describe("owner user management", () => {
     const actions = auditActions(sqlite);
     assert.ok(actions.includes("user.permissions_updated"));
   });
+
+  test("owner can assign granular trading and studio grants and an organization role", async () => {
+    const { env } = seeded();
+    const { data: created } = await createUser(env);
+    const id = created.user.id;
+    const patched = await owner(env, "/dashboard/users/" + id, {
+      method: "PATCH",
+      body: {
+        grants: ["icc.view_analytics", "icc.view_opportunities", "icc.decide_take", "studio.trendscope.view", "studio.trendscope.download"],
+        org_role: "trading_operator",
+      },
+    });
+    assert.equal(patched.status, 200);
+    const user = (await patched.json()).user;
+    assert.equal(user.org_role, "trading_operator");
+    assert.deepEqual(user.grants.map((g) => g.id).sort(), [
+      "icc.decide_take", "icc.view_analytics", "icc.view_opportunities",
+      "studio.trendscope.download", "studio.trendscope.view",
+    ]);
+    const meCookie = await loginCookie(env, "alice", "InitialPass123");
+    const me = await (await userRequest(env, meCookie, "/user/api/me")).json();
+    assert.deepEqual(me.grants.sort(), [
+      "icc.decide_take", "icc.view_analytics", "icc.view_opportunities",
+      "studio.trendscope.download", "studio.trendscope.view",
+    ]);
+    assert.equal(me.org_role, "trading_operator");
+  });
 });
 
 describe("secondary user authentication", () => {
@@ -723,6 +750,11 @@ describe("engine signals and capability-driven permissions", () => {
     assert.ok(dashboard.includes("OSINT View · live public data layers"));
     assert.ok(!dashboard.includes("God's Eye"), "old God's Eye name must not remain in the dashboard");
     assert.ok(dashboard.includes("um-preset-read"), "read-only preset exists");
+    assert.ok(dashboard.includes("um-grants"), "owner can assign granular organization actions");
+    assert.ok(dashboard.includes("um-org-role"), "owner can set an organization role");
+    assert.ok(dashboard.includes("umCollectGrants"), "granular grants are saved with the user");
+    assert.ok(dashboard.includes("Trading operations"), "trading action grants are grouped in the editor");
+    assert.ok(dashboard.includes("Studio operations"), "studio action grants are grouped in the editor");
     assert.ok(dashboard.includes("loadUsers();clock();load();setInterval(load,30000)"), "user list loads once at init, not in the telemetry refresh");
     assert.ok(!dashboard.includes("loadDiscovery();loadUsers();"), "user list is no longer refreshed with the telemetry cycle");
     assert.ok(dashboard.includes("Creating user…"), "create button shows immediate feedback");
@@ -831,9 +863,14 @@ describe("scoped engine view routing", () => {
     assert.deepEqual(scopedEngineIdsFor("market"), ["market"]);
 
     const tradeHtml = scopedEngineHtml("trades");
-    assert.match(tradeHtml, /if\(VIEW==="icc"\)renderIcc\(\);else renderGeneric\(\)/);
+    assert.match(tradeHtml, /if\(VIEW==="icc"\)renderIcc\(\);else if\(VIEW==="trades"\)renderTrades\(\);else renderGeneric\(\)/);
     assert.match(tradeHtml, /"trades":\["\/dashboard\/icc\/paper-trades\?limit=50","\/dashboard\/icc\/trades"\]/);
     assert.doesNotMatch(tradeHtml, /Paper trades \(backlog\)/);
+    assert.match(tradeHtml, /function renderTrades\(\)/);
+    assert.match(tradeHtml, /Start paper tracking/);
+    assert.match(tradeHtml, /Reconcile open plans/);
+    assert.match(tradeHtml, /x-opshub-user-session/);
+    assert.match(tradeHtml, /No broker order is sent from this workspace/);
 
     // The scoped page reads the permissions array returned by /user/api/me and
     // only offers the notice flag button to users with approved ICC actions.
@@ -841,6 +878,22 @@ describe("scoped engine view routing", () => {
     assert.match(iccHtml, /\(me&&me\.permissions\)\|\|\(me&&me\.access&&me\.access\.permissions\)/);
     assert.match(iccHtml, /canWriteEngine\(state\.me,\["icc"\]\)/);
     assert.match(iccHtml, /Read-only users can view notices only/);
+  });
+
+  test("approved trade users can run paper reconciliation without broker execution", async () => {
+    const { env } = seeded();
+    await createUser(env, {
+      permissions: [{ engine_id: "trades", access_level: "approved" }],
+    });
+    const cookie = await loginCookie(env, "alice", "InitialPass123");
+    const response = await userRequest(env, cookie, "/dashboard/icc/paper-trades/sync", {
+      method: "POST", body: {}, headers: { "x-opshub-user-session": "1" },
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.mode, "paper");
+    assert.ok(Array.isArray(result.resolved));
+    assert.ok(Array.isArray(result.skipped));
   });
 
   test("trade-only users cannot read ICC signals or market data", async () => {
@@ -851,6 +904,7 @@ describe("scoped engine view routing", () => {
     const cookie = await loginCookie(env, "alice", "InitialPass123");
     assert.equal((await userRequest(env, cookie, "/dashboard/icc/paper-trades?limit=50")).status, 200);
     assert.equal((await userRequest(env, cookie, "/dashboard/icc/trades")).status, 200);
+    assert.equal((await userRequest(env, cookie, "/dashboard/icc/paper-trades/sync", { method: "POST", body: {} })).status, 403);
     assert.equal((await userRequest(env, cookie, "/dashboard/signals")).status, 403);
     assert.equal((await userRequest(env, cookie, "/dashboard/icc/instruments?interval=15m")).status, 403);
     assert.equal((await userRequest(env, cookie, "/dashboard/markets/calendar")).status, 403);
