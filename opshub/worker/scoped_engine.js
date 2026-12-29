@@ -312,36 +312,144 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
     loadSignals();loadNotices();loadInstruments();
   }
 
-  // ---- Generic engine view (market, news, flip, osint, infra, studios) ----
-  function renderGeneric(){
-    var body=byId("view-body");body.textContent="";
-    var info=node("div","card");info.innerHTML="<h2>Engine data</h2><div class='small'>Read-only data for this engine. Owner controls are not available here.</div>";
-    var host=node("div","scroll");host.id="generic-data";host.appendChild(node("div","empty","Loading…"));
-    info.appendChild(host);body.appendChild(info);
-
-    var endpoints={
-      "business_flip":["/dashboard/deals?limit=50"],
-      "faceless_studio":["/dashboard/data"],
-      "faceless_turkce":["/dashboard/data"],
-      "deep_history":["/dashboard/data"],
-      "osint":["/dashboard/osint"],
-      "infrastructure":["/dashboard/lifecycle","/dashboard/schedules","/dashboard/analytics","/dashboard/telegram"],
-      "market":["/dashboard/markets/calendar","/dashboard/markets/headlines","/dashboard/markets/news"],
-      "news":["/dashboard/headlines","/dashboard/notifications"],
-      "trades":["/dashboard/icc/paper-trades?limit=50","/dashboard/icc/trades"]
-    };
-    var eps=endpoints[VIEW]||["/dashboard/data"];
-    var box=byId("generic-data");box.textContent="";
-    eps.forEach(function(ep){
-      var sec=node("div","card");sec.style.marginBottom="10px";
-      sec.appendChild(node("h2",null,ep));
-      var pre=node("pre",null,"Loading…");pre.style.whiteSpace="pre-wrap";pre.style.fontSize="11px";pre.style.maxHeight="260px";pre.style.overflow="auto";
-      sec.appendChild(pre);
-      box.appendChild(sec);
-      api(ep,{cache:"no-store"}).then(function(d){pre.textContent=JSON.stringify(d,null,2).slice(0,8000);}).catch(function(e){pre.textContent="Unavailable: "+e.message;});
-    });
+  // ---- Real engine workspaces (structured data, never raw JSON dumps) ----
+  function panel(title, subtitle){
+    var card=node("div","card");card.appendChild(node("h2",null,title));
+    if(subtitle)card.appendChild(node("div","small",subtitle));
+    return card;
   }
-
+  function statusPill(value){
+    var v=String(value||"unknown").toLowerCase();
+    var cls=/success|complete|active|open|verified|released|good/.test(v)?"good":/fail|error|blocked|closed|revoked/.test(v)?"bad":"warn";
+    return node("span","pill "+cls,value||"unknown");
+  }
+  function metricGrid(host,items){
+    var g=node("div","grid");g.style.gridTemplateColumns="repeat(auto-fit,minmax(130px,1fr))";
+    items.forEach(function(x){var c=node("div","engine");c.appendChild(node("div","small",x[0]));c.appendChild(node("div",null,String(x[1]??"—")));g.appendChild(c);});
+    host.appendChild(g);
+  }
+  function table(host,headers,rows){
+    var wrap=node("div","scroll");var t=node("table");var thead=document.createElement("thead"),hr=document.createElement("tr");
+    headers.forEach(function(h){hr.appendChild(node("th",null,h));});thead.appendChild(hr);t.appendChild(thead);
+    var tb=document.createElement("tbody");
+    if(!rows.length){var tr=document.createElement("tr"),td=node("td","empty","No records available.");td.colSpan=headers.length;tr.appendChild(td);tb.appendChild(tr);}
+    rows.forEach(function(row){var tr=document.createElement("tr");row.forEach(function(v){tr.appendChild(node("td",null,v==null||v===""?"—":v));});tb.appendChild(tr);});
+    t.appendChild(tb);wrap.appendChild(t);host.appendChild(wrap);
+  }
+  function value(v){return v===null||v===undefined||v===""?"—":String(v);}
+  function money(v){var n=Number(v);return v==null||!Number.isFinite(n)?"—":n.toLocaleString(undefined,{maximumFractionDigits:2});}
+  function safeLink(url,label){
+    if(!/^https:\/\//i.test(String(url||"")))return node("span","small",label||"");
+    var a=node("a","small",label||"Open source");a.href=url;a.target="_blank";a.rel="noopener noreferrer";a.style.color="var(--blue)";return a;
+  }
+  function loadMarket(){
+    var body=byId("view-body");body.textContent="";
+    var summary=panel("Market intelligence","Economic calendar, market headlines and news · read-only workspace.");
+    var metrics=node("div","grid");metrics.id="market-metrics";summary.appendChild(metrics);body.appendChild(summary);
+    var cal=panel("Economic calendar","Times are shown in the configured dashboard timezone. Source values are preserved.");cal.id="market-calendar";cal.appendChild(node("div","empty","Loading calendar…"));body.appendChild(cal);
+    var headlines=panel("Market headlines","Verified RSS headlines from the connected public feeds.");headlines.id="market-headlines";headlines.appendChild(node("div","empty","Loading headlines…"));body.appendChild(headlines);
+    var news=panel("Market news","Upcoming and released events with actual provider values.");news.id="market-news";news.appendChild(node("div","empty","Loading market news…"));body.appendChild(news);
+    api("/dashboard/markets/calendar?days=7",{cache:"no-store"}).then(function(d){
+      var m=byId("market-metrics");m.textContent="";
+      var s=d.summary||{};metricGrid(m,[["Events",s.total||0],["High impact",s.high_impact||0],["Upcoming",s.upcoming||0],["Released",s.released||0]]);
+      var host=byId("market-calendar");host.textContent="";
+      var next=d.next_high_impact;
+      if(next){var b=node("div","signal");b.appendChild(node("strong",null,"Next high-impact event"));b.appendChild(node("div",null,(next.title||"")+" · "+(next.currency||next.country||"")+" · "+(next.local_time||fmtTime(next.ts))));host.appendChild(b);}
+      table(host,["Local time","Event","Currency","Impact","Forecast","Previous","Actual"],(d.events||[]).map(function(e){return [e.local_time,e.title,e.currency||e.country,statusPill(e.impact),e.forecast,e.previous,e.actual];}));
+      host.appendChild(node("div","foot","Source: "+((d.source&&d.source.name)||"Forex Factory")+" · "+(d.cached?"cached":"latest provider response")+(d.error?" · "+d.error:"")));
+    }).catch(function(e){byId("market-calendar").textContent="Calendar unavailable: "+e.message;});
+    api("/dashboard/markets/headlines",{cache:"no-store"}).then(function(d){
+      var host=byId("market-headlines");host.textContent="";
+      (d.items||[]).forEach(function(x){var c=node("div","signal");c.appendChild(node("div","signal-title",x.title));c.appendChild(node("div","small",(x.feed||"RSS")+" · "+fmtTime(x.published_at)));if(x.summary)c.appendChild(node("div","small",x.summary.replace(/<[^>]*>/g," ").slice(0,260)));c.appendChild(safeLink(x.link,"Read headline ↗"));host.appendChild(c);});
+      if(!(d.items||[]).length)host.appendChild(node("div","empty","No headlines available from the feeds right now."));
+    }).catch(function(e){byId("market-headlines").textContent="Headlines unavailable: "+e.message;});
+    api("/dashboard/markets/news",{cache:"no-store"}).then(function(d){
+      var host=byId("market-news");host.textContent="";
+      metricGrid(host,[["Upcoming", (d.upcoming||[]).length],["Released with actual", (d.released||[]).length]]);
+      table(host,["Event","Time","Currency","Forecast","Actual"],(d.upcoming||[]).concat(d.released||[]).map(function(e){return [e.title,e.local_time||fmtTime(e.ts),e.currency||e.country,e.forecast,e.actual];}));
+    }).catch(function(e){byId("market-news").textContent="Market news unavailable: "+e.message;});
+  }
+  function loadNews(){
+    var body=byId("view-body");body.textContent="";
+    var feed=panel("News feed","RSS headlines and account notifications.");feed.id="news-feed";feed.appendChild(node("div","empty","Loading headlines…"));body.appendChild(feed);
+    var alerts=panel("Notifications","Engine alerts available to your account.");alerts.id="news-alerts";
+    var refresh=node("button","mini-button","Refresh");refresh.type="button";refresh.addEventListener("click",loadNews);alerts.appendChild(refresh);
+    if(canWriteEngine(state.me,["news"])){var all=node("button","mini-button","Mark all read");all.type="button";all.style.marginLeft="8px";all.addEventListener("click",function(){api("/dashboard/notifications/read-all",{method:"POST",json:{}}).then(loadNews).catch(function(e){alert(e.message);});});alerts.appendChild(all);}
+    alerts.appendChild(node("div","empty","Loading notifications…"));body.appendChild(alerts);
+    api("/dashboard/headlines",{cache:"no-store"}).then(function(d){
+      var host=byId("news-feed");host.textContent="";
+      (d.items||[]).forEach(function(x){var c=node("div","signal");c.appendChild(node("div","signal-title",x.title));c.appendChild(node("div","small",(x.feed||"RSS")+" · "+fmtTime(x.published_at)));if(x.summary)c.appendChild(node("div","small",x.summary.replace(/<[^>]*>/g," ").slice(0,320)));c.appendChild(safeLink(x.link,"Open article ↗"));host.appendChild(c);});
+      if(!(d.items||[]).length)host.appendChild(node("div","empty","No RSS headlines available."));
+    }).catch(function(e){byId("news-feed").textContent="Headlines unavailable: "+e.message;});
+    api("/dashboard/notifications",{cache:"no-store"}).then(function(d){
+      var host=byId("news-alerts");var controls=host.querySelectorAll("button");host.textContent="";
+      controls.forEach(function(b){host.appendChild(b);});
+      var rows=d.notifications||d.items||[];
+      rows.forEach(function(n){var c=node("div","row");var left=node("div");left.appendChild(node("div","row-title",n.title||n.type));left.appendChild(node("div","small",(n.detail||n.body||"")+" · "+fmtTime(n.created_at)));c.appendChild(left);c.appendChild(statusPill(n.read_at?"read":n.severity||"unread"));if(canWriteEngine(state.me,["news"])&&!n.read_at){var b=node("button","mini-button","Mark read");b.type="button";b.addEventListener("click",function(){api("/dashboard/notifications/"+encodeURIComponent(n.id)+"/read",{method:"POST",json:{}}).then(loadNews).catch(function(e){alert(e.message);});});c.appendChild(b);}host.appendChild(c);});
+      if(!rows.length)host.appendChild(node("div","empty","You're all caught up. No notifications are currently stored."));
+    }).catch(function(e){var host=byId("news-alerts");host.appendChild(node("div","empty","Notifications unavailable: "+e.message));});
+  }
+  function loadTrades(){
+    var body=byId("view-body");body.textContent="";
+    var paper=panel("Paper trade ledger","Plans are simulated records only. No broker orders are placed.");paper.id="trade-paper";paper.appendChild(node("div","empty","Loading paper plans…"));body.appendChild(paper);
+    var history=panel("Trade history","Imported and tracked records, kept separate from paper plans.");history.id="trade-history";history.appendChild(node("div","empty","Loading trade history…"));body.appendChild(history);
+    api("/dashboard/icc/paper-trades?limit=100",{cache:"no-store"}).then(function(d){
+      var host=byId("trade-paper");host.textContent="";
+      var rows=d.trades||[];metricGrid(host,[["Paper plans",rows.length],["Open",rows.filter(function(x){return x.status==="open";}).length],["Closed",rows.filter(function(x){return x.status==="closed";}).length]]);
+      rows.forEach(function(t){var c=node("div","signal");var head=node("div","row");head.appendChild(node("div","signal-title",(t.symbol||"")+" · "+String(t.direction||"").toUpperCase()+" · "+(t.timeframe||"")));head.appendChild(statusPill(t.status));c.appendChild(head);c.appendChild(node("div","small","Entry "+money(t.entry)+" · Stop "+money(t.stop)+" · Initial stop "+money(t.initial_stop)+" · Size "+money(t.initial_size)));c.appendChild(node("div","small","Targets "+Object.keys(t.targets||{}).map(function(k){return k.toUpperCase()+" "+money(t.targets[k]);}).join(" · ")+" · Realized "+money(t.realized_r)+"R · Closed "+money(t.closed_percent)+"%"));c.appendChild(node("div","foot","PAPER / SHADOW · Updated "+fmtTime(t.updated_at)));host.appendChild(c);});
+      if(!rows.length)host.appendChild(node("div","empty","No paper trade plans have been created yet."));
+    }).catch(function(e){byId("trade-paper").textContent="Paper ledger unavailable: "+e.message;});
+    api("/dashboard/icc/trades?limit=100",{cache:"no-store"}).then(function(d){
+      var host=byId("trade-history");host.textContent="";
+      table(host,["Symbol","Side","Mode","Entry","Exit","Result","Status"],(d.trades||[]).map(function(t){return [t.symbol,t.side||t.direction,t.mode,money(t.entry),money(t.exit||t.exit_price),t.realized_r==null?"—":money(t.realized_r)+"R",t.status];}));
+      host.appendChild(node("div","foot",(d.count||0)+" stored trade record(s)."));
+    }).catch(function(e){byId("trade-history").textContent="Trade history unavailable: "+e.message;});
+  }
+  function loadFlip(){
+    var body=byId("view-body");body.textContent="";
+    var top=panel("Business Flip · Deal Bridge","Saved opportunities, evidence and decision history. No purchase or seller message is sent from this view.");top.id="flip-summary";body.appendChild(top);
+    var controls=node("div","control-row");var search=document.createElement("input");search.placeholder="Search saved deals";search.setAttribute("aria-label","Search saved deals");search.style.flex="1";var filter=document.createElement("select");["","active","attention","history","archived"].forEach(function(v){var o=document.createElement("option");o.value=v;o.textContent=v||"All saved deals";filter.appendChild(o);});var go=node("button","mini-button","Apply");go.type="button";controls.appendChild(search);controls.appendChild(filter);controls.appendChild(go);top.appendChild(controls);
+    var list=panel("Saved deals","Only stored listings are shown. Discovery is never triggered automatically.");list.id="flip-deals";list.appendChild(node("div","empty","Loading saved deals…"));body.appendChild(list);
+    function load(){var url="/dashboard/deals?limit=100"+(search.value.trim()?"&q="+encodeURIComponent(search.value.trim()):"")+(filter.value?"&state="+encodeURIComponent(filter.value):"");api(url,{cache:"no-store"}).then(function(d){var host=byId("flip-deals");host.textContent="";var rows=d.deals||[];metricGrid(host,[["Deals",rows.length],["Active",(d.summary&&d.summary.active)||0],["History",(d.summary&&d.summary.history)||0],["Skipped",(d.summary&&d.summary.skipped)||0]]);rows.forEach(function(x){var c=node("div","signal");var h=node("div","row");h.appendChild(node("div","signal-title",x.title||x.deal_id));h.appendChild(statusPill(x.status));c.appendChild(h);c.appendChild(node("div","small",(x.city||"")+" "+(x.country||"")+" · Asking "+money(x.asking)+" · Max offer "+money(x.max_offer)+" · Est. spread "+money(x.est_spread)));c.appendChild(node("div","small","Evidence: "+(x.usable_comps||0)+"/"+(x.comps_required||0)+" usable comps · confidence "+(x.comps_confidence||"—")));if((x.evidence||[]).length){var ev=node("div","small","Comparable evidence: "+x.evidence.slice(0,3).map(function(e){return money(e.price||e.sold_price);}).join(" · "));c.appendChild(ev);}if(x.decision)c.appendChild(node("div","foot","Decision: "+x.decision+" · "+fmtTime(x.decided_at)));host.appendChild(c);});if(!rows.length)host.appendChild(node("div","empty","No saved deals match this filter."));host.appendChild(node("div","foot","Discovery state: "+(d.discovery_state||d.discovery||"not queried")+" · read-only listing view."));}).catch(function(e){byId("flip-deals").textContent="Saved deals unavailable: "+e.message;});}
+    go.addEventListener("click",load);filter.addEventListener("change",load);search.addEventListener("keydown",function(e){if(e.key==="Enter")load();});load();
+  }
+  function loadOsint(){
+    var body=byId("view-body");body.textContent="";
+    var top=panel("OSINT View","Public-source investigations and provenance. No private-account access or covert collection.");body.appendChild(top);
+    if(canWriteEngine(state.me,["osint"])){
+      var row=node("div","control-row"),q=document.createElement("input");q.placeholder="Domain, public profile or research query";q.maxLength=240;q.style.flex="1";var run=node("button","mini-button","Run public-source investigation");run.type="button";row.appendChild(q);row.appendChild(run);top.appendChild(row);
+      var msg=node("div","msg");top.appendChild(msg);run.addEventListener("click",function(){if(!q.value.trim()){msg.textContent="Enter a query first.";return;}run.disabled=true;api("/dashboard/osint/run",{method:"POST",json:{query:q.value.trim()}}).then(function(){msg.textContent="Investigation queued.";loadOsint();}).catch(function(e){msg.textContent=e.message;}).finally(function(){run.disabled=false;});});
+    }
+    var list=panel("Investigations","Stored investigations and their current state.");list.id="osint-list";list.appendChild(node("div","empty","Loading investigations…"));body.appendChild(list);
+    api("/dashboard/osint?limit=50",{cache:"no-store"}).then(function(d){var host=byId("osint-list");host.textContent="";var rows=d.investigations||[];rows.forEach(function(x){var c=node("div","signal");var h=node("div","row");h.appendChild(node("div","signal-title",x.query||x.target||x.id));h.appendChild(statusPill(x.status));c.appendChild(h);c.appendChild(node("div","small","Created "+fmtTime(x.created_at||x.started_at)+" · "+(x.source_count||x.sources_count||0)+" source(s)"));if(x.error)c.appendChild(node("div","small",x.error));host.appendChild(c);});if(!rows.length)host.appendChild(node("div","empty","No investigations have been stored yet."));var src=panel("Available public sources","Provider availability and credential requirements.");table(src,["Source","Description","Credential"],(d.sources||[]).slice(0,30).map(function(s){return [s.label,s.id,s.credential];}));host.appendChild(src);}).catch(function(e){byId("osint-list").textContent="OSINT data unavailable: "+e.message;});
+  }
+  function loadInfrastructure(){
+    var body=byId("view-body");body.textContent="";
+    var life=panel("Project lifecycle","Current project states and recent operational health.");life.id="infra-life";life.appendChild(node("div","empty","Loading lifecycle…"));body.appendChild(life);
+    var analytics=panel("Production analytics","Persisted production and publishing counts; not platform reach analytics.");analytics.id="infra-analytics";body.appendChild(analytics);
+    var schedules=panel("Schedules","Configured schedule records. Secondary access is read-only.");schedules.id="infra-schedules";schedules.appendChild(node("div","empty","Loading schedules…"));body.appendChild(schedules);
+    var telegram=panel("Telegram bridge","Delivery and webhook health summary.");telegram.id="infra-telegram";telegram.appendChild(node("div","empty","Loading Telegram status…"));body.appendChild(telegram);
+    api("/dashboard/lifecycle",{cache:"no-store"}).then(function(d){var host=byId("infra-life");host.textContent="";metricGrid(host,[["Projects",(d.projects||[]).length],["Healthy",(d.projects||[]).filter(function(p){return p.state==="running";}).length],["Stale",(d.projects||[]).filter(function(p){return (p.stale_jobs||[]).length>0;}).length]]);table(host,["Project","State","Latest activity","Stale jobs"],(d.projects||[]).map(function(p){return [p.name||p.id,statusPill(p.state),p.last_activity||"—",(p.stale_jobs||[]).length];}));}).catch(function(e){byId("infra-life").textContent="Lifecycle unavailable: "+e.message;});
+    api("/dashboard/analytics",{cache:"no-store"}).then(function(d){var host=byId("infra-analytics");host.textContent="";var rows=Object.entries(d.studios||{});metricGrid(host,[["Studios",rows.length],["Recent productions",(d.recent_productions||[]).length],["Platform metrics",d.platform_metrics&&d.platform_metrics.available?"Connected":"Not connected"]]);table(host,["Studio","Productions","Status counts"],rows.map(function(r){return [r[0],r[1].productions,Object.entries(r[1].production_status||{}).map(function(x){return x[0]+": "+x[1];}).join(" · ")];}));}).catch(function(e){byId("infra-analytics").textContent="Analytics unavailable: "+e.message;});
+    api("/dashboard/schedules",{cache:"no-store"}).then(function(d){var host=byId("infra-schedules");host.textContent="";var rows=d.schedules||d.items||[];table(host,["Name","Project","Status","Next run","Timezone"],rows.map(function(x){return [x.name||x.id,x.project||x.target,x.enabled===false?"paused":"active",fmtTime(x.next_run_at||x.next_at),x.timezone||d.default_timezone];}));host.appendChild(node("div","foot","Global stop: "+(d.safeguards&&d.safeguards.global_stop?"engaged":"not engaged")+" · schedule editing remains owner-only."));}).catch(function(e){byId("infra-schedules").textContent="Schedules unavailable: "+e.message;});
+    api("/dashboard/telegram",{cache:"no-store"}).then(function(d){var host=byId("infra-telegram");host.textContent="";metricGrid(host,[["Webhook",d.webhook&&d.webhook.url?"Configured":"Unavailable"],["Pending updates",d.webhook&&d.webhook.pending_update_count||0],["Acknowledgements",d.acks&&d.acks.count||d.ack_count||0]]);host.appendChild(node("div","foot","Sensitive tokens and full chat identifiers are never displayed."));}).catch(function(e){byId("infra-telegram").textContent="Telegram status unavailable: "+e.message;});
+  }
+  function loadStudios(){
+    var body=byId("view-body");body.textContent="";
+    var top=panel("Studio operations","Production history, QA and delivery state. Publishing remains disabled from secondary dashboards.");body.appendChild(top);
+    var list=panel("Recent production jobs","Jobs filtered to the studio(s) approved for your account.");list.id="studio-jobs";list.appendChild(node("div","empty","Loading production jobs…"));body.appendChild(list);
+    api("/dashboard/data",{cache:"no-store"}).then(function(d){var host=byId("studio-jobs");host.textContent="";var rows=d.productions||[];var ids=engineIdsFor(VIEW);rows=rows.filter(function(p){var s=String(p.studio||"").toLowerCase();return (ids.indexOf("faceless_studio")>=0&&/trend|faceless/.test(s))||(ids.indexOf("faceless_turkce")>=0&&/crime|turk|true/.test(s))||(ids.indexOf("deep_history")>=0&&/history/.test(s));});rows.forEach(function(x){var c=node("div","signal");var h=node("div","row");h.appendChild(node("div","signal-title",x.topic||x.title||x.job_id));h.appendChild(statusPill(x.status));c.appendChild(h);c.appendChild(node("div","small",(x.studio||"")+" · "+(x.stage||"")+" · "+(x.progress||0)+"% · updated "+fmtTime(x.updated_at)));if(x.detail)c.appendChild(node("div","small",x.detail));host.appendChild(c);});if(!rows.length)host.appendChild(node("div","empty","No production jobs are visible for this studio yet."));}).catch(function(e){byId("studio-jobs").textContent="Studio data unavailable: "+e.message;});
+  }
+  function renderGeneric(){
+    if(VIEW==="market"){loadMarket();return;}
+    if(VIEW==="news"){loadNews();return;}
+    if(VIEW==="trades"){loadTrades();return;}
+    if(VIEW==="business_flip"||VIEW==="flip"){loadFlip();return;}
+    if(VIEW==="osint"){loadOsint();return;}
+    if(VIEW==="infrastructure"||VIEW==="jobs"){loadInfrastructure();return;}
+    if(["faceless_studio","studio-en","faceless_turkce","studio-tr","deep_history","studio-dh"].indexOf(VIEW)>=0){loadStudios();return;}
+    var body=byId("view-body");body.textContent="This engine view is not available yet.";
+  }
   function boot(){
     api("/user/api/me",{cache:"no-store"}).then(function(me){
       state.me=me;
