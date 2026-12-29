@@ -155,6 +155,41 @@ describe("deal detail and evidence-backed offer", () => {
   });
 });
 
+describe("manual Business Flip discovery dispatch", () => {
+  test("dispatches an explicit Apify search without requiring a duplicate Worker token", async () => {
+    const { sqlite, env } = await seeded();
+    assert.equal(env.APIFY_TOKEN, undefined);
+    const res = await app.request("/dashboard/deals/search", {
+      method: "POST", headers: JSON_HEADERS,
+      body: JSON.stringify({ query: "MacBook Pro", city: "Nicosia", results_cap: 12 }),
+    }, env);
+    assert.equal(res.status, 202);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.dispatched, true);
+    assert.equal(body.searched, false, "dispatch is not misreported as completed provider work");
+    assert.equal(body.provider_called, false, "the Worker does not make the paid provider call");
+    assert.equal(sqlite.prepare("SELECT status FROM flip_searches WHERE id = ?").get(body.search_id).status, "dispatched");
+    const dispatch = calls.find((call) => call.url.includes("/dispatches"));
+    assert.ok(dispatch, "the engine receives the explicit search request");
+    assert.equal(JSON.parse(dispatch.body).event_type, "opshub.flip");
+  });
+
+  test("refuses an explicit search when the OpsHub GitHub dispatch credential is absent", async () => {
+    const { env } = await seeded();
+    delete env.HUB_GITHUB_TOKEN;
+    const res = await app.request("/dashboard/deals/search", {
+      method: "POST", headers: JSON_HEADERS,
+      body: JSON.stringify({ query: "PS5", city: "Nicosia" }),
+    }, env);
+    assert.equal(res.status, 503);
+    const body = await res.json();
+    assert.equal(body.searched, false);
+    assert.match(body.error, /HUB_GITHUB_TOKEN/);
+    assert.ok(!calls.some((call) => call.url.includes("/dispatches")));
+  });
+});
+
 describe("shared deal state transitions", () => {
   test("refuses an invalid jump and writes nothing", async () => {
     const { sqlite, env } = await seeded();
