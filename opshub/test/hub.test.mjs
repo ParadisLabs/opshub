@@ -351,6 +351,70 @@ describe("telegram button acks -> /acks relay", () => {
     const after = await (await call({ op: "list" })).json();
     assert.equal(after.acks.length, 0);
   });
+
+  test("signed /acks rejects a malformed JSON payload with 400", async () => {
+    const { env } = makeEnv();
+    const raw = "not-json{";
+    const res = await app.request("/acks", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-hub-signature-256": sign(raw) },
+      body: raw,
+    }, env);
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), { error: "bad json" });
+  });
+
+  test("duplicate consume does not report the same acknowledgement twice", async () => {
+    const { env } = makeEnv();
+    await press("T|take", 12, env);
+    const call = (bodyObj) => {
+      const raw = JSON.stringify(bodyObj);
+      return app.request("/acks", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-hub-signature-256": sign(raw) },
+        body: raw,
+      }, env);
+    };
+    const listed = await (await call({ op: "list" })).json();
+    const ids = listed.acks.map((a) => a.id);
+    assert.equal((await (await call({ op: "consume", ids })).json()).consumed, 1);
+    assert.equal((await (await call({ op: "consume", ids })).json()).consumed, 0);
+  });
+
+  test("a database failure returns 500 without leaking the secret or signature", async () => {
+    const failingDb = {
+      prepare() { throw new Error("D1_ERROR: simulate database failure"); },
+    };
+    const { env } = makeEnv({ DB: failingDb });
+    const raw = JSON.stringify({ op: "list" });
+    const signature = sign(raw);
+    const res = await app.request("/acks", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-hub-signature-256": signature },
+      body: raw,
+    }, env);
+    assert.equal(res.status, 500);
+    const text = await res.text();
+    assert.match(text, /database failure/);
+    assert.ok(!text.includes(SECRET), "secret must not appear in the error body");
+    assert.ok(!text.includes(signature), "signature must not appear in the error body");
+    assert.ok(!text.includes("op\""), "request payload must not be echoed");
+  });
+
+  test("signed /acks is rate limited after 120 requests in a window", async () => {
+    const { env } = makeEnv();
+    const raw = JSON.stringify({ op: "list" });
+    const headers = { "content-type": "application/json", "x-hub-signature-256": sign(raw) };
+    let last = null;
+    for (let i = 0; i < 121; i += 1) {
+      last = await app.request("/acks", { method: "POST", headers, body: raw }, env);
+    }
+    assert.equal(last.status, 429);
+    assert.ok(last.headers.get("retry-after"));
+    const body = await last.json();
+    assert.equal(body.error, "rate limit exceeded for acks");
+    assert.equal(body.limit, 120);
+  });
 });
 
 // ==========================================================================
