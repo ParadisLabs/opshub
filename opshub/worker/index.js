@@ -4140,10 +4140,17 @@ app.post("/dashboard/deals/search", async (ctx) => {
     }, 200, { "cache-control": "no-store" });
   }
 
-  // OpsHub only dispatches the explicit request. The Flip Broker repository
-  // owns APIFY_TOKEN and validates it before making any paid provider call.
-  // Requiring a duplicate token on this Worker incorrectly blocked valid
-  // searches even when the engine had its credential configured.
+  if (!String(ctx.env.APIFY_TOKEN || "").trim()) {
+    const search = await createFlipSearch(ctx.env.DB, request, {
+      status: "blocked", retryable: false, finished: true,
+      error: "APIFY_TOKEN is not configured, so no paid request was made.",
+      ownerAction: "Set the APIFY_TOKEN secret to allow paid manual searches.",
+    });
+    return ctx.json({
+      ok: false, searched: false, provider_called: false, provider: PROVIDER_APIFY, search,
+      error: search.error, owner_action: search.owner_action,
+    }, 200, { "cache-control": "no-store" });
+  }
 
   const dispatchToken = String(ctx.env.HUB_GITHUB_TOKEN || "");
   const search = await createFlipSearch(ctx.env.DB, request, {
