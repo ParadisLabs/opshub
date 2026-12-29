@@ -203,6 +203,33 @@ describe("owner user management", () => {
     const actions = auditActions(sqlite);
     assert.ok(actions.includes("user.permissions_updated"));
   });
+
+  test("owner can assign granular trading and studio grants and an organization role", async () => {
+    const { env } = seeded();
+    const { data: created } = await createUser(env);
+    const id = created.user.id;
+    const patched = await owner(env, "/dashboard/users/" + id, {
+      method: "PATCH",
+      body: {
+        grants: ["icc.view_analytics", "icc.view_opportunities", "icc.decide_take", "studio.trendscope.view", "studio.trendscope.download"],
+        org_role: "trading_operator",
+      },
+    });
+    assert.equal(patched.status, 200);
+    const user = (await patched.json()).user;
+    assert.equal(user.org_role, "trading_operator");
+    assert.deepEqual(user.grants.map((g) => g.id).sort(), [
+      "icc.decide_take", "icc.view_analytics", "icc.view_opportunities",
+      "studio.trendscope.download", "studio.trendscope.view",
+    ]);
+    const meCookie = await loginCookie(env, "alice", "InitialPass123");
+    const me = await (await userRequest(env, meCookie, "/user/api/me")).json();
+    assert.deepEqual(me.grants.sort(), [
+      "icc.decide_take", "icc.view_analytics", "icc.view_opportunities",
+      "studio.trendscope.download", "studio.trendscope.view",
+    ]);
+    assert.equal(me.org_role, "trading_operator");
+  });
 });
 
 describe("secondary user authentication", () => {
@@ -723,6 +750,11 @@ describe("engine signals and capability-driven permissions", () => {
     assert.ok(dashboard.includes("OSINT View · live public data layers"));
     assert.ok(!dashboard.includes("God's Eye"), "old God's Eye name must not remain in the dashboard");
     assert.ok(dashboard.includes("um-preset-read"), "read-only preset exists");
+    assert.ok(dashboard.includes("um-grants"), "owner can assign granular organization actions");
+    assert.ok(dashboard.includes("um-org-role"), "owner can set an organization role");
+    assert.ok(dashboard.includes("umCollectGrants"), "granular grants are saved with the user");
+    assert.ok(dashboard.includes("Trading operations"), "trading action grants are grouped in the editor");
+    assert.ok(dashboard.includes("Studio operations"), "studio action grants are grouped in the editor");
     assert.ok(dashboard.includes("loadUsers();clock();load();setInterval(load,30000)"), "user list loads once at init, not in the telemetry refresh");
     assert.ok(!dashboard.includes("loadDiscovery();loadUsers();"), "user list is no longer refreshed with the telemetry cycle");
     assert.ok(dashboard.includes("Creating user…"), "create button shows immediate feedback");
