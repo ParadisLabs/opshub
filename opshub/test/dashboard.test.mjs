@@ -67,7 +67,7 @@ describe("dashboard", () => {
       assert.ok(html.includes(marker), "missing navigation or operator control marker: " + marker);
     }
     assert.ok(html.includes("function renderIccStatus(engines)"), "Trading & ICC view should report actual ICC workflow telemetry");
-    for (const marker of ['data-engine="market"', 'data-engine="icc"', 'data-engine="trades"', 'data-engine="news"', 'secondaryEngines=new Set(__engines)', 'if(__has("market")||__has("icc")||__has("trades"))__allowed.add("icc")', 'if(__has("news"))__allowed.add("overview")', 'var __banner=byId("secondary-banner");if(__banner)__banner.querySelector("span").textContent=']) {
+    for (const marker of ['data-engine="market"', 'data-engine="icc"', 'data-engine="trades"', 'data-engine="news"', 'data-engines="market,news"', 'secondaryEngines=new Set(__engines)', 'if(__has("market")||__has("icc")||__has("trades"))__allowed.add("icc")', 'if(__has("news")||__has("market"))__allowed.add("overview")', 'var __banner=byId("secondary-banner");if(__banner)__banner.querySelector("span").textContent=']) {
       assert.ok(html.includes(marker), "missing secondary engine mapping or panel isolation: " + marker);
     }
     assert.ok(html.includes("not a live quote"), "Trading & ICC view must not imply live market data or execution");
