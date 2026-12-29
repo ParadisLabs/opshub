@@ -3711,7 +3711,12 @@ async function buildDashboardSnapshot(ctx) {
         est_list: event.est_list ?? current.est_list ?? null,
         est_spread: event.est_spread ?? current.est_spread ?? null,
         city: event.city || current.city || "",
+        country: event.country || current.country || "",
         url: event.url || current.url || "",
+        seller: event.seller_name || event.seller || current.seller || "",
+        seller_profile: event.seller_profile || current.seller_profile || "",
+        origin: event.source || event.origin || current.origin || "",
+        provider: event.provider || current.provider || "",
         watch_id: event.watch_id || current.watch_id || "",
         status: event.type === "flip.deal_found" ? "found"
           : event.type === "flip.deal_closed" ? String(event.status || "closed")
@@ -3742,7 +3747,7 @@ async function buildDashboardSnapshot(ctx) {
     const aiHealth = await healthSnapshot(ctx.env.DB).catch(() => ({ providers: [], checked_at: null }));
     const researchView = await listResearch(ctx.env.DB).catch(() => []);
     const mediaView = await mediaSnapshot(ctx.env, ctx.env.DB).catch(() => ({ providers: [], recent_searches: [], staged: [] }));
-    const lifecycleView = await loadLifecycle(ctx.env.DB);
+    const lifecycleView = await loadLifecycle(ctx.env.DB).catch((e) => { console.error("Lifecycle load failed:", e); return { generated_at: nowSec(), stale_after_s: 0, projects: [], summary: {} }; });
     const lastActivity = new Map();
     for (const job of jobs.results || []) {
       const key = String(job.service || "unknown");

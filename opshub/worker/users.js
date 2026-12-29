@@ -1260,7 +1260,7 @@ export function filterSnapshotForActor(snapshot, actor) {
 
   const result = {
     generated_at: snapshot.generated_at,
-    location: null,
+    location: snapshot.location || null,
     access: {
       actor: {
         type: "user",
