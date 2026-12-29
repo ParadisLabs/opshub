@@ -78,7 +78,7 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
   <div class="topbar">
     <div class="brand"><span class="brand-mark">O</span><span>OpsHub</span><span class="small">v${v} · scoped</span></div>
     <div class="account-actions" style="display:flex;gap:8px">
-      <a href="/user" style="color:var(--blue);text-decoration:none;font-size:12px">Overview</a>
+      <a href="/user?overview=1" style="color:var(--blue);text-decoration:none;font-size:12px">Overview / Account</a>
       <span id="engine-nav" style="display:flex;gap:7px;flex-wrap:wrap"></span>
       <button type="button" id="logout-btn" hidden>Log out</button>
     </div>
