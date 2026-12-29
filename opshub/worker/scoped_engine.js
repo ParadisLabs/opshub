@@ -114,6 +114,7 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
   function fmtTime(sec){if(!sec)return "—";var d=new Date(Number(sec)*1000);return isNaN(d.getTime())?"—":d.toLocaleString();}
   function api(path,options){
     var config=Object.assign({credentials:"same-origin",headers:{accept:"application/json"}},options||{});
+    config.headers=Object.assign({accept:"application/json","x-opshub-user-session":"1"},config.headers||{});
     if(config.json!==undefined){config.body=JSON.stringify(config.json);config.headers["content-type"]="application/json";delete config.json;}
     return fetch(path,config).then(function(res){
       return res.text().then(function(raw){
@@ -312,6 +313,103 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
     loadSignals();loadNotices();loadInstruments();
   }
 
+  // ---- Trade operations: a real, permission-scoped paper ledger ----
+  // These controls call the existing paper-trade routes. They never place
+  // broker orders; broker execution remains a separate, explicitly recorded
+  // activity and is not simulated by this workspace.
+  function renderTrades(){
+    var body=byId("view-body");body.textContent="";
+    var intro=node("div","card");
+    intro.appendChild(node("h2",null,"Trade operations · paper / shadow"));
+    intro.appendChild(node("div","small","Review ICC signals, start paper tracking, manage stops and targets, and reconcile plans against provider candles. No broker order is sent from this workspace."));
+    var toolbar=node("div","control-row");
+    var refresh=node("button","mini-button","Refresh workspace");refresh.type="button";
+    var sync=node("button","mini-button","Reconcile open plans");sync.type="button";
+    toolbar.appendChild(refresh);toolbar.appendChild(sync);intro.appendChild(toolbar);
+    var msg=node("div","msg","");msg.id="trade-workspace-msg";intro.appendChild(msg);
+    body.appendChild(intro);
+
+    var plansCard=node("div","card");plansCard.appendChild(node("h2",null,"Paper trade ledger"));
+    plansCard.appendChild(node("div","small","Append-only plan history. Open and closed records remain separate from broker fills."));
+    var plans=node("div");plans.id="paper-trade-list";plans.appendChild(node("div","empty","Loading paper plans…"));
+    plansCard.appendChild(plans);body.appendChild(plansCard);
+
+    var signalsCard=node("div","card");signalsCard.appendChild(node("h2",null,"ICC signals ready for tracking"));
+    signalsCard.appendChild(node("div","small","Tracking uses the signal's stored entry, stop and target. Signals without valid risk levels cannot be tracked."));
+    var signals=node("div");signals.id="trade-signal-list";signals.appendChild(node("div","empty","Loading ICC signals…"));
+    signalsCard.appendChild(signals);body.appendChild(signalsCard);
+
+    function status(text,bad){var el=byId("trade-workspace-msg");el.className="msg "+(bad?"bad":"good");el.textContent=text;}
+    function metric(label,value){var item=node("div","small");item.style.minWidth="110px";item.appendChild(node("strong",null,label));item.appendChild(node("div",null,value==null?"—":String(value)));return item;}
+    function action(trade,action,payload){
+      var data=Object.assign({action:action,action_id:action+":"+trade.id+":"+Date.now()},payload||{});
+      api("/dashboard/icc/paper-trades/"+encodeURIComponent(trade.id)+"/actions",{method:"POST",json:data})
+        .then(function(d){status((d.summary||action)+" saved to paper ledger.",false);loadPlans();})
+        .catch(function(e){status("Paper-trade action failed: "+e.message,true);});
+    }
+    function loadPlans(){
+      var host=byId("paper-trade-list");host.textContent="";host.appendChild(node("div","empty","Loading paper plans…"));
+      api("/dashboard/icc/paper-trades?limit=100",{cache:"no-store"}).then(function(d){
+        host.textContent="";var rows=d.trades||[];
+        if(!rows.length){host.appendChild(node("div","empty","No paper plans yet. Start one from an eligible ICC signal below."));return;}
+        rows.forEach(function(t){
+          var card=node("div","signal");var head=node("div","row");head.style.borderTop="0";
+          head.appendChild(node("div","signal-title",(t.symbol||"—")+" · "+String(t.direction||"").toUpperCase()+" · "+(t.timeframe||"—")));
+          head.appendChild(node("span","pill "+(t.status==="open"?"warn":"good"),String(t.status||"unknown").toUpperCase()));
+          card.appendChild(head);
+          var grid=node("div","control-row");
+          grid.appendChild(metric("Entry",t.entry));grid.appendChild(metric("Initial stop",t.initial_stop));grid.appendChild(metric("Current stop",t.stop));grid.appendChild(metric("Size",t.initial_size));grid.appendChild(metric("Realized R",t.realized_r));grid.appendChild(metric("Closed",(t.closed_percent||0)+"%"));
+          card.appendChild(grid);
+          var targets=Object.entries(t.targets||{}).map(function(p){return p[0].toUpperCase()+" "+p[1];}).join(" · ");
+          card.appendChild(node("div","small","Targets: "+(targets||"none set")+" · Updated "+fmtTime(t.updated_at)+" · Version "+(t.version||1)));
+          if(t.status==="open"){
+            var controls=node("div","control-row");
+            var be=node("button","mini-button","Move stop to break-even");be.type="button";
+            be.addEventListener("click",function(){if(confirm("Move this paper plan's stop to its original entry price?"))action(t,"move_stop_breakeven",{});});
+            var close=node("button","mini-button","Close paper plan");close.type="button";
+            close.addEventListener("click",function(){var price=prompt("Closing price (use a verified market price):");if(price===null||!String(price).trim())return;if(!Number.isFinite(Number(price))||Number(price)<=0){status("Enter a valid positive closing price.",true);return;}if(confirm("Record a paper close at "+price+"? This does not place a broker order."))action(t,"close",{price:Number(price),reason:"Closed from scoped trade workspace"});});
+            controls.appendChild(be);controls.appendChild(close);card.appendChild(controls);
+          }
+          host.appendChild(card);
+        });
+      }).catch(function(e){host.textContent="Paper ledger unavailable: "+e.message;});
+    }
+    function loadSignals(){
+      var host=byId("trade-signal-list");host.textContent="";host.appendChild(node("div","empty","Loading ICC signals…"));
+      api("/dashboard/signals?limit=50",{cache:"no-store"}).then(function(d){
+        host.textContent="";var rows=d.signals||[];
+        if(!rows.length){host.appendChild(node("div","empty","No stored ICC signals are available."));return;}
+        rows.slice(0,50).forEach(function(s){
+          var card=node("div","signal");var head=node("div","row");head.style.borderTop="0";
+          head.appendChild(node("div","signal-title",(s.symbol||"—")+" · "+(s.side||"—")+" · "+(s.timeframe||"—")));
+          head.appendChild(node("span","pill",s.status||"stored"));card.appendChild(head);
+          card.appendChild(node("div","small","Entry "+(s.entry??"—")+" · Stop "+(s.sl??"—")+" · Target "+(s.tp??s.tp_price??"—")+" · Q "+(s.quality??"—")));
+          if(s.reason)card.appendChild(node("div","small",s.reason));
+          var btn=node("button","mini-button","Start paper tracking");btn.type="button";
+          var eligible=s.entry!=null&&s.sl!=null&&Number(s.entry)!==Number(s.sl);
+          btn.disabled=!eligible;
+          if(!eligible)btn.title="Stored signal does not contain valid entry and stop levels.";
+          btn.addEventListener("click",function(){
+            btn.disabled=true;status("Starting paper tracking from stored signal…",false);
+            api("/dashboard/icc/signals/"+encodeURIComponent(s.signal_id)+"/track",{method:"POST",json:{}})
+              .then(function(r){status((r.note||"Paper tracking started.")+" No broker order was sent.",false);loadPlans();})
+              .catch(function(e){status("Could not start tracking: "+e.message,true);btn.disabled=false;});
+          });
+          card.appendChild(btn);host.appendChild(card);
+        });
+      }).catch(function(e){host.textContent="ICC signals unavailable: "+e.message;});
+    }
+    refresh.addEventListener("click",function(){loadPlans();loadSignals();});
+    sync.addEventListener("click",function(){
+      sync.disabled=true;status("Checking provider candles for open paper plans…",false);
+      api("/dashboard/icc/paper-trades/sync",{method:"POST",json:{}})
+        .then(function(r){status("Reconciliation complete · "+(r.resolved||[]).length+" resolved · "+(r.skipped||[]).length+" skipped. Provider failures do not close a plan.",false);loadPlans();})
+        .catch(function(e){status("Reconciliation failed: "+e.message,true);})
+        .finally(function(){sync.disabled=false;});
+    });
+    loadPlans();loadSignals();
+  }
+
   // ---- Generic engine view (market, news, flip, osint, infra, studios) ----
   function renderGeneric(){
     var body=byId("view-body");body.textContent="";
@@ -351,7 +449,7 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
         return;
       }
       showApp();
-      if(VIEW==="icc")renderIcc();else renderGeneric();
+      if(VIEW==="icc")renderIcc();else if(VIEW==="trades")renderTrades();else renderGeneric();
     }).catch(function(){ showLogin(); });
   }
 
