@@ -1199,6 +1199,21 @@ export function registerUserRoutes(app, deps = {}) {
     return null;
   }
 
+  // ---- Personal dashboard entry point (secondary users only) ----------------
+
+  app.get("/user", async (ctx) => {
+    return new Response(userDashboardPage(), {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        "permissions-policy": "camera=(), microphone=(), geolocation=()",
+      },
+    });
+  });
+
   // ---- Scoped engine views (secondary users only, no owner shell) ----------
 
   app.get("/user/engine/:view", async (ctx) => {

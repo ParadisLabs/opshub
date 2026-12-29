@@ -683,6 +683,26 @@ describe("secondary dashboard page and secret exposure", () => {
     assert.equal((await app.request("/user/a", {}, env)).status, 404);
   });
 
+  test("the personal dashboard entry point /user is served, not a 404", async () => {
+    const { env } = seeded();
+    await createUser(env);
+    const res = await app.request("/user", {}, env);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type") || "", /text\/html/);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    const html = await res.text();
+    assert.ok(html.includes("Sign in to your dashboard"));
+    assert.ok(html.includes("/user/api/me"));
+    assert.ok(!html.includes(PASSWORD));
+    // Signed-in users still get the same static shell; data comes from the API.
+    const loginRes = await login(env, "alice", "InitialPass123");
+    const cookie = cookieFrom(loginRes);
+    const authed = await app.request("/user", { headers: { cookie } }, env);
+    assert.equal(authed.status, 200);
+    assert.match(authed.headers.get("content-type") || "", /text\/html/);
+  });
+
   test("secondary user API responses never include secrets or sensitive configuration", async () => {
     const { env } = seeded();
     await createUser(env, { permissions: [{ engine_id: "business_flip" }, { engine_id: "deep_history" }] });
