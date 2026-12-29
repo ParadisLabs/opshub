@@ -145,9 +145,15 @@ export const ORG_DDL = [
    )`,
 ];
 
+// Initialise schema once per database binding in this isolate. Cloudflare
+// Workers limit API requests per invocation; repeating ~35 DDL statements on
+// every organization request would leave too little budget for real work.
+const orgReady = new WeakSet();
 export async function ensureOrgTables(db) {
+  if (orgReady.has(db)) return;
   await ensureUserTables(db);
   for (const sql of ORG_DDL) await db.prepare(sql).run();
+  orgReady.add(db);
 }
 
 // ---------------------------------------------------------------------------
@@ -654,6 +660,35 @@ export async function registerStudioJob(db, info) {
  * jobs/<job_id>/ to register deliverables. Never marks a job complete unless
  * the production row already says so.
  */
+async function insertDeliverablesBulk(db, items) {
+  if (!items.length) return 0;
+  let inserted = 0;
+  const now = nowSec();
+  // Six rows per statement keeps bound parameters well below D1 limits.
+  for (let i = 0; i < items.length; i += 6) {
+    const chunk = items.slice(i, i + 6);
+    const values = [];
+    const binds = [];
+    for (const it of chunk) {
+      const type = artifactTypeFromKey(it.key, it.filename);
+      values.push("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+      binds.push(
+        uid("dlv"), it.studio, it.jobId, cleanText(it.title, 200), type, it.key, cleanText(it.filename, 200),
+        contentTypeForArtifact(type, it.content_type), Number(it.size) || null, "owner",
+        JSON.stringify(it.assigned_users || []), "ready", qaStatusOf(it.qa),
+        JSON.stringify({ qa: it.qa || {}, studio: it.studio, job_id: it.jobId, artifact_type: type }).slice(0, 4000),
+        now, now,
+      );
+    }
+    const res = await db.prepare(
+      `INSERT OR IGNORE INTO deliverables (id, studio, job_id, output_title, artifact_type, r2_key, filename, content_type, size,
+         owner, assigned_users, status, qa_status, receipt, created_at, updated_at) VALUES ${values.join(",")}`
+    ).bind(...binds).run();
+    inserted += Number((res.meta && res.meta.changes) || 0);
+  }
+  return inserted;
+}
+
 export async function onProductionUpdated(env, job) {
   if (!env || !env.DB || !job) return null;
   try {
@@ -668,67 +703,71 @@ export async function onProductionUpdated(env, job) {
       triggered_by_username: existingMeta ? existingMeta.triggered_by_username : "studio",
       assigned_users: existingAssigned,
     });
-    let registered = [];
+    let registered = 0;
     if (env.FILES && typeof env.FILES.list === "function") {
       try {
         const listed = await env.FILES.list({ prefix: `jobs/${job.job_id}/`, limit: 200 });
-        for (const obj of listed.objects || []) {
-          const filename = String(obj.key).split("/").pop();
-          const res = await registerDeliverable(env.DB, {
-            studio, jobId: job.job_id, title: job.topic || job.job_id, key: obj.key, filename,
-            content_type: (obj.httpMetadata && obj.httpMetadata.contentType) || null,
-            size: obj.size, qa: job.qa, assigned_users: existingAssigned,
-          });
-          if (res.created) registered.push(obj.key);
-        }
+        const items = (listed.objects || []).map((obj) => ({
+          studio, jobId: job.job_id, title: job.topic || job.job_id, key: obj.key,
+          filename: String(obj.key).split("/").pop(),
+          content_type: (obj.httpMetadata && obj.httpMetadata.contentType) || null,
+          size: obj.size, qa: job.qa, assigned_users: existingAssigned,
+        }));
+        registered = await insertDeliverablesBulk(env.DB, items);
       } catch (e) { /* storage listing is best-effort */ }
     }
     // Notify the owner and assigned operators on terminal/failed states.
     if (["complete", "awaiting_approval", "quality_review", "failed", "approved", "cancelled"].includes(String(job.status))) {
       const actor = { id: "system", username: "studio" };
-      await recordActivity(env.DB, actor, `studio.job_${job.status}`, "production", job.job_id, { studio, title: job.topic || job.job_id, deliverables: registered.length });
+      await recordActivity(env.DB, actor, `studio.job_${job.status}`, "production", job.job_id, { studio, title: job.topic || job.job_id, deliverables: registered });
       await notifyMany(env.DB, ["owner", ...existingAssigned], {
         kind: job.status === "failed" ? "bad" : "good",
         title: `Studio job ${job.status}: ${cleanText(job.topic || job.job_id, 80)}`,
-        body: `${STUDIO_LABEL[studio] || studio} · ${registered.length} new artifact(s) registered`,
+        body: `${STUDIO_LABEL[studio] || studio} · ${registered} new artifact(s) registered`,
         refType: "production", refId: job.job_id,
       });
     }
-    return { registered: registered.length };
+    return { registered };
   } catch (e) {
     return null;
   }
 }
 
-export async function syncDeliverablesFromStorage(env) {
+export async function syncDeliverablesFromStorage(env, opts = {}) {
   if (!env || !env.DB) return { ok: false, error: "No DB" };
   await ensureOrgTables(env.DB);
   if (!env.FILES || typeof env.FILES.list !== "function") return { ok: true, scanned: 0, registered: 0, note: "FILES binding is not configured" };
-  let cursor;
-  let scanned = 0, registered = 0;
-  const seenJobs = new Map();
-  do {
-    const listed = await env.FILES.list({ prefix: "jobs/", cursor, limit: 1000 });
-    for (const obj of listed.objects || []) {
-      scanned += 1;
-      const parts = String(obj.key).split("/");
-      if (parts.length < 4) continue;
-      const jobId = parts[1];
-      if (!seenJobs.has(jobId)) seenJobs.set(jobId, await getProduction(env.DB, jobId));
-      const job = seenJobs.get(jobId);
-      if (!job) continue;
-      const studio = canonStudio(job.studio) || job.studio;
-      const assigned = await assignedUsersForJob(env.DB, jobId);
-      const res = await registerDeliverable(env.DB, {
-        studio, jobId, title: job.topic || jobId, key: obj.key, filename: parts[parts.length - 1],
-        content_type: (obj.httpMetadata && obj.httpMetadata.contentType) || null,
-        size: obj.size, qa: job.qa, assigned_users: assigned,
-      });
-      if (res.created) registered += 1;
-    }
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
-  return { ok: true, scanned, registered };
+  // Bounded per call so one Worker invocation stays below the Cloudflare
+  // subrequest limit. The caller can pass next_cursor to continue.
+  const pageLimit = Math.min(Math.max(Number(opts.limit) || 60, 1), 200);
+  const listing = await env.FILES.list({ prefix: "jobs/", cursor: opts.cursor || undefined, limit: pageLimit });
+  const objects = listing.objects || [];
+  const jobs = (await env.DB.prepare("SELECT job_id, studio, topic, qa, status FROM productions").all()).results || [];
+  const jobById = new Map(jobs.map((j) => [String(j.job_id), j]));
+  const studioMeta = (await env.DB.prepare("SELECT job_id, assigned_users FROM studio_jobs").all()).results || [];
+  const assignedByJob = new Map(studioMeta.map((m) => [String(m.job_id), parseAssigned(m.assigned_users)]));
+  const items = [];
+  for (const obj of objects) {
+    const parts = String(obj.key).split("/");
+    if (parts.length < 4) continue;
+    const jobId = parts[1];
+    const job = jobById.get(jobId);
+    if (!job) continue;
+    const studio = canonStudio(job.studio) || job.studio;
+    let qa = {};
+    try { qa = JSON.parse(job.qa || "{}"); } catch (_) { qa = {}; }
+    items.push({
+      studio, jobId, title: job.topic || jobId, key: obj.key, filename: parts[parts.length - 1],
+      content_type: (obj.httpMetadata && obj.httpMetadata.contentType) || null,
+      size: obj.size, qa, assigned_users: assignedByJob.get(jobId) || [],
+    });
+  }
+  const registered = await insertDeliverablesBulk(env.DB, items);
+  return {
+    ok: true, scanned: objects.length, matched_jobs: items.length, registered,
+    truncated: Boolean(listing.truncated), next_cursor: listing.truncated ? listing.cursor : null,
+    note: listing.truncated ? "More objects remain. Run sync again with next_cursor to continue." : undefined,
+  };
 }
 
 function deliverableVisibleToActor(actor, row) {
@@ -1293,7 +1332,8 @@ export function registerOrgRoutes(app, deps = {}) {
     if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
     try {
       await ensureOrgTables(ctx.env.DB);
-      const result = await syncDeliverablesFromStorage(ctx.env);
+      const body = await readBody(ctx);
+      const result = await syncDeliverablesFromStorage(ctx.env, { limit: body.limit, cursor: body.cursor });
       await recordActivity(ctx.env.DB, actor, "deliverables.synced", "deliverable", null, { scanned: result.scanned, registered: result.registered });
       return ctx.json(result, 200, { "cache-control": "no-store" });
     } catch (e) {
