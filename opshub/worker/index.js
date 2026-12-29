@@ -3639,21 +3639,21 @@ app.post("/set-webhook", async (ctx) => {
 // Authenticated, read-only command-centre snapshot. This is the single dashboard
 // contract: D1 ledger + production jobs + Flip events + repository workflow signals.
 async function buildDashboardSnapshot(ctx) {
-    await ensureTables(ctx.env.DB);
+    try { await ensureTables(ctx.env.DB); } catch (e) { console.error("ensureTables failed:", e); }
     const settings = await getSettings(ctx.env.DB);
     const [engineSignal, jobCounts, productionCounts, jobs, productions, flipEvents, reminders, platformPosts, dealDecisionRows] = await Promise.all([
       // A short budget keeps the page responsive: a cached engine snapshot is
       // served immediately instead of holding the whole dashboard behind GitHub.
       loadEngineSignal(ctx, { budgetMs: Number(ctx.env.ENGINE_BUDGET_MS) || 2500 })
         .catch(() => ({ rows: null, source: "unknown", age_s: null, degraded: true })),
-      ctx.env.DB.prepare("SELECT kind, status, COUNT(*) AS count FROM jobs GROUP BY kind, status").all(),
-      ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM productions GROUP BY status").all(),
-      ctx.env.DB.prepare("SELECT job_id, service, kind, status, detail, url, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 40").all(),
-      ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, output, qa, approved_at, created_at, updated_at FROM productions WHERE status IN ('awaiting_approval','quality_review','blocked') OR job_id IN (SELECT job_id FROM productions ORDER BY updated_at DESC LIMIT 30) ORDER BY updated_at DESC LIMIT 120").all(),
-      ctx.env.DB.prepare("SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at DESC, rowid DESC LIMIT 150").all(),
-      ctx.env.DB.prepare("SELECT id, text, due_at, repeat_h FROM reminders WHERE active = 1 ORDER BY due_at ASC LIMIT 12").all(),
-      ctx.env.DB.prepare("SELECT id, episode_id, studio, platform, channel_key, visibility, status, attempt_count, last_error, owner_message, decided_by, decided_at, created_at, updated_at, published_at FROM platform_posts ORDER BY created_at DESC LIMIT 20").all(),
-      ctx.env.DB.prepare("SELECT deal_id, decision, operator, note, decided_at FROM deal_decisions").all(),
+      ctx.env.DB.prepare("SELECT kind, status, COUNT(*) AS count FROM jobs GROUP BY kind, status").all().catch(() => ({ results: [] })),
+      ctx.env.DB.prepare("SELECT status, COUNT(*) AS count FROM productions GROUP BY status").all().catch(() => ({ results: [] })),
+      ctx.env.DB.prepare("SELECT job_id, service, kind, status, detail, url, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT 40").all().catch(() => ({ results: [] })),
+      ctx.env.DB.prepare("SELECT job_id, studio, topic, status, stage, progress, output, qa, approved_at, created_at, updated_at FROM productions WHERE status IN ('awaiting_approval','quality_review','blocked') OR job_id IN (SELECT job_id FROM productions ORDER BY updated_at DESC LIMIT 30) ORDER BY updated_at DESC LIMIT 120").all().catch(() => ({ results: [] })),
+      ctx.env.DB.prepare("SELECT type, payload, received_at FROM events WHERE type LIKE 'flip.%' ORDER BY received_at DESC, rowid DESC LIMIT 150").all().catch(() => ({ results: [] })),
+      ctx.env.DB.prepare("SELECT id, text, due_at, repeat_h FROM reminders WHERE active = 1 ORDER BY due_at ASC LIMIT 12").all().catch(() => ({ results: [] })),
+      ctx.env.DB.prepare("SELECT id, episode_id, studio, platform, channel_key, visibility, status, attempt_count, last_error, owner_message, decided_by, decided_at, created_at, updated_at, published_at FROM platform_posts ORDER BY created_at DESC LIMIT 20").all().catch(() => ({ results: [] })),
+      ctx.env.DB.prepare("SELECT deal_id, decision, operator, note, decided_at FROM deal_decisions").all().catch(() => ({ results: [] })),
     ]);
 
     const counts = { total: 0, completed: 0, running: 0, failed: 0, awaiting: 0, recordedEvents: 0 };
