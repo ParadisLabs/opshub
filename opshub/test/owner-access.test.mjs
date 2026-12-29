@@ -78,10 +78,15 @@ describe("owner access and re-authentication", () => {
     assert.equal(r2.status, 200);
   });
 
-  test("secondary user is denied on owner-only routes", async () => {
+  test("secondary user receives the shared dashboard shell but remains denied owner-only APIs", async () => {
     const { env } = seeded();
     await createUser(env);
     const cookie = await loginCookie(env);
+    const shell = await app.request("/dashboard", { method: "GET", headers: { cookie } }, env);
+    assert.equal(shell.status, 200);
+    const html = await shell.text();
+    assert.match(html, /Live Command Centre/);
+    assert.match(html, /You are viewing only your approved engines/);
     const res = await app.request("/dashboard/users", { method: "GET", headers: { cookie } }, env);
     assert.equal(res.status, 403);
     const body = await res.json();
