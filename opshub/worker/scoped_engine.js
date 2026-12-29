@@ -134,11 +134,16 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
     byId("view-title").textContent=VIEW.toUpperCase()+" · scoped view";
   }
 
-  // Engine access check
+  // Engine access check. /user/api/me returns permissions at the top level;
+  // accept me.access as a fallback for older responses.
+  function myPerms(me){
+    return (me&&me.permissions)||(me&&me.access&&me.access.permissions)||[];
+  }
   function hasEngine(me, ids){
-    var perms=(me.access&&me.access.permissions)||[];
-    if(!perms.length && me.user){ /* permissions may live in /dashboard/data */ }
-    return perms.some(function(p){return ids.indexOf(p.engine_id)!==-1;});
+    return myPerms(me).some(function(p){return ids.indexOf(p.engine_id)!==-1;});
+  }
+  function canWriteEngine(me, ids){
+    return myPerms(me).some(function(p){return ids.indexOf(p.engine_id)!==-1 && p.can_write===true;});
   }
 
   function engineIdsFor(view){
@@ -174,7 +179,7 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
     body.appendChild(ccard);
 
     // notices
-    var ncard=node("div","card");ncard.innerHTML="<h2>Trade notices</h2><div class='small' style='margin-bottom:8px'>Flag a signal for the owner to review. The owner marks it taken or skipped. No live order is sent.</div>";
+    var ncard=node("div","card");ncard.innerHTML="<h2>Trade notices</h2><div class='small' style='margin-bottom:8px'>An approved user can flag a signal for the owner to review. Read-only users can view notices only. The owner marks it taken or skipped. No live order is sent.</div>";
     var nhost=node("div","scroll");nhost.id="icc-notices";nhost.appendChild(node("div","empty","Loading notices…"));
     ncard.appendChild(nhost);
     var nrefresh=node("button","mini-button","Refresh");nrefresh.type="button";nrefresh.style.marginTop="8px";
@@ -216,9 +221,11 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
           var openBtn=node("button","mini-button","View chart");openBtn.type="button";
           openBtn.addEventListener("click",function(){selected=sig;loadChart(sig, (sig.timeframe||"15m"));detail.hidden=false;detail.querySelector(".row").textContent="";detail.querySelector(".row").appendChild(node("div","signal-title",(sig.symbol||"")+" · "+(sig.timeframe||"")));});
           actions.appendChild(openBtn);
-          var flagBtn=node("button","mini-button","Flag as notice");flagBtn.type="button";
-          flagBtn.addEventListener("click",function(){flagNotice(sig,flagBtn);});
-          actions.appendChild(flagBtn);
+          if(canWriteEngine(state.me,["icc"])){
+            var flagBtn=node("button","mini-button","Flag as notice");flagBtn.type="button";
+            flagBtn.addEventListener("click",function(){flagNotice(sig,flagBtn);});
+            actions.appendChild(flagBtn);
+          }
           card.appendChild(actions);
           host.appendChild(card);
         });

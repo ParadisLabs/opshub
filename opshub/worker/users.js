@@ -35,7 +35,7 @@ export const ENGINES = [
     id: "icc", label: "ICC Engine",
     description: "ICC signals, instruments, watchlist and outcome statistics (shadow and paper only).",
     read: "View ICC signals, instruments, watchlist, outcome statistics and performance.",
-    approved: "Run the ICC shadow scan, manage the watchlist and evaluate signal outcomes.",
+    approved: "Run the ICC shadow scan, manage the watchlist, evaluate signal outcomes and flag a signal for owner review.",
   },
   {
     id: "trades", label: "Trade tracking",
@@ -747,7 +747,7 @@ const USER_ROUTES = [
 
   { access: "engine", engine: "icc", methods: ["GET"], pattern: /^\/dashboard\/signals$/ },
   { access: "engine", engine: "icc", methods: ["GET"], pattern: /^\/dashboard\/icc\/notices$/ },
-  { access: "engine", engine: "icc", methods: ["POST"], write: false, pattern: /^\/dashboard\/icc\/notices$/ },
+  { access: "engine", engine: "icc", methods: ["POST"], write: true, pattern: /^\/dashboard\/icc\/notices$/ },
   { access: "engine", engine: "icc", methods: ["POST"], write: true, pattern: /^\/dashboard\/signals\/[^/]+\/decision$/ },
   { access: "engine", engine: "icc", methods: ["POST"], write: true, pattern: /^\/dashboard\/icc\/run$/ },
   { access: "engine", engine: "icc", methods: ["POST"], write: true, pattern: /^\/dashboard\/icc\/outcomes\/evaluate$/ },
