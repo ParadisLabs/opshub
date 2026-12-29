@@ -333,7 +333,7 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
     headers.forEach(function(h){hr.appendChild(node("th",null,h));});thead.appendChild(hr);t.appendChild(thead);
     var tb=document.createElement("tbody");
     if(!rows.length){var tr=document.createElement("tr"),td=node("td","empty","No records available.");td.colSpan=headers.length;tr.appendChild(td);tb.appendChild(tr);}
-    rows.forEach(function(row){var tr=document.createElement("tr");row.forEach(function(v){tr.appendChild(node("td",null,v==null||v===""?"—":v));});tb.appendChild(tr);});
+    rows.forEach(function(row){var tr=document.createElement("tr");row.forEach(function(v){var td=node("td");if(v&&typeof v==="object"&&v.nodeType){td.appendChild(v);}else{td.textContent=v==null||v===""?"—":String(v);}tr.appendChild(td);});tb.appendChild(tr);});
     t.appendChild(tb);wrap.appendChild(t);host.appendChild(wrap);
   }
   function value(v){return v===null||v===undefined||v===""?"—":String(v);}
