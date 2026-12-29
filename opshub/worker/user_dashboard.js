@@ -404,7 +404,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
   }
 
   function boot(){
-    api("/user/api/me",{cache:"no-store"}).then(function(me){showApp(me);}).catch(function(){showLogin();});
+    api("/user/api/me",{cache:"no-store"}).then(function(me){location.href="/dashboard";}).catch(function(){showLogin();});
   }
 
   byId("login-form").addEventListener("submit",function(event){
@@ -415,7 +415,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
     if(!username||!passcode){msg.className="msg bad";msg.textContent="Enter your username and passcode.";return;}
     btn.disabled=true;btn.textContent="Signing in…";msg.className="msg";msg.textContent="";
     api("/user/login",{method:"POST",json:{username:username,passcode:passcode}}).then(function(){
-      location.reload();
+      location.href="/dashboard";
     }).catch(function(e){
       msg.className="msg bad";msg.textContent=e.message||"Sign-in failed.";
       btn.disabled=false;btn.textContent="Sign in";
