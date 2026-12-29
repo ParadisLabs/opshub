@@ -3246,10 +3246,7 @@ app.post("/acks", async (ctx) => {
   try {
     const raw = await ctx.req.text();
     const secret = ctx.env.HUB_WEBHOOK_SECRET;
-    if (!secret) {
-      if (ctx.env.DB) await ensureTables(ctx.env.DB);
-      return ctx.json(HTTP_UNAVAILABLE, 503);
-    }
+    if (!secret) return ctx.json(HTTP_UNAVAILABLE, 503);
     const checked = await checkSignedWrite({
       verifySignature, raw,
       signature: ctx.req.header("x-hub-signature-256") || "",
@@ -3260,7 +3257,13 @@ app.post("/acks", async (ctx) => {
     if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
     let body;
     try { body = JSON.parse(raw); } catch (_) { return ctx.json({ error: "bad json" }, 400); }
-    await ensureTables(ctx.env.DB);
+    // Keep this integration independent from unrelated dashboard migrations.
+    // The acknowledgement bridge only needs its own queue table; running the
+    // full application schema here made ICC fail whenever any other additive
+    // D1 migration was incompatible with the current production database.
+    await ctx.env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS tgacks (id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, data TEXT NOT NULL, chat_id TEXT, message_id TEXT, created_at INTEGER, UNIQUE(target, message_id, data))"
+    ).run();
     const acksLimit = await takeLimit(ctx.env.DB, { key: rateLimitKey("acks", "engine"), limit: 120, windowS: 60 });
     if (!acksLimit.allowed) {
       return ctx.json(rateLimitBody(acksLimit, "acks"), 429, { "retry-after": String(acksLimit.retry_after_s) });
@@ -3284,7 +3287,13 @@ app.post("/acks", async (ctx) => {
       .all();
     return ctx.json({ acks: rows.results || [] });
   } catch (e) {
-    return ctx.json({ error: String(e).slice(0, 200) }, 500);
+    // Keep the response bounded while retaining actionable diagnostics in
+    // Worker logs. Never log request bodies, signatures, or shared secrets.
+    console.error("[acks] request failed", {
+      name: String((e && e.name) || "Error"),
+      message: String((e && e.message) || e).slice(0, 300),
+    });
+    return ctx.json({ error: String((e && e.message) || e).slice(0, 200) }, 500);
   }
 });
 
