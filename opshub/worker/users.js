@@ -986,6 +986,23 @@ export async function resolveActor(ctx) {
   const password = String((ctx.env && ctx.env.DASHBOARD_PASSWORD) || "");
   const cookies = parseCookies(ctx.req.header("cookie") || "");
   const hasSecondaryCookie = Object.prototype.hasOwnProperty.call(cookies, SESSION_COOKIE);
+  // The secondary dashboard marks its own API requests explicitly. This
+  // prevents a browser-cached owner Basic credential from silently replacing
+  // the secondary identity (and revoking that user's session) on the same
+  // browser profile. The marker never grants access by itself: a live D1
+  // secondary session cookie is still mandatory and all route/grant checks
+  // remain in force.
+  const preferSecondary = ctx.req.header("x-opshub-user-session") === "1";
+  if (preferSecondary) {
+    if (!hasSecondaryCookie || !ctx.env || !ctx.env.DB) {
+      return { response: unauthorizedResponse(ctx, "secondary session required") };
+    }
+    try {
+      const actor = await actorFromToken(ctx.env.DB, cookies[SESSION_COOKIE]);
+      if (actor) return { actor };
+    } catch (e) { /* fail closed below */ }
+    return { response: unauthorizedResponse(ctx, "session expired or invalid") };
+  }
   if (header.startsWith("Basic ")) {
     if (!password) return { response: notConfiguredResponse(ctx) };
     if (ownerBasicOk(header, password)) {
