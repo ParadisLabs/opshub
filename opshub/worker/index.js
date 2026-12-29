@@ -265,7 +265,7 @@ app.get("/dashboard", async (ctx) => {
   return new Response(dashboardHtml(VERSION), {
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+      "cache-control": "no-store",
       "pragma": "no-cache",
       "expires": "0",
       "x-content-type-options": "nosniff",
