@@ -3853,7 +3853,7 @@ app.get("/dashboard/data", async (ctx) => {
     return ctx.json(snapshot);
   } catch (e) {
     console.error("Dashboard snapshot failed:", e && e.stack ? e.stack : e);
-    return ctx.json({ error: "dashboard snapshot unavailable", detail: String(e && e.message ? e.message : e).slice(0, 300) }, 500);
+    return ctx.json({ error: "dashboard snapshot unavailable" }, 500);
   }
 });
 
