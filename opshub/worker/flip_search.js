@@ -135,23 +135,18 @@ export function marketplaceSearchUrl(request = {}) {
 
 /** What the dashboard may honestly offer right now. */
 export function providerCatalogue(env = {}) {
-  // The provider credential belongs to Flip Broker, not the OpsHub Worker.
-  // OpsHub can only establish whether it can dispatch the manual request;
-  // the engine checks APIFY_TOKEN and its budget before making any paid call.
-  const dispatchReady = !!String(env.HUB_GITHUB_TOKEN || "").trim();
+  const token = String(env.APIFY_TOKEN || "").trim();
   return [
     {
       id: PROVIDER_APIFY,
       name: "Facebook Marketplace (Apify actor)",
       mode: "manual search only",
-      enabled: dispatchReady,
-      credential_present: null,
-      engine_credential_managed: true,
-      dispatch_ready: dispatchReady,
+      enabled: !!token,
+      credential_present: !!token,
       paid: true,
-      reason: dispatchReady
-        ? "OpsHub can dispatch an explicit search. Flip Broker validates its own APIFY_TOKEN and monthly result cap before any paid provider call."
-        : "HUB_GITHUB_TOKEN is not configured, so OpsHub cannot dispatch a search. Nothing is searched.",
+      reason: token
+        ? "An explicit search uses the existing actor within the monthly result cap. No recurring scan is enabled, and OpsHub only starts it when you press Start search."
+        : "APIFY_TOKEN is not configured, so no paid request can be made. Nothing is searched.",
     },
     {
       id: PROVIDER_SESSION,
