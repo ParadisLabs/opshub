@@ -1,3 +1,25 @@
+export const ENGINE_VIEW_PERMISSIONS = Object.freeze({
+  icc: ["icc"],
+  trades: ["trades"],
+  market: ["market"],
+  news: ["news"],
+  business_flip: ["business_flip"],
+  flip: ["business_flip"],
+  osint: ["osint"],
+  infrastructure: ["infrastructure"],
+  faceless_studio: ["faceless_studio"],
+  "studio-en": ["faceless_studio"],
+  faceless_turkce: ["faceless_turkce"],
+  "studio-tr": ["faceless_turkce"],
+  deep_history: ["deep_history"],
+  "studio-dh": ["deep_history"],
+});
+
+export function scopedEngineIdsFor(view) {
+  const key = String(view || "").toLowerCase();
+  return [...(ENGINE_VIEW_PERMISSIONS[key] || [key])];
+}
+
 /**
  * Scoped engine views for secondary (non-owner) users.
  *
@@ -119,16 +141,8 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
   }
 
   function engineIdsFor(view){
-    if(view==="icc"||view==="trades")return ["icc","trades"];
-    if(view==="flip"||view==="business_flip")return ["business_flip"];
-    if(view==="studio-en"||view==="faceless_studio")return ["faceless_studio"];
-    if(view==="studio-tr"||view==="faceless_turkce")return ["faceless_turkce"];
-    if(view==="studio-dh"||view==="deep_history")return ["deep_history"];
-    if(view==="osint")return ["osint"];
-    if(view==="jobs"||view==="infrastructure")return ["infrastructure"];
-    if(view==="market")return ["market"];
-    if(view==="news")return ["news"];
-    return [view];
+    var permissionsByView = {"icc":["icc"],"trades":["trades"],"market":["market"],"news":["news"],"business_flip":["business_flip"],"flip":["business_flip"],"osint":["osint"],"infrastructure":["infrastructure"],"faceless_studio":["faceless_studio"],"studio-en":["faceless_studio"],"faceless_turkce":["faceless_turkce"],"studio-tr":["faceless_turkce"],"deep_history":["deep_history"],"studio-dh":["deep_history"]};
+    return permissionsByView[view] || [view];
   }
 
   // ---- ICC view ----
@@ -166,12 +180,6 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
     nrefresh.addEventListener("click",loadNotices);
     ncard.appendChild(nrefresh);
     body.appendChild(ncard);
-
-    // paper trades
-    var pcard=node("div","card");pcard.innerHTML="<h2>Paper trades (backlog)</h2>";
-    var phost=node("div","scroll");phost.id="icc-paper";phost.appendChild(node("div","empty","Loading paper trades…"));
-    pcard.appendChild(phost);
-    body.appendChild(pcard);
 
     // instruments
     var icard=node("div","card");icard.innerHTML="<h2>Instruments</h2>";
@@ -276,23 +284,6 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
       }).catch(function(e){host.textContent="";host.appendChild(node("div","empty","Notices unavailable: "+e.message));});
     }
 
-    function loadPaper(){
-      var host=byId("icc-paper");host.textContent="";host.appendChild(node("div","empty","Loading paper trades…"));
-      api("/dashboard/icc/paper-trades?limit=50",{cache:"no-store"}).then(function(d){
-        host.textContent="";var rows=d.trades||d.paper_trades||[];
-        if(!rows.length){host.appendChild(node("div","empty","No paper trades yet."));return;}
-        var table=node("table");var thead=document.createElement("thead");var hr=document.createElement("tr");
-        ["Symbol","Side","Entry","SL","TP","Status","Created"].forEach(function(h){hr.appendChild(node("th",null,h));});thead.appendChild(hr);table.appendChild(thead);
-        var tb=document.createElement("tbody");
-        rows.forEach(function(t){
-          var tr=document.createElement("tr");
-          [t.symbol,t.side,t.entry,t.stop_loss,t.take_profit,t.status,fmtTime(t.created_at)].forEach(function(v){tr.appendChild(node("td",null,v==null?"—":v));});
-          tb.appendChild(tr);
-        });
-        table.appendChild(tb);host.appendChild(table);
-      }).catch(function(e){host.textContent="";host.appendChild(node("div","empty","Paper trades unavailable: "+e.message));});
-    }
-
     function loadInstruments(){
       var host=byId("icc-inst");host.textContent="";host.appendChild(node("div","empty","Loading instruments…"));
       api("/dashboard/icc/instruments?interval=15m",{cache:"no-store"}).then(function(d){
@@ -310,7 +301,7 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
       }).catch(function(e){host.textContent="";host.appendChild(node("div","empty","Instruments unavailable: "+e.message));});
     }
 
-    loadSignals();loadNotices();loadPaper();loadInstruments();
+    loadSignals();loadNotices();loadInstruments();
   }
 
   // ---- Generic engine view (market, news, flip, osint, infra, studios) ----
@@ -352,7 +343,7 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
         return;
       }
       showApp();
-      if(VIEW==="icc"||VIEW==="trades")renderIcc();else renderGeneric();
+      if(VIEW==="icc")renderIcc();else renderGeneric();
     }).catch(function(){ showLogin(); });
   }
 
