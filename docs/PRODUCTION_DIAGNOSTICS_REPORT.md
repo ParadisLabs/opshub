@@ -1,7 +1,7 @@
 # ParadisLabs Production Diagnostics — Phase 2 Report
 
 Date: 2026-12-29
-Last verified: OpsHub `4777a7e` deployed by Deploy run #52524687937 (success).
+Last verified: OpsHub `9b4e5e1` deployed by Deploy run #52552459139 (success).
 Owner dashboard: `https://opshub.landryparadis012.workers.dev/dashboard`
 Secondary dashboard: `https://opshub.landryparadis012.workers.dev/user`
 
@@ -263,3 +263,156 @@ Screenshots: `artifacts/ui-checks/owner-dashboard-mobile.png`,
 No paid services, subscriptions, plan changes or new recurring costs were
 introduced. No Apify request was sent. No publishing or live trading was
 enabled.
+
+## 8. Organization platform (ICC Decision Desk, studio operations, team operations)
+
+Status: **SUCCESSFUL (production-verified)**. Built on the existing OpsHub owner
+auth, D1 tables, R2 bucket and studio pipelines. No new app, database or
+subscription was added. PR #132 (`610f3a1`), PR #133 (`ac9136d`) and
+PR #134 (`9b4e5e1`) contain this work.
+
+### 8.1 Permissions and access
+
+- New `user_grants` table stores granular grants. New `user_profiles` table
+  stores the organization role. Owner keeps all owner controls.
+- ICC grants: `icc.view_analytics`, `icc.view_opportunities`, `icc.decide_take`,
+  `icc.decide_skip`, `icc.view_trade_history`, `icc.record_execution`,
+  `icc.manage_assignments`, `icc.manage_opportunities`.
+- Studio grants: `studio.<trendscope|true-crime|deep-history>.<view|history|
+  trigger|monitor|download|deliver|review>`.
+- Owner-only endpoints: cancel/revoke/team/performance/activity, user management.
+- Non-owner opportunity reads require `icc.view_opportunities`. Managers with
+  `icc.manage_opportunities` see all opportunities; other users see only assigned
+  ones. Create requires `icc.manage_opportunities`; assign requires
+  `icc.manage_assignments`.
+- Studio trigger checks `studio.<studio>.trigger` before the token check and keeps
+  all existing guards (global stop, project intent, dedupe, capabilities, rate
+  limit, token).
+- Permission changes apply on the next request. Revoking a grant returns 403 and
+  deactivating a session returns 401.
+
+### 8.2 ICC Decision Desk
+
+- Opportunity statuses: open, accepted, skipped, expired (lazy expiry on read),
+  cancelled. One decision per operator per opportunity (UNIQUE).
+- First TAKE sets the opportunity to accepted and blocks other decisions (409).
+  All assigned SKIP sets skipped. Executions are stored in `icc_executions`.
+  `executed` is derived from execution rows. No broker orders.
+- Executions can be recorded only for accepted opportunities by the operator who
+  took them, or by the owner.
+- Historical evidence uses the existing ICC calculations:
+  - `summariseSignalQuality` / `summariseSignals` in `signals.js`: tier, quality
+    bands below 50 / 50-59 / 60-69 / 70-79 / 80+, momentum bands below 25 /
+    25-49 / 50-74 / 75+, session, regime. Engine R is used first, then terminal
+    outcome R. Wins are R greater than 0, losses are R less than 0. Expired and
+    invalidated outcomes are excluded.
+  - `summarisePerformance` in `signal_outcomes.js`: grouped by symbol and
+    timeframe, minimum 30 samples, closed/wins/losses/win rate/average R/total R/
+    expectancy/profit factor/max drawdown/expired/invalidated/ambiguous counts.
+  - New `comparableEvidence` only filters stored rows and aggregates with the same
+    rules. Primary cohort is same symbol, direction and timeframe; broader cohort
+    is symbol plus direction when the primary cohort has fewer than 10 resolved
+    outcomes; last 30 days shown separately; pending and expired/invalidated
+    counts shown separately; provisional note below 10 or 30 observations.
+- Momentum and quality come from the ICC engine (`engine/engine.py`, lines about
+  306-370) and are emitted by `hub_emit.py`. Stored signal fields are signal_id,
+  symbol, direction, timeframe, entry, stop loss, take profit, TP in R, tier,
+  quality, momentum, session, regime, status, reason, source, created_at and
+  updated_at. Outcome rows are stored in `icc_signal_outcomes`; engine results in
+  `icc_engine_results`; trades in `icc_trades` with execution mode stored
+  separately.
+
+### 8.3 Studio operations and deliverables
+
+- Existing `/dashboard/produce` now reaches secondary users only with
+  `studio.<studio>.trigger`. All existing guards remain.
+- A secondary trigger assigns the job to self; owner can assign selected active
+  users. Trigger writes `studio_jobs`, `org_activity` and `user_notifications`.
+- Deliverables auto-register from signed R2 uploads under
+  `jobs/<job_id>/<kind>/<filename>` through the `onArtifactStored` hook in
+  `files.js`.
+- Production status changes call `onProductionUpdated` through the hook in
+  `productions.js` and list the R2 prefix to register deliverables.
+- Owner sync scans the `jobs/` prefix.
+- `deliverables` stores studio, job, title, type (mp4, srt, thumbnail, audio,
+  package, receipt), R2 key, size, assigned users, status
+  (ready / upload_confirmed / delivered / approved / rejected), QA status and
+  receipt. `delivery_records` stores download, confirm, deliver, comment, approve
+  and reject actions. Approval does not publish.
+- Deliverables are private. Access is authenticated or through short-lived signed
+  URLs. Approval never publishes.
+
+### 8.4 Team operations
+
+- Team queue filters opportunities and studio jobs by assignment and deliverables
+  by studio view permission.
+- Tasks can be assigned to active users and status changes are tracked.
+- Operator performance counts take/skip decisions, executions, resolved outcomes,
+  decision accuracy, productions triggered, successful/failed jobs, outputs
+  delivered and approved.
+- Activity feed is append-only and protected.
+- Roles catalog: director, trading_operator, studio_operator, collaborator,
+  viewer. No role-derived grants; actual grants are stored explicitly.
+
+### 8.5 Files and routes
+
+- `opshub/worker/org.js`: org module: DDL, grants, analytics, opportunities,
+  decisions, executions, studio jobs, deliverables, delivery, queue, activity,
+  notifications, performance, routes.
+- `opshub/worker/org_pages.js`: owner pages for Decision Desk and Team
+  Operations.
+- `opshub/worker/users.js`: grants, roles, DDL, actor grants and org role,
+  `/user/api/me` grants, `/dashboard/users` catalog, route access.
+- `opshub/worker/index.js`: imports, hooks, routes, owner pages, secondary
+  produce guard.
+- `opshub/worker/files.js`: onStored hook.
+- `opshub/worker/productions.js`: onProductionUpdated hook.
+- `opshub/worker/user_dashboard.js`: team workspace UI.
+- `opshub/worker/dashboard.js`: navigation links.
+- Migration: `opshub/migrations/0003_org_operations.sql` generated from
+  `ORG_DDL`.
+
+### 8.6 Tests and deployment
+
+- Full test suite: **533 tests pass, 0 fail** (`npm test`).
+- New org tests: 10 tests in `opshub/test/org.test.mjs`.
+- PR #132 squash merge `610f3a1` (checks passed: test-worker, worker, python).
+- Deploy run #52544203331: test-worker and deploy-preflight succeeded, but the
+  acceptance step failed on an external Pixabay HTTP 429 during media staging.
+  The worker deploy had already run before that step.
+- PR #133 (`ac9136d`) fixed deliverable sync under the Worker request limit.
+  Deploy run #52548200930: success.
+- PR #134 (`9b4e5e1`) fixed the secondary `/dashboard/data` request budget.
+  Deploy run #52552459139: success.
+
+### 8.7 Live verification
+
+- Owner pages `/dashboard/decision-desk` and `/dashboard/team-operations` return
+  200. Decision Desk shows one accepted opportunity with historical evidence.
+- Temporary test users orga/orgb/orgc/orgv were created, logged in, and
+  exercised. All were revoked and disabled at the end.
+- Opportunity lifecycle verified: create, assign, TAKE, duplicate TAKE 409,
+  SKIP conflict 409, execution record, owner view shows accepted plus executed.
+- Studio job `deep-history-1798556051-z1nx4j` completed with QA pass and status
+  awaiting_approval. It uploaded 6 artifacts: MP4, SRT, thumbnail, landscape MP4,
+  landscape SRT and manifest/package.
+- Deliverables registered: 6 for that job. Private download returned 200 for an
+  assigned operator and 403 for an unassigned viewer. Mark delivered and approve
+  returned 200. Approval did not publish.
+- R2 sync now pages through objects and returns 200. Five pages scanned 300
+  objects and registered 242 new deliverables in 10.78 seconds.
+- Team queue, task assignment isolation, performance counts and activity feed
+  verified. Grant revocation returned 403 immediately and disabled session
+  returned 401.
+- Secondary `/dashboard/data` returns 200 after PR #134.
+- Responsive checks at 390×844 and 820×1180 showed no horizontal overflow for
+  owner Decision Desk, owner Team Operations and operator dashboard.
+
+### 8.8 Remaining blockers
+
+1. ICC fresh end-to-end signal — BLOCKED — UNVERIFIED. Run 52526426426 health
+   gate blocked 5 of 6 symbols; no OANDA or TWELVE DATA key.
+2. Business Flip discovery — BLOCKED — UNVERIFIED. Missing `APIFY_TOKEN`.
+3. Turkish True Crime live production — BLOCKED — UNVERIFIED. No verified
+   primary-source dossier.
+4. Telegram chat content cannot be read from this environment.
