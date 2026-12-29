@@ -13,6 +13,7 @@ export const ENGINE_VIEW_PERMISSIONS = Object.freeze({
   "studio-tr": ["faceless_turkce"],
   deep_history: ["deep_history"],
   "studio-dh": ["deep_history"],
+  jobs: ["infrastructure"],
 });
 
 export function scopedEngineIdsFor(view) {
@@ -141,7 +142,7 @@ canvas{width:100%;height:260px;background:#0b1420;border:1px solid var(--line);b
   }
 
   function engineIdsFor(view){
-    var permissionsByView = {"icc":["icc"],"trades":["trades"],"market":["market"],"news":["news"],"business_flip":["business_flip"],"flip":["business_flip"],"osint":["osint"],"infrastructure":["infrastructure"],"faceless_studio":["faceless_studio"],"studio-en":["faceless_studio"],"faceless_turkce":["faceless_turkce"],"studio-tr":["faceless_turkce"],"deep_history":["deep_history"],"studio-dh":["deep_history"]};
+    var permissionsByView = ${JSON.stringify(ENGINE_VIEW_PERMISSIONS)};
     return permissionsByView[view] || [view];
   }
 
