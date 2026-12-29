@@ -3657,7 +3657,8 @@ async function buildDashboardSnapshot(ctx) {
     ]);
 
     const counts = { total: 0, completed: 0, running: 0, failed: 0, awaiting: 0, recordedEvents: 0 };
-    for (const row of jobCounts.results || []) {
+    for (const row of (jobCounts && jobCounts.results) || []) {
+      if (!row) continue;
       const n = Number(row.count) || 0;
       counts.total += n;
       const status = String(row.status || "").toLowerCase();
@@ -3669,7 +3670,8 @@ async function buildDashboardSnapshot(ctx) {
       if (["awaiting_approval", "quality_review", "blocked"].includes(status)) counts.awaiting += n;
     }
 
-    for (const row of productionCounts.results || []) {
+    for (const row of (productionCounts && productionCounts.results) || []) {
+      if (!row) continue;
       const n = Number(row.count) || 0;
       if (row.status === "complete") counts.completed += n;
       if (["accepted", "dispatched", "running"].includes(row.status)) counts.running += n;
@@ -3677,7 +3679,8 @@ async function buildDashboardSnapshot(ctx) {
       if (["awaiting_approval", "quality_review", "blocked"].includes(row.status)) counts.awaiting += n;
     }
 
-    const productionRows = (productions.results || []).map((row) => {
+    const productionRows = ((productions && productions.results) || []).map((row) => {
+      if (!row) return null;
       let rawQa = {};
       try { rawQa = JSON.parse(row.qa || "{}"); } catch (_) { rawQa = {}; }
       const qa = {
@@ -3698,6 +3701,7 @@ async function buildDashboardSnapshot(ctx) {
     for (const row of [...(flipEvents.results || [])].reverse()) {
       let event;
       try { event = JSON.parse(row.payload || "{}"); } catch (_) { continue; }
+      if (!event || typeof event !== "object") continue;
       const id = String(event.deal_id || "");
       if (!id) continue;
       const current = dealMap.get(id) || {};
@@ -3724,7 +3728,7 @@ async function buildDashboardSnapshot(ctx) {
         updated_at: Number(event.occurred_at || row.received_at || 0),
       });
     }
-    const deals = [...dealMap.values()].sort((a, b) => b.updated_at - a.updated_at).slice(0, 20);
+    const deals = [...dealMap.values()].filter(Boolean).sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0)).slice(0, 20);
     // A TAKE/SKIP decision is operator intent stored separately from the imported
     // marketplace event stream, so a Flip sync can never overwrite it.
     const decisionMap = new Map();
@@ -3747,9 +3751,10 @@ async function buildDashboardSnapshot(ctx) {
     const aiHealth = await healthSnapshot(ctx.env.DB).catch(() => ({ providers: [], checked_at: null }));
     const researchView = await listResearch(ctx.env.DB).catch(() => []);
     const mediaView = await mediaSnapshot(ctx.env, ctx.env.DB).catch(() => ({ providers: [], recent_searches: [], staged: [] }));
-    const lifecycleView = await loadLifecycle(ctx.env.DB).catch((e) => { console.error("Lifecycle load failed:", e); return { generated_at: nowSec(), stale_after_s: 0, projects: [], summary: {} }; });
+    const lifecycleView = await loadLifecycle(ctx.env.DB).catch((e) => { console.error("Lifecycle load failed:", e && e.stack ? e.stack : e); return { generated_at: nowSec(), stale_after_s: 0, projects: [], summary: {} }; });
     const lastActivity = new Map();
-    for (const job of jobs.results || []) {
+    for (const job of (jobs && jobs.results) || []) {
+      if (!job) continue;
       const key = String(job.service || "unknown");
       if (!lastActivity.has(key)) lastActivity.set(key, Number(job.updated_at || 0));
     }
@@ -3773,7 +3778,7 @@ async function buildDashboardSnapshot(ctx) {
     }));
     const snapshot = {
       generated_at: nowSec(),
-      location: { place: settings.place, timezone: settings.tz, lat: settings.lat, lon: settings.lon },
+      location: { place: (settings && settings.place) || "Cyprus", timezone: (settings && settings.tz) || "Europe/Nicosia", lat: (settings && settings.lat) || 35.17, lon: (settings && settings.lon) || 33.36 },
       // Weather is deliberately absent: the card reads /dashboard/weather so a
       // slow Open-Meteo response can never hold the telemetry snapshot.
       engines_source: engineSignal.source,
@@ -3787,7 +3792,7 @@ async function buildDashboardSnapshot(ctx) {
           detail: j.detail, url: j.url, updated_at: j.updated_at,
         })),
       },
-      productions: productionRows,
+      productions: (productionRows || []).filter(Boolean),
       deals,
       deals_skipped: dealsSkipped,
       ai: aiHealth,
@@ -3815,18 +3820,21 @@ async function buildDashboardSnapshot(ctx) {
         })),
       },
       lifecycle: (() => {
-        const view = lifecycleView;
+        const view = lifecycleView || {};
+        const projects = Array.isArray(view.projects) ? view.projects : [];
+        let summary = {};
+        try { summary = lifecycleSummary(view) || {}; } catch (e) { console.error("lifecycleSummary failed:", e && e.stack ? e.stack : e); }
         return {
-          generated_at: view.generated_at,
-          stale_after_s: view.stale_after_s,
-          summary: lifecycleSummary(view),
-          projects: view.projects,
+          generated_at: view.generated_at || nowSec(),
+          stale_after_s: view.stale_after_s || 0,
+          summary,
+          projects,
         };
       })(),
       safety: {
-        global_stop: await globalStopEnabled(ctx.env.DB),
+        global_stop: await globalStopEnabled(ctx.env.DB).catch((e) => { console.error("globalStopEnabled failed:", e && e.stack ? e.stack : e); return false; }),
         publishing_enabled: false, live_trading_enabled: false, unattended_purchases_enabled: false,
-        project_states: Object.fromEntries(lifecycleView.projects.map((p) => [p.id, p.state])),
+        project_states: Object.fromEntries((Array.isArray(lifecycleView && lifecycleView.projects) ? lifecycleView.projects : []).map((p) => [p.id, p.state])),
       },
     };
     return snapshot;
@@ -3844,8 +3852,8 @@ app.get("/dashboard/data", async (ctx) => {
     if (actor && actor.type === "user") return ctx.json(filterSnapshotForActor(snapshot, actor));
     return ctx.json(snapshot);
   } catch (e) {
-    console.error("Dashboard snapshot failed:", e);
-    return ctx.json({ error: "dashboard snapshot unavailable" }, 500);
+    console.error("Dashboard snapshot failed:", e && e.stack ? e.stack : e);
+    return ctx.json({ error: "dashboard snapshot unavailable", detail: String(e && e.message ? e.message : e).slice(0, 300) }, 500);
   }
 });
 

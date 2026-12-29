@@ -236,10 +236,11 @@ export function lifecycleSummary(view) {
   let active = 0;
   let failed = 0;
   for (const row of list) {
+    if (!row) continue;
     if (Object.prototype.hasOwnProperty.call(states, row.state)) states[row.state] += 1;
-    stale += row.stale_jobs.length;
-    active += row.active_jobs;
-    failed += row.failed_jobs;
+    stale += Array.isArray(row.stale_jobs) ? row.stale_jobs.length : 0;
+    active += Number(row.active_jobs) || 0;
+    failed += Number(row.failed_jobs) || 0;
   }
   return { total: list.length, states, stale, active, failed, blocked: list.filter((row) => row.blocked).length };
 }
