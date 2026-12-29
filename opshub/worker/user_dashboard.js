@@ -388,6 +388,10 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
 
   function showApp(me){
     state.me=me;
+    // The personal page is retained only for passcode setup/account recovery.
+    // Normal sign-in lands in the shared, permission-filtered OpsHub shell.
+    var accountOnly=new URLSearchParams(location.search).get("account")==="1";
+    if(!(me.user&&me.user.must_change_password)&&!accountOnly){location.replace("/dashboard");return;}
     byId("login-view").hidden=true;byId("app-view").hidden=false;byId("logout-btn").hidden=false;
     byId("account-identity").textContent=(me.user?me.user.display_name:"")+" (@"+(me.user?me.user.username:"")+")";
     byId("session-expiry").textContent=fmtTime(me.expires_at);
@@ -436,6 +440,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
     api("/user/password",{method:"POST",json:{current_passcode:current,new_passcode:next}}).then(function(d){
       msg.className="msg good";msg.textContent=d.message||"Passcode updated.";
       byId("current-passcode").value="";byId("new-passcode").value="";byId("confirm-passcode").value="";
+      location.replace("/dashboard");
     }).catch(function(e){
       msg.className="msg bad";msg.textContent=e.message||"Passcode change failed.";
     }).finally(function(){btn.disabled=false;});

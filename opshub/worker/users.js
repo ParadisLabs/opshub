@@ -881,8 +881,10 @@ export async function actorFromRequest(ctx) {
 
 // Route table for secondary users. Anything not listed here is owner-only.
 const USER_ROUTES = [
-  // The owner dashboard shell (/dashboard) is owner-only: secondary users never
-  // receive it. They use /user (personal dashboard) and /user/engine/:view.
+  // The shared owner dashboard shell is available to authenticated secondary
+  // users too. Its client filters navigation and controls from /dashboard/data;
+  // every API remains independently protected by this route table.
+  { access: "public", methods: ["GET"], pattern: /^\/dashboard$/ },
   { access: "public", methods: ["GET"], pattern: /^\/dashboard\/data$/ },
   { access: "public", methods: ["GET"], pattern: /^\/dashboard\/weather$/ },
 
