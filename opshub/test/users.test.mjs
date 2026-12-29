@@ -395,6 +395,89 @@ describe("engine permissions and isolation", () => {
     assert.ok(denied.n >= 3, "denied requests should be audited");
   });
 
+  test("read-only ICC users cannot create trade notices; approved level unlocks the flag action only", async () => {
+    const { sqlite, env } = seeded();
+    sqlite.exec("CREATE TABLE IF NOT EXISTS icc_signals (signal_id TEXT PRIMARY KEY, symbol TEXT, timeframe TEXT, direction INTEGER, entry REAL, sl REAL, tp REAL, status TEXT, created_at INTEGER, updated_at INTEGER)");
+    sqlite.prepare("INSERT INTO icc_signals (signal_id, symbol, timeframe, direction, entry, sl, tp, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+      "sig-1", "XAUUSD", "15m", 1, 100, 95, 110, "pending", 1, 1,
+    );
+    const { data: created } = await createUser(env);
+    const cookie = await loginCookie(env, "alice", "InitialPass123");
+
+    const readOnly = await userRequest(env, cookie, "/dashboard/icc/notices", {
+      method: "POST", body: { signal_id: "sig-1", note: "flag" },
+    });
+    assert.equal(readOnly.status, 403, "read-only user must not create a notice");
+    assert.match((await readOnly.json()).error, /read-only/);
+    const tables = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='icc_trade_notices'").get();
+    if (tables) assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM icc_trade_notices").get().n, 0);
+
+    const upgraded = await owner(env, "/dashboard/users/" + created.user.id, {
+      method: "PATCH", body: { permissions: [{ engine_id: "icc", access_level: "approved" }] },
+    });
+    assert.equal(upgraded.status, 200);
+    const approved = await userRequest(env, cookie, "/dashboard/icc/notices", {
+      method: "POST", body: { signal_id: "sig-1", note: "flag" },
+    });
+    assert.equal(approved.status, 201);
+    const notice = await approved.json();
+    assert.equal(notice.status, "pending");
+    assert.equal(sqlite.prepare("SELECT submitted_by, status FROM icc_trade_notices WHERE id = ?").get(notice.id).submitted_by, "alice");
+
+    // Reviewing a notice stays owner-only even for an approved ICC user.
+    const review = await userRequest(env, cookie, "/dashboard/icc/notices/" + notice.id, {
+      method: "PATCH", body: { status: "taken" },
+    });
+    assert.equal(review.status, 403);
+  });
+
+  test("every secondary write endpoint refuses a read-only user", async () => {
+    const { env } = seeded();
+    const allReadOnly = ["market", "icc", "trades", "business_flip", "faceless_studio", "faceless_turkce", "deep_history", "news", "infrastructure", "osint"]
+      .map((engine_id) => ({ engine_id, access_level: "read_only" }));
+    await createUser(env, { permissions: allReadOnly });
+    const cookie = await loginCookie(env, "alice", "InitialPass123");
+    const writes = [
+      ["POST", "/dashboard/notifications/read-all"],
+      ["POST", "/dashboard/notifications/n1/read"],
+      ["POST", "/dashboard/signals/sig-1/decision"],
+      ["POST", "/dashboard/icc/notices"],
+      ["POST", "/dashboard/icc/run"],
+      ["POST", "/dashboard/icc/outcomes/evaluate"],
+      ["POST", "/dashboard/icc/watchlist"],
+      ["DELETE", "/dashboard/icc/watchlist/BTC"],
+      ["POST", "/dashboard/icc/trades/import"],
+      ["POST", "/dashboard/icc/paper-trades"],
+      ["POST", "/dashboard/icc/paper-trades/p1/actions"],
+      ["POST", "/dashboard/icc/paper-trades/sync"],
+      ["POST", "/dashboard/icc/signals/sig-1/track"],
+      ["POST", "/dashboard/deals/search"],
+      ["POST", "/dashboard/deals/import"],
+      ["POST", "/dashboard/deals/d1/decision"],
+      ["POST", "/dashboard/deals/d1/draft"],
+      ["POST", "/dashboard/deals/d1/status"],
+      ["POST", "/dashboard/deals/d1/archive"],
+      ["POST", "/dashboard/sync/flip"],
+      ["POST", "/dashboard/osint/run"],
+      ["POST", "/dashboard/osint/import"],
+      // Owner-only writes stay closed in every case.
+      ["POST", "/dashboard/users"],
+      ["POST", "/dashboard/command"],
+      ["POST", "/dashboard/stop"],
+      ["POST", "/dashboard/produce"],
+      ["POST", "/dashboard/media"],
+      ["POST", "/dashboard/schedules"],
+      ["POST", "/dashboard/series"],
+      ["POST", "/dashboard/research"],
+      ["POST", "/dashboard/publish-request"],
+      ["POST", "/dashboard/workflows/opshub/1/cancel"],
+    ];
+    for (const [method, path] of writes) {
+      const res = await userRequest(env, cookie, path, { method, body: {} });
+      assert.equal(res.status, 403, method + " " + path + " must be refused for read-only users");
+    }
+  });
+
   test("users cannot access owner settings, user management, connections or other users", async () => {
     const { sqlite, env } = seeded();
     const { data: alice } = await createUser(env);
@@ -751,6 +834,13 @@ describe("scoped engine view routing", () => {
     assert.match(tradeHtml, /if\(VIEW==="icc"\)renderIcc\(\);else renderGeneric\(\)/);
     assert.match(tradeHtml, /"trades":\["\/dashboard\/icc\/paper-trades\?limit=50","\/dashboard\/icc\/trades"\]/);
     assert.doesNotMatch(tradeHtml, /Paper trades \(backlog\)/);
+
+    // The scoped page reads the permissions array returned by /user/api/me and
+    // only offers the notice flag button to users with approved ICC actions.
+    const iccHtml = scopedEngineHtml("icc");
+    assert.match(iccHtml, /\(me&&me\.permissions\)\|\|\(me&&me\.access&&me\.access\.permissions\)/);
+    assert.match(iccHtml, /canWriteEngine\(state\.me,\["icc"\]\)/);
+    assert.match(iccHtml, /Read-only users can view notices only/);
   });
 
   test("trade-only users cannot read ICC signals or market data", async () => {

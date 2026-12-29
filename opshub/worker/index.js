@@ -5109,8 +5109,10 @@ app.get("/dashboard/icc/instruments/:symbol", async (ctx) => {
 });
 
 // ---------------- ICC trade notices ----------------
-// A secondary user can flag a pending ICC signal for the owner to review.
-// The owner then marks it "taken" or "skipped". No live order is sent.
+// A secondary user with approved ICC actions can flag a pending ICC signal for
+// the owner to review. The owner then marks it "taken" or "skipped". No live
+// order is sent. The middleware requires the approved level; the explicit
+// check below keeps the same rule if this handler is called directly.
 app.get("/dashboard/icc/notices", async (ctx) => {
   const denied = dashboardAuthResponse(ctx);
   if (denied) return denied;
@@ -5142,6 +5144,12 @@ app.post("/dashboard/icc/notices", async (ctx) => {
   try {
     await ensureTables(ctx.env.DB);
     const actor = ctx.get("actor");
+    if (actor && actor.type !== "owner") {
+      const perm = actor.permissions && actor.permissions.icc;
+      if (!perm || perm.enabled === false || perm.access_level !== "approved") {
+        return ctx.json({ error: "read-only access: this action is not authorized" }, 403);
+      }
+    }
     const username = (actor && actor.username) || "user";
     const signalId = String(body.signal_id || "").trim();
     if (!signalId) return ctx.json({ error: "signal_id is required" }, 400);
