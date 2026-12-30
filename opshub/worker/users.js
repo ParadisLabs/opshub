@@ -894,7 +894,9 @@ const USER_ROUTES = [
   { access: "engine", engine: "news", methods: ["GET"], pattern: /^\/dashboard\/notifications$/ },
   { access: "engine", engine: "news", methods: ["POST"], write: true, pattern: /^\/dashboard\/notifications\/(read-all|[^/]+\/read)$/ },
 
-  { access: "engine", engine: "icc", methods: ["GET"], pattern: /^\/dashboard\/signals$/ },
+  // Trading signals are shared read-only with every signed-in dashboard user,
+  // the same list the owner dashboard receives. Writes stay engine-gated.
+  { access: "public", methods: ["GET"], pattern: /^\/dashboard\/signals$/ },
   { access: "engine", engine: "icc", methods: ["GET"], pattern: /^\/dashboard\/icc\/notices$/ },
   { access: "engine", engine: "icc", methods: ["POST"], write: true, pattern: /^\/dashboard\/icc\/notices$/ },
   { access: "engine", engine: "icc", methods: ["POST"], write: true, pattern: /^\/dashboard\/icc\/run$/ },

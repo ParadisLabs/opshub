@@ -896,7 +896,7 @@ describe("scoped engine view routing", () => {
     assert.ok(Array.isArray(result.skipped));
   });
 
-  test("trade-only users cannot read ICC signals or market data", async () => {
+  test("signed-in users share the read-only trading signals but not the ICC workspace", async () => {
     const { env } = seeded();
     await createUser(env, {
       permissions: [{ engine_id: "trades", access_level: "read_only" }],
@@ -905,9 +905,26 @@ describe("scoped engine view routing", () => {
     assert.equal((await userRequest(env, cookie, "/dashboard/icc/paper-trades?limit=50")).status, 200);
     assert.equal((await userRequest(env, cookie, "/dashboard/icc/trades")).status, 200);
     assert.equal((await userRequest(env, cookie, "/dashboard/icc/paper-trades/sync", { method: "POST", body: {} })).status, 403);
-    assert.equal((await userRequest(env, cookie, "/dashboard/signals")).status, 403);
+    // The same signal list the owner dashboard reads is shared read-only.
+    const signals = await userRequest(env, cookie, "/dashboard/signals");
+    assert.equal(signals.status, 200);
+    const body = await signals.json();
+    assert.ok(Array.isArray(body.signals), "shared signal list exists");
+    // Engine workspace details and writes remain gated.
     assert.equal((await userRequest(env, cookie, "/dashboard/icc/instruments?interval=15m")).status, 403);
     assert.equal((await userRequest(env, cookie, "/dashboard/markets/calendar")).status, 403);
+    assert.equal((await userRequest(env, cookie, "/dashboard/signals/sig-1/decision", { method: "POST", body: { decision: "approve" } })).status, 403);
+  });
+
+  test("a user with no engine permission still sees the shared trading signals", async () => {
+    const { env } = seeded();
+    await createUser(env, { permissions: [] });
+    const cookie = await loginCookie(env, "alice", "InitialPass123");
+    const signals = await userRequest(env, cookie, "/dashboard/signals");
+    assert.equal(signals.status, 200);
+    const html = await (await userRequest(env, cookie, "/dashboard")).text();
+    assert.ok(html.includes('<section class="card view-panel" data-view="icc" style="margin-top:14px"><div class="row"><div><h2 style="margin:0">ICC · signals &amp; market context</h2>'), "shared signal card is not gated by an engine attribute");
+    assert.ok(html.includes("loadSignals();if(has(\"icc\"))"), "secondary dashboards load the shared signals for every user");
   });
 });
 
