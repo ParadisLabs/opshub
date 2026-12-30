@@ -250,6 +250,9 @@ for (const [name, viewport] of VIEWPORTS) {
         return /Current price|Tracking unavailable|unavailable/i.test(value);
       };
       if (!(await paperHasTracking())) {
+        // Closed plans are grouped under a collapsed <details>; open it so the
+        // Refresh live control can be exercised.
+        await page.locator("#paper-trades details").evaluateAll((els) => els.forEach((el) => { el.open = true; }));
         const refresh = page.locator("#paper-trades button").filter({ hasText: "Refresh live" }).first();
         if ((await refresh.count()) > 0) {
           await refresh.click().catch(() => {});
