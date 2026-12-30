@@ -929,6 +929,9 @@ export function routeAccess(method, path) {
   if (/^\/dashboard\/org(\/|$)/.test(p)) return { access: "user" };
   if (/^\/dashboard\/icc\/opportunities(\/|$)/.test(p)) return { access: "user" };
   if (m === "POST" && p === "/dashboard/produce") return { access: "user" };
+  // Generalized notices are available to any authenticated actor. The handler
+  // enforces per-engine approved access for writes and owner-only review.
+  if (/^\/dashboard\/notices(\/|$)/.test(p)) return { access: "user" };
   for (const rule of USER_ROUTES) {
     if (!rule.methods.includes(m)) continue;
     if (!rule.pattern.test(p)) continue;

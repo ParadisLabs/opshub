@@ -894,7 +894,21 @@ async function listStudioJobs(db, actor, opts = {}) {
 async function listDeliverables(db, actor, opts = {}) {
   await ensureOrgTables(db);
   const limit = Math.min(Math.max(Number(opts.limit) || 100, 1), 500);
-  const rows = (await db.prepare("SELECT * FROM deliverables ORDER BY created_at DESC LIMIT ?").bind(limit).all()).results || [];
+  const where = [];
+  const binds = [];
+  if (opts.studio) { where.push("studio = ?"); binds.push(String(opts.studio)); }
+  if (opts.jobId) { where.push("job_id = ?"); binds.push(String(opts.jobId)); }
+  if (opts.artifactType) { where.push("artifact_type = ?"); binds.push(String(opts.artifactType)); }
+  if (opts.artifactTypes && opts.artifactTypes.length) {
+    where.push("artifact_type IN (" + opts.artifactTypes.map(() => "?").join(",") + ")");
+    for (const t of opts.artifactTypes) binds.push(String(t));
+  }
+  if (opts.since) { where.push("created_at >= ?"); binds.push(Number(opts.since) || 0); }
+  let sql = "SELECT * FROM deliverables";
+  if (where.length) sql += " WHERE " + where.join(" AND ");
+  sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?";
+  binds.push(limit);
+  const rows = (await db.prepare(sql).bind(...binds).all()).results || [];
   const out = [];
   for (const row of rows) {
     if (!deliverableVisibleToActor(actor, row)) continue;
@@ -1317,8 +1331,16 @@ export function registerOrgRoutes(app, deps = {}) {
     if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
     try {
       await ensureOrgTables(ctx.env.DB);
-      const deliverables = await listDeliverables(ctx.env.DB, actor, { limit: Number(ctx.req.query("limit")) || 100 });
-      return ctx.json({ deliverables, generated_at: nowSec() }, 200, { "cache-control": "no-store" });
+      const videosOnly = ["1", "true", "yes"].includes(String(ctx.req.query("videos") || "").toLowerCase());
+      const deliverableOpts = {
+        limit: Number(ctx.req.query("limit")) || 100,
+        studio: ctx.req.query("studio") || null,
+        jobId: ctx.req.query("job_id") || null,
+        artifactType: ctx.req.query("artifact_type") || null,
+        artifactTypes: videosOnly ? ["mp4", "video", "video_landscape"] : null,
+      };
+      const deliverables = await listDeliverables(ctx.env.DB, actor, deliverableOpts);
+      return ctx.json({ deliverables, total: deliverables.length, generated_at: nowSec() }, 200, { "cache-control": "no-store" });
     } catch (e) {
       return ctx.json({ error: "deliverables read failed: " + String(e).slice(0, 160) }, 500);
     }
