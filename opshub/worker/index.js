@@ -566,6 +566,14 @@ app.post("/dashboard/connections/:id/disconnect", async (ctx) => {
 });
 
 // ---------------- helpers ----------------
+async function notifyOwnerTelegram(env, text) {
+  try {
+    const token = String((env && env.TELEGRAM_BOT_TOKEN) || "").trim();
+    const chat = String((env && env.TELEGRAM_CHAT_ID) || "").split(",")[0].trim();
+    if (!token || !chat) return false;
+    return await sendTelegram(token, chat, text);
+  } catch (_) { return false; }
+}
 async function sendTelegram(botToken, chatId, text) {
   try {
     const resp = await fetch("https://api.telegram.org/bot" + botToken + "/sendMessage", {
@@ -873,6 +881,25 @@ async function _ensureTables(db) {
      review_note TEXT
    )`).run();
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_icc_trade_notices_status ON icc_trade_notices(status, submitted_at DESC)").run();
+  // Generalized notices: any engine can flag an item for owner review. Additive;
+  // an environment without rows simply shows none. ICC trade notices remain for
+  // backward compatibility.
+  await db.prepare(`CREATE TABLE IF NOT EXISTS notices (
+     id TEXT PRIMARY KEY,
+     engine TEXT NOT NULL,
+     item_type TEXT,
+     item_id TEXT,
+     title TEXT,
+     details TEXT,
+     note TEXT,
+     submitted_by TEXT NOT NULL,
+     submitted_at INTEGER NOT NULL,
+     status TEXT NOT NULL DEFAULT 'pending',
+     reviewed_by TEXT,
+     reviewed_at INTEGER,
+     review_note TEXT
+   )`).run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_notices_engine_status ON notices(engine, status, submitted_at DESC)").run();
   // Signal outcomes, outcome history and imported fills: additive tables, so a
   // database that predates them simply starts empty.
   await ensureOutcomeTables(db);
@@ -2942,6 +2969,7 @@ Commands:
 /where <place> — move OpsHub with you (time, weather, alerts shift)
 /tz <IANA> — set timezone · /time [place] — what time is it there
 /schedules — what is scheduled, next run in your time
+/notices — pending operator notices · /review <id> approve|reject|taken|skipped
 /health · /jobs · /repos · /status · /sync flip · /run english|turkce|history|all · /forget <chain>
 
 Or just talk to me: "I'm in Turkey now", "remind me every day at 08:00",
@@ -2959,6 +2987,48 @@ Or just talk to me: "I'm in Turkey now", "remind me every day at 08:00",
     });
     return `Schedules (${data.summary.active} active · ${data.summary.paused} paused):\n` + lines.join("\n") +
       "\nPause, resume, run now or delete in the dashboard → Schedules.";
+  }
+  if (/^\/notices\b/.test(text)) {
+    try {
+      await ensureTables(db);
+      const gen = await db.prepare("SELECT id, engine, item_type, item_id, title, note, submitted_by, status, submitted_at FROM notices WHERE status = 'pending' ORDER BY submitted_at DESC LIMIT 20").all();
+      const icc = await db.prepare("SELECT id, symbol, timeframe, note, submitted_by, status, submitted_at FROM icc_trade_notices WHERE status = 'pending' ORDER BY submitted_at DESC LIMIT 20").all();
+      const rows = [];
+      for (const n of (gen.results || [])) rows.push(`• [${n.engine}] ${n.title || n.item_type || "notice"}${n.item_id ? " (" + n.item_id + ")" : ""} · by @${n.submitted_by}${n.note ? " — " + n.note : ""}\n   id ${n.id} · /review ${n.id} approve|reject`);
+      for (const n of (icc.results || [])) rows.push(`• [icc] ${n.symbol || ""} ${n.timeframe || ""} · by @${n.submitted_by}${n.note ? " — " + n.note : ""}\n   id ${n.id} · /review ${n.id} taken|skipped`);
+      if (!rows.length) return "No pending notices. Operators can flag items from the dashboard; each flag lands here for review.";
+      return `Pending notices (${rows.length}):\n` + rows.join("\n");
+    } catch (e) {
+      return "Notices unavailable: " + String(e).slice(0, 140);
+    }
+  }
+  if (/^\/review\b/.test(text)) {
+    const m = text.match(/^\/review\s+(\S+)\s+(approve|reject|approved|rejected|taken|skipped)\b/i);
+    if (!m) return "Usage: /review <notice id> approve|reject (or taken|skipped for an ICC trade notice)";
+    const id = m[1];
+    let action = m[2].toLowerCase();
+    if (action === "approve") action = "approved";
+    if (action === "reject") action = "rejected";
+    try {
+      await ensureTables(db);
+      const now = Math.floor(Date.now() / 1000);
+      const reviewer = "operator";
+      const gen = await db.prepare("SELECT id FROM notices WHERE id = ?").bind(id).first();
+      if (gen) {
+        if (!["approved", "rejected"].includes(action)) return "A general notice accepts approve or reject.";
+        await db.prepare("UPDATE notices SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = COALESCE(review_note, '') WHERE id = ?").bind(action, reviewer, now, id).run();
+        return `✅ Notice ${id} ${action} (Telegram).`;
+      }
+      const icc = await db.prepare("SELECT id FROM icc_trade_notices WHERE id = ?").bind(id).first();
+      if (icc) {
+        if (!["taken", "skipped"].includes(action)) return "An ICC trade notice accepts taken or skipped.";
+        await db.prepare("UPDATE icc_trade_notices SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = COALESCE(review_note, '') WHERE id = ?").bind(action, reviewer, now, id).run();
+        return `✅ Trade notice ${id} ${action} (Telegram). No order was sent.`;
+      }
+      return `No notice with id ${id}. Use /notices to list pending ones.`;
+    } catch (e) {
+      return "Review failed: " + String(e).slice(0, 140);
+    }
   }
   if (text.startsWith("/")) {
     return "Unknown command. Use /start for the list, or just ask me in plain words.";
@@ -5187,6 +5257,8 @@ app.post("/dashboard/icc/notices", async (ctx) => {
     await ctx.env.DB.prepare(
       "INSERT INTO icc_trade_notices (id, signal_id, symbol, timeframe, direction, entry, sl, tp, note, submitted_by, submitted_at, status) VALUES (?,?,?,?,?,?,?,?,?,?,?, 'pending')"
     ).bind(id, signalId, row.symbol, row.timeframe, row.direction, row.entry, row.sl, row.tp, String(body.note || "").slice(0, 500), username, now).run();
+    await notifyOwnerTelegram(ctx.env,
+      `New trade notice from @${username}: ${row.symbol} ${String(row.timeframe || "")} by @${username} signal ${signalId}${body.note ? " — " + String(body.note).slice(0, 200) : ""}\nReview: /review ${id} taken|skipped`);
     return ctx.json({ ok: true, id, status: "pending" }, 201);
   } catch (e) {
     return ctx.json({ error: "Notice submit failed: " + String(e).slice(0, 160) }, 500);
@@ -5211,6 +5283,104 @@ app.patch("/dashboard/icc/notices/:id", async (ctx) => {
     const reviewer = (actor && actor.username) || "operator";
     await ctx.env.DB.prepare(
       "UPDATE icc_trade_notices SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ? WHERE id = ?"
+    ).bind(status, reviewer, now, String(body.note || "").slice(0, 500), id).run();
+    return ctx.json({ ok: true, id, status });
+  } catch (e) {
+    return ctx.json({ error: "Notice review failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+// ---------------- Generalized notices (all engines) ----------------
+// Any engine can flag an item for owner review. Secondary users need approved
+// access to the engine; review and status changes stay owner-only. No external
+// action is triggered by creating a notice.
+app.get("/dashboard/notices", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  try {
+    await ensureTables(ctx.env.DB);
+    const actor = ctx.get("actor");
+    const isOwner = !actor || actor.type === "owner";
+    const engine = String(ctx.req.query("engine") || "").trim();
+    let sql = "SELECT * FROM notices";
+    const binds = [];
+    const where = [];
+    if (!isOwner) {
+      where.push("submitted_by = ?");
+      binds.push(actor.username);
+    }
+    if (engine) {
+      where.push("engine = ?");
+      binds.push(engine);
+    }
+    if (where.length) sql += " WHERE " + where.join(" AND ");
+    sql += " ORDER BY submitted_at DESC LIMIT 200";
+    const res = await ctx.env.DB.prepare(sql).bind(...binds).all();
+    return ctx.json({ notices: res.results || [] });
+  } catch (e) {
+    return ctx.json({ error: "Notice list failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+app.post("/dashboard/notices", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  try {
+    await ensureTables(ctx.env.DB);
+    const actor = ctx.get("actor");
+    const engine = String(body.engine || "").trim();
+    if (!engine) return ctx.json({ error: "engine is required" }, 400);
+    if (actor && actor.type !== "owner") {
+      const perm = actor.permissions && actor.permissions[engine];
+      if (!perm || perm.enabled === false || perm.access_level !== "approved") {
+        return ctx.json({ error: "read-only access: this action is not authorized" }, 403);
+      }
+    }
+    const username = (actor && actor.username) || "operator";
+    const id = crypto.randomUUID();
+    const now = Math.floor(Date.now() / 1000);
+    await ctx.env.DB.prepare(
+      "INSERT INTO notices (id, engine, item_type, item_id, title, details, note, submitted_by, submitted_at, status) VALUES (?,?,?,?,?,?,?,?,?, 'pending')"
+    ).bind(
+      id,
+      engine,
+      body.item_type == null ? null : String(body.item_type).slice(0, 60),
+      body.item_id == null ? null : String(body.item_id).slice(0, 200),
+      body.title == null ? null : String(body.title).slice(0, 200),
+      body.details == null ? null : String(typeof body.details === "string" ? body.details : JSON.stringify(body.details)).slice(0, 2000),
+      String(body.note || "").slice(0, 500),
+      username,
+      now,
+    ).run();
+    await notifyOwnerTelegram(ctx.env,
+      `New ${engine} notice from @${username}: ${String(body.title || body.item_type || "item").slice(0, 160)}${body.item_id ? " (" + String(body.item_id).slice(0, 80) + ")" : ""}${body.note ? " — " + String(body.note).slice(0, 200) : ""}\nReview: /review ${id} approve|reject`);
+    return ctx.json({ ok: true, id, status: "pending" }, 201);
+  } catch (e) {
+    return ctx.json({ error: "Notice submit failed: " + String(e).slice(0, 160) }, 500);
+  }
+});
+
+app.patch("/dashboard/notices/:id", async (ctx) => {
+  const denied = dashboardAuthResponse(ctx);
+  if (denied) return denied;
+  const actor = ctx.get("actor");
+  if (actor && actor.type !== "owner") return ctx.json({ error: "owner access is required for this route" }, 403);
+  if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+  let body = {};
+  try { body = await ctx.req.json(); } catch (_) { body = {}; }
+  const status = String(body.status || "").trim().toLowerCase();
+  if (!["taken", "skipped", "approved", "rejected"].includes(status)) return ctx.json({ error: "status must be taken, skipped, approved or rejected" }, 400);
+  try {
+    await ensureTables(ctx.env.DB);
+    const id = ctx.req.param("id");
+    const now = Math.floor(Date.now() / 1000);
+    const reviewer = (actor && actor.username) || "operator";
+    await ctx.env.DB.prepare(
+      "UPDATE notices SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ? WHERE id = ?"
     ).bind(status, reviewer, now, String(body.note || "").slice(0, 500), id).run();
     return ctx.json({ ok: true, id, status });
   } catch (e) {

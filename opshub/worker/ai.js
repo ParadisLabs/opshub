@@ -44,9 +44,23 @@ export const AI_PROVIDERS = {
   },
 };
 
+/**
+ * Ordered key slots for a provider: primary, backup, then a legacy _2 name.
+ * A backup is used only when the primary fails or is rate limited. Values are
+ * never logged or returned to a caller.
+ */
+export function keyValues(env, provider) {
+  const out = [];
+  for (const name of [provider.keyEnv, provider.keyEnv + "_BACKUP", provider.keyEnv + "_2"]) {
+    const value = String((env && env[name]) || "").trim();
+    if (value && !out.includes(value)) out.push(value);
+  }
+  return out;
+}
+
 export function configuredProviders(env) {
   return Object.values(AI_PROVIDERS)
-    .filter((p) => String((env && env[p.keyEnv]) || "").trim().length > 0)
+    .filter((p) => keyValues(env, p).length > 0)
     .map((p) => p.id);
 }
 
@@ -70,7 +84,10 @@ export function providerOrder(env, task) {
 
 function scrub(text, secret) {
   let out = String(text == null ? "" : text);
-  if (secret) out = out.split(String(secret)).join("[redacted]");
+  const secrets = Array.isArray(secret) ? secret : (secret ? [secret] : []);
+  for (const item of secrets) {
+    if (item) out = out.split(String(item)).join("[redacted]");
+  }
   // Provider errors occasionally echo Authorization headers; keep them short.
   return out.replace(/\s+/g, " ").slice(0, 300);
 }
@@ -92,8 +109,7 @@ async function withTimeout(promise, ms) {
   }
 }
 
-async function callGemini(env, provider, model, messages, opts) {
-  const key = String(env[provider.keyEnv] || "").trim();
+async function callGemini(env, provider, model, messages, opts, key) {
   const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
   const contents = messages
     .filter((m) => m.role !== "system")
@@ -120,8 +136,7 @@ async function callGemini(env, provider, model, messages, opts) {
   return { res, body: text, latency: Date.now() - started };
 }
 
-async function callOpenAiCompatible(env, provider, model, messages, opts) {
-  const key = String(env[provider.keyEnv] || "").trim();
+async function callOpenAiCompatible(env, provider, model, messages, opts, key) {
   const started = Date.now();
   const body = { model, messages, max_tokens: opts.maxTokens, temperature: opts.temperature };
   // The open gpt-oss ids are reasoning models: they spend the token budget on
@@ -160,43 +175,52 @@ function parseText(kind, raw) {
 
 async function callProvider(env, providerId, messages, opts) {
   const provider = AI_PROVIDERS[providerId];
+  const keys = keyValues(env, provider);
   const attempts = [];
+  if (!keys.length) {
+    return { ok: false, provider: providerId, attempts: [{ error: provider.keyEnv + " is not configured" }] };
+  }
   for (const model of provider.models) {
-    let result;
-    try {
-      result = provider.kind === "gemini"
-        ? await callGemini(env, provider, model, messages, opts)
-        : await callOpenAiCompatible(env, provider, model, messages, opts);
-    } catch (e) {
-      attempts.push({ model, error: scrub(e && e.message ? e.message : e, env[provider.keyEnv]) });
-      continue;
-    }
-    if (!result.res.ok) {
+    for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
+      const key = keys[keyIndex];
+      const slot = keyIndex + 1;
+      let result;
+      try {
+        result = provider.kind === "gemini"
+          ? await callGemini(env, provider, model, messages, opts, key)
+          : await callOpenAiCompatible(env, provider, model, messages, opts, key);
+      } catch (e) {
+        attempts.push({ model, key_slot: slot, error: scrub(e && e.message ? e.message : e, keys) });
+        continue; // transport failure: try the next key, then the next model
+      }
+      if (!result.res.ok) {
+        const parsed = parseText(provider.kind, result.body);
+        attempts.push({
+          model, key_slot: slot, status: result.res.status,
+          error: scrub(parsed.error || result.body || ("HTTP " + result.res.status), keys),
+          rate_limit: {
+            remaining_requests: result.res.headers.get("x-ratelimit-remaining-requests"),
+            remaining_tokens: result.res.headers.get("x-ratelimit-remaining-tokens"),
+            retry_after: result.res.headers.get("retry-after"),
+          },
+        });
+        // A missing model applies to every key: move to the next model.
+        if (result.res.status === 404 || result.res.status === 400) break;
+        // Auth failure, quota or upstream error: retry the same model with the backup key.
+        continue;
+      }
       const parsed = parseText(provider.kind, result.body);
-      attempts.push({
-        model,
-        status: result.res.status,
-        error: scrub(parsed.error || result.body || ("HTTP " + result.res.status), env[provider.keyEnv]),
-        rate_limit: {
-          remaining_requests: result.res.headers.get("x-ratelimit-remaining-requests"),
-          remaining_tokens: result.res.headers.get("x-ratelimit-remaining-tokens"),
-          retry_after: result.res.headers.get("retry-after"),
-        },
-      });
-      // A missing model is worth trying the next one; auth and quota are not.
-      if (result.res.status === 404 || result.res.status === 400) continue;
-      return { ok: false, provider: providerId, attempts, latency_ms: result.latency };
+      if (!parsed.text) {
+        attempts.push({ model, key_slot: slot, error: scrub(parsed.error, keys) });
+        continue;
+      }
+      return {
+        ok: true, provider: providerId, model,
+        key_slot: slot, backup_key_used: keyIndex > 0,
+        text: parsed.text, usage: parsed.usage || null,
+        latency_ms: result.latency, attempts,
+      };
     }
-    const parsed = parseText(provider.kind, result.body);
-    if (!parsed.text) {
-      attempts.push({ model, error: parsed.error });
-      continue;
-    }
-    return {
-      ok: true, provider: providerId, model,
-      text: parsed.text, usage: parsed.usage || null,
-      latency_ms: result.latency, attempts,
-    };
   }
   return { ok: false, provider: providerId, attempts };
 }
@@ -214,7 +238,7 @@ export async function complete(env, options = {}) {
   const tried = [];
   for (const providerId of providerOrder(env, options.task)) {
     const provider = AI_PROVIDERS[providerId];
-    if (!String(env[provider.keyEnv] || "").trim()) {
+    if (!keyValues(env, provider).length) {
       tried.push({ provider: providerId, error: provider.keyEnv + " is not configured" });
       continue;
     }
@@ -265,7 +289,8 @@ export async function verifyProviders(env, db) {
   const now = Math.floor(Date.now() / 1000);
   const providers = [];
   for (const provider of Object.values(AI_PROVIDERS)) {
-    const configured = String(env[provider.keyEnv] || "").trim().length > 0;
+    const keys = keyValues(env, provider);
+    const configured = keys.length > 0;
     if (!configured) {
       providers.push({
         provider: provider.id, label: provider.label, configured: false,
@@ -283,7 +308,7 @@ export async function verifyProviders(env, db) {
       status: result.ok ? "operational" : "failed",
       model: result.model || null,
       latency_ms: result.latency_ms || Date.now() - started,
-      last_error: result.ok ? null : scrub(JSON.stringify(result.attempts || []), env[provider.keyEnv]),
+      last_error: result.ok ? null : scrub(JSON.stringify(result.attempts || []), keys),
     };
     await recordHealth(db, observation);
     providers.push({
@@ -293,6 +318,8 @@ export async function verifyProviders(env, db) {
       key_format: provider.keyPrefix
         ? { expected_prefix: provider.keyPrefixLabel, matches: provider.keyPrefix.test(String(env[provider.keyEnv] || "").trim()) }
         : null,
+      backup_key_configured: keys.length > 1,
+      backup_key_used: result.backup_key_used === true,
       status: observation.status, model: observation.model,
       latency_ms: observation.latency_ms,
       reply_ok: result.ok === true ? /ok/i.test(result.text || "") : false,
