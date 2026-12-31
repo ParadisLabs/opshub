@@ -90,7 +90,14 @@ jobs:
           test -n "$CONVEX_DEPLOY_KEY" || { echo "::error::CONVEX_DEPLOY_KEY is not configured."; exit 1; }
           # Read-only probe. If the key is old/revoked this fails BEFORE any
           # Convex or Worker secret is overwritten, so cron auth cannot desync.
-          if ! npx convex env list --names-only ${PROD_FLAG:-} >/dev/null 2>&1; then
+          if [ "${PROD_FLAG:-}" = "--prod" ]; then
+            env_ok=0
+            npx convex env list --names-only --prod >/dev/null 2>&1 || env_ok=$?
+          else
+            env_ok=0
+            npx convex env list --names-only >/dev/null 2>&1 || env_ok=$?
+          fi
+          if [ "$env_ok" -ne 0 ]; then
             echo "::error::CONVEX_DEPLOY_KEY is invalid or expired for production. Create a new Production deployment key (or project deploy key) in the Convex dashboard, replace the CONVEX_DEPLOY_KEY GitHub secret, and re-run. No Worker or Convex secrets were changed."
             exit 1
           fi
@@ -111,8 +118,13 @@ jobs:
           cron_secret="$(openssl rand -hex 32)"
           # Update Convex first, then the Worker. A failure between the two
           # leaves the previous Worker value rather than a half-rotated pair.
-          npx convex env set ${PROD_FLAG:-} HUB_URL "$HUB_URL"
-          npx convex env set ${PROD_FLAG:-} HUB_CRON_SECRET "$cron_secret"
+          if [ "${PROD_FLAG:-}" = "--prod" ]; then
+            npx convex env set --prod HUB_URL "$HUB_URL"
+            npx convex env set --prod HUB_CRON_SECRET "$cron_secret"
+          else
+            npx convex env set HUB_URL "$HUB_URL"
+            npx convex env set HUB_CRON_SECRET "$cron_secret"
+          fi
           printf '%s' "$HUB_URL" | (cd opshub && npx wrangler@4 secret put HUB_URL --config wrangler.jsonc)
           printf '%s' "$cron_secret" | (cd opshub && npx wrangler@4 secret put HUB_CRON_SECRET --config wrangler.jsonc)
       - name: Deploy Convex functions

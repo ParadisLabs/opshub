@@ -287,7 +287,13 @@ jobs:
             echo "::error::CONVEX_DEPLOY_KEY_1 is a preview deploy key. Convex would create a preview deployment, not update production. No deployment or secret was changed. Create a Production deployment key (or project deploy key) for the existing production deployment and replace the secret."
             exit 1
           fi
-          if ! env_names="$(npx convex env list --names-only ${PROD_FLAG:-} 2>/dev/null)"; then
+          env_ok=0
+          if [ "${PROD_FLAG:-}" = "--prod" ]; then
+            env_names="$(npx convex env list --names-only --prod 2>/dev/null)" || env_ok=$?
+          else
+            env_names="$(npx convex env list --names-only 2>/dev/null)" || env_ok=$?
+          fi
+          if [ "$env_ok" -ne 0 ]; then
             echo "::error::CONVEX_DEPLOY_KEY_1 failed the read-only Convex authentication check for production deployment ${DEPLOYMENT_NAME}."
             exit 1
           fi
