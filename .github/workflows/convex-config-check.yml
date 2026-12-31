@@ -139,6 +139,11 @@ jobs:
               console.error("::error::CONVEX_DEPLOY_KEY_1 targets a different Convex project than CONVEX_DEPLOY_KEY.");
               process.exit(1);
             }
+            if (old && old.kind === "project" && next.kind === "preview" &&
+                (old.team !== next.team || old.project !== next.project)) {
+              console.error("::error::CONVEX_DEPLOY_KEY_1 targets a different Convex project than CONVEX_DEPLOY_KEY.");
+              process.exit(1);
+            }
 
             let name = oldName;
             let expectedUrl = oldName ? `https://${oldName}.convex.cloud` : "";
@@ -146,6 +151,7 @@ jobs:
             let prodFlag = "";
             let productionDeployable = "no";
             let keyKind = next.kind;
+            let lookup = "not_run";
             if (next.kind === "deployment") {
               if (next.type !== "prod") {
                 console.error(`::error::CONVEX_DEPLOY_KEY_1 targets a ${next.type} deployment, not production.`);
@@ -166,23 +172,38 @@ jobs:
               expectedSiteUrl = resolved.siteUrl;
               prodFlag = "--prod";
               productionDeployable = "yes";
+              lookup = "existing_production_deployment";
               if (oldName && oldName !== name) {
                 console.error("::error::CONVEX_DEPLOY_KEY_1 targets a different deployment than the existing production CONVEX_DEPLOY_KEY.");
                 process.exit(1);
               }
-              console.log(`project_lookup=existing_production_deployment`);
             } else if (next.kind === "preview") {
               // A preview key cannot deploy production and must never be used
               // with `convex deploy` because that creates a preview deployment.
-              console.log(`preview_key_scope=team_project`);
-              if (!name) {
-                console.log(`expected_identity_source=url_pair_consistency`);
+              // A read-only project lookup may still identify the existing
+              // production deployment for URL comparison.
+              try {
+                const resolved = await resolveProjectProdDeployment(next, key);
+                name = resolved.name;
+                expectedUrl = resolved.url;
+                expectedSiteUrl = resolved.siteUrl;
+                lookup = "existing_production_deployment";
+                if (oldName && oldName !== name) {
+                  console.error("::error::CONVEX_DEPLOY_KEY_1 belongs to a project whose production deployment differs from CONVEX_DEPLOY_KEY.");
+                  process.exit(1);
+                }
+              } catch (err) {
+                lookup = "unavailable_with_preview_key";
+                console.error(`preview_key_project_lookup=unavailable_with_preview_key`);
               }
             }
 
             console.log(`key_kind=${keyKind}`);
+            console.log(`old_key_kind=${old ? old.kind : "missing"}`);
+            console.log(`old_key_type=${old && old.type ? old.type : "unknown"}`);
             console.log(`production_deployable=${productionDeployable}`);
-            console.log(`deployment_name=${name}`);
+            console.log(`deployment_lookup=${lookup}`);
+            console.log(`deployment_name=${name || ""}`);
             console.log(`deployment_type=prod`);
             console.log(`prod_flag=${prodFlag}`);
             console.log(`expected_url=${expectedUrl}`);
@@ -252,11 +273,18 @@ jobs:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY_1 }}
           PROD_FLAG: ${{ steps.identity.outputs.prod_flag }}
           KEY_KIND: ${{ steps.identity.outputs.key_kind }}
+          OLD_KEY_KIND: ${{ steps.identity.outputs.old_key_kind }}
+          OLD_KEY_TYPE: ${{ steps.identity.outputs.old_key_type }}
+          DEPLOYMENT_LOOKUP: ${{ steps.identity.outputs.deployment_lookup }}
           DEPLOYMENT_NAME: ${{ steps.identity.outputs.deployment_name }}
         run: |
           set -euo pipefail
+          echo "old_deploy_key_kind=${OLD_KEY_KIND}"
+          echo "old_deploy_key_type=${OLD_KEY_TYPE}"
+          echo "new_deploy_key_kind=${KEY_KIND}"
+          echo "deployment_lookup=${DEPLOYMENT_LOOKUP}"
           if [ "$KEY_KIND" = "preview" ]; then
-            echo "::error::CONVEX_DEPLOY_KEY_1 is a preview deploy key. Convex would create a preview deployment, not update production ${DEPLOYMENT_NAME}. No deployment or secret was changed. Create a Production deployment key (or project deploy key) for the existing production deployment and replace the secret."
+            echo "::error::CONVEX_DEPLOY_KEY_1 is a preview deploy key. Convex would create a preview deployment, not update production. No deployment or secret was changed. Create a Production deployment key (or project deploy key) for the existing production deployment and replace the secret."
             exit 1
           fi
           if ! env_names="$(npx convex env list --names-only ${PROD_FLAG:-} 2>/dev/null)"; then
