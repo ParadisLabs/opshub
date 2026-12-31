@@ -2,9 +2,9 @@ name: Convex configuration check (read-only)
 
 # Validates the Convex credential set without mutating production.
 # It never prints secret values. It reports secret availability by name,
-# validates the production deploy key with a read-only Convex query, confirms
-# the deployment name matches the previous key (when parseable), and checks
-# that CONVEX_URL and CONVEX_SITE_URL match that deployment.
+# resolves the production deployment identity using Convex's read-only APIs,
+# validates the production deploy key with a read-only Convex query, and
+# checks that CONVEX_URL and CONVEX_SITE_URL match that deployment.
 on:
   workflow_dispatch:
 
@@ -22,6 +22,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Install Convex CLI
+        run: npm install --no-audit --no-fund
 
       - name: Report Convex secret availability by name
         env:
@@ -44,7 +46,7 @@ jobs:
             fi
           done
 
-      - name: Parse deployment identity from deploy keys
+      - name: Resolve production deployment identity from CONVEX_DEPLOY_KEY_1
         id: identity
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
@@ -58,68 +60,149 @@ jobs:
           node <<'NODE' >> "$GITHUB_OUTPUT"
           const key = String(process.env.CONVEX_DEPLOY_KEY_1 || "").trim();
           const oldKey = String(process.env.CONVEX_DEPLOY_KEY || "").trim();
+          const slug = /^[A-Za-z0-9._-]+$/;
+          let clientVersion = "1.52.0";
+          try { clientVersion = require("convex/package.json").version || clientVersion; } catch {}
+
           function parse(value) {
+            if (!value) return null;
             const parts = value.split("|");
             if (parts.length < 2 || !parts[1]) return null;
-            const head = parts[0].split(":");
-            let type = "prod";
-            let name = head[0];
-            if (head.length === 2) {
-              type = head[0];
-              name = head[1];
-            } else if (head.length > 2) {
-              return { type: head[0], name: "" };
+            const header = parts[0];
+            if (header.startsWith("project:")) {
+              const p = header.split(":");
+              if (p.length !== 3 || !slug.test(p[1] || "") || !slug.test(p[2] || "")) {
+                return { kind: "malformed", type: "project" };
+              }
+              return { kind: "project", type: "project", team: p[1], project: p[2] };
             }
-            if (!/^[a-z0-9-]+$/i.test(name || "")) return null;
-            return { type, name };
+            if (header.startsWith("preview:")) return { kind: "preview", type: "preview" };
+            const p = header.split(":");
+            let type = "prod";
+            let name = header;
+            if (p.length === 2) {
+              type = p[0];
+              name = p[1];
+            } else if (p.length > 2) {
+              return { kind: "malformed", type: "unknown" };
+            }
+            if (!slug.test(name || "")) return { kind: "malformed", type };
+            return { kind: "deployment", type, name };
           }
-          const next = parse(key);
-          const old = oldKey ? parse(oldKey) : null;
-          if (!next || !next.name) {
-            console.error("::error::CONVEX_DEPLOY_KEY_1 is malformed; expected a production deployment key.");
-            process.exit(1);
+
+          async function resolveProjectProdDeployment(parsed, deployKey) {
+            const url = `https://api.convex.dev/v1/teams/${encodeURIComponent(parsed.team)}/projects/${encodeURIComponent(parsed.project)}/deployment?reference=prod`;
+            const res = await fetch(url, {
+              method: "GET",
+              headers: {
+                "Authorization": `Bearer ${deployKey}`,
+                "Convex-Client": `npm-cli-${clientVersion}`,
+                "Accept": "application/json",
+              },
+            });
+            if (!res.ok) {
+              let code = "";
+              try {
+                const body = await res.json();
+                if (body && typeof body.code === "string") code = ` (${body.code})`;
+              } catch {}
+              throw new Error(`Convex project production deployment lookup failed with HTTP ${res.status}${code}`);
+            }
+            const data = await res.json();
+            const name = data && typeof data.name === "string" ? data.name : "";
+            if (!slug.test(name)) throw new Error("Convex project lookup returned no valid production deployment name.");
+            return {
+              name,
+              url: typeof data.url === "string" ? data.url.replace(/\/+$/, "") : `https://${name}.convex.cloud`,
+              siteUrl: typeof data.siteUrl === "string" ? data.siteUrl.replace(/\/+$/, "") : `https://${name}.convex.site`,
+            };
           }
-          if (next.type !== "prod") {
-            console.error(`::error::CONVEX_DEPLOY_KEY_1 targets a ${next.type} deployment, not production.`);
-            process.exit(1);
-          }
-          console.log(`deployment_name=${next.name}`);
-          console.log(`deployment_type=${next.type}`);
-          console.log(`expected_url=https://${next.name}.convex.cloud`);
-          console.log(`expected_site_url=https://${next.name}.convex.site`);
-          if (old && old.type === "prod" && old.name) {
-            console.log(`old_key_deployment_name=${old.name}`);
-            if (old.name !== next.name) {
-              console.error("::error::CONVEX_DEPLOY_KEY_1 targets a different deployment than the existing CONVEX_DEPLOY_KEY.");
+
+          (async () => {
+            const next = parse(key);
+            const old = parse(oldKey);
+            if (!next || next.kind === "malformed") {
+              console.error("::error::CONVEX_DEPLOY_KEY_1 is malformed; expected a production deployment key or project deploy key.");
               process.exit(1);
             }
-            console.log("deploy_key_deployment_match=yes");
-          } else {
-            console.log("deploy_key_deployment_match=old_key_unparseable");
-          }
+            if (next.kind === "preview") {
+              console.error("::error::CONVEX_DEPLOY_KEY_1 is a preview key, not a production credential.");
+              process.exit(1);
+            }
+            if (next.kind === "deployment" && next.type !== "prod") {
+              console.error(`::error::CONVEX_DEPLOY_KEY_1 targets a ${next.type} deployment, not production.`);
+              process.exit(1);
+            }
+            const oldName = old && old.kind === "deployment" && old.type === "prod" ? old.name : "";
+            if (old && old.kind === "project" && next.kind === "project" &&
+                (old.team !== next.team || old.project !== next.project)) {
+              console.error("::error::CONVEX_DEPLOY_KEY_1 targets a different Convex project than CONVEX_DEPLOY_KEY.");
+              process.exit(1);
+            }
+
+            let name;
+            let expectedUrl;
+            let expectedSiteUrl;
+            let prodFlag = "";
+            if (next.kind === "project") {
+              const resolved = await resolveProjectProdDeployment(next, key);
+              name = resolved.name;
+              expectedUrl = resolved.url;
+              expectedSiteUrl = resolved.siteUrl;
+              prodFlag = "--prod";
+              console.log(`key_kind=project`);
+              console.log(`project_lookup=existing_production_deployment`);
+            } else {
+              name = next.name;
+              expectedUrl = `https://${name}.convex.cloud`;
+              expectedSiteUrl = `https://${name}.convex.site`;
+              console.log(`key_kind=deployment`);
+            }
+
+            if (oldName && oldName !== name) {
+              console.error("::error::CONVEX_DEPLOY_KEY_1 targets a different deployment than the existing production CONVEX_DEPLOY_KEY.");
+              process.exit(1);
+            }
+            console.log(`deployment_name=${name}`);
+            console.log(`deployment_type=prod`);
+            console.log(`prod_flag=${prodFlag}`);
+            console.log(`expected_url=${expectedUrl}`);
+            console.log(`expected_site_url=${expectedSiteUrl}`);
+            console.log(`old_key_deployment_match=${oldName ? "yes" : "not_available"}`);
+          })().catch((err) => {
+            console.error("::error::" + (err && err.message ? err.message : "Convex deployment identity lookup failed."));
+            process.exit(1);
+          });
           NODE
 
       - name: Validate production deploy key with read-only Convex query
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY_1 }}
+          PROD_FLAG: ${{ steps.identity.outputs.prod_flag }}
+          DEPLOYMENT_NAME: ${{ steps.identity.outputs.deployment_name }}
         run: |
           set -euo pipefail
-          npm install --no-audit --no-fund >/dev/null
-          if ! npx convex env list 2>/dev/null | python3 -c '
-          import sys
+          if ! env_names="$(npx convex env list --names-only ${PROD_FLAG:-} 2>/dev/null)"; then
+            echo "::error::CONVEX_DEPLOY_KEY_1 failed the read-only Convex authentication check for production deployment ${DEPLOYMENT_NAME}."
+            exit 1
+          fi
+          printf '%s\n' "$env_names" | python3 -c '
+          import re, sys
           names = []
           for line in sys.stdin:
-              line = line.rstrip("\n")
-              if "=" in line:
-                  names.append(line.split("=", 1)[0])
-          names = sorted(names)
+              raw = line.strip().split("=", 1)[0]
+              if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", raw):
+                  names.append(raw)
+          names = sorted(set(names))
           print("convex_auth=ok")
           print("deployment_env_names=" + ",".join(names))
           print("deployment_env_count=" + str(len(names)))
-          '; then
-            echo "::error::CONVEX_DEPLOY_KEY_1 failed the read-only Convex authentication check."
-            exit 1
-          fi
+          missing = [n for n in ("HUB_URL", "HUB_CRON_SECRET", "HUB_WEBHOOK_SECRET") if n not in names]
+          if missing:
+              print("::error::Production deployment is missing expected OpsHub environment names: " + ",".join(missing))
+              sys.exit(1)
+          print("ops_environment_names=present")
+          '
 
       - name: Validate deployment URL and HTTP Actions URL
         env:
@@ -134,15 +217,15 @@ jobs:
           actual_url="${CONVEX_URL_1%/}"
           actual_site="${CONVEX_SITE_URL_1%/}"
           [ "$actual_url" = "$EXPECTED_URL" ] || {
-            echo "::error::CONVEX_URL_1 does not match the production deployment name from CONVEX_DEPLOY_KEY_1."
+            echo "::error::CONVEX_URL_1 does not match the production deployment resolved from CONVEX_DEPLOY_KEY_1."
             exit 1
           }
           [ "$actual_site" = "$EXPECTED_SITE_URL" ] || {
-            echo "::error::CONVEX_SITE_URL_1 does not match the production deployment name from CONVEX_DEPLOY_KEY_1."
+            echo "::error::CONVEX_SITE_URL_1 does not match the production HTTP Actions URL resolved from CONVEX_DEPLOY_KEY_1."
             exit 1
           }
-          echo "CONVEX_URL_1 host matches the production deployment from the deploy key."
-          echo "CONVEX_SITE_URL_1 host matches the production deployment from the deploy key."
+          echo "CONVEX_URL_1 matches the existing production deployment URL."
+          echo "CONVEX_SITE_URL_1 matches the existing production HTTP Actions URL."
           site_code="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' \
             -X POST -H 'Content-Type: application/json' -d '{}' "$actual_site/ai-usage/reserve")" || {
             echo "::error::HTTP Actions URL probe failed: request did not complete."
