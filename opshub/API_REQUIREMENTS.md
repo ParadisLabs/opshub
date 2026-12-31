@@ -10,8 +10,10 @@ exact values needed to leave mock mode. **Do not paste secrets into chat or code
 | --- | --- | --- |
 | GitHub Actions secrets (per studio repo) | studio workflows | production pipelines |
 | Sites → Secrets (OpsHub preview + production) | OpsHub worker | hub runtime |
-| GitHub organization secrets (public repositories) | OpsHub + public project workflows | shared credentials; currently includes `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
-| OpsHub repository Actions secrets | manual Convex deploy + Worker deployment workflows | `CONVEX_DEPLOY_KEY`, `DASHBOARD_PASSWORD` (unique to OpsHub) |
+| GitHub organization secrets | OpsHub + project workflows | shared credentials; currently 17 org secrets are available to all seven repositories |
+| OpsHub repository Actions secrets | Worker deployment and ops workflows | `DASHBOARD_PASSWORD`, `CONNECTIONS_ENCRYPTION_KEY`, `GEMINI_API_KEY_BACKUP`, `HUB_CRON_SECRET` (unique to OpsHub); `OPSHUB_GITHUB_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` shadow organization secrets |
+| Convex deployment credentials | `deploy-convex.yml`, `convex-config-check.yml` | canonical `CONVEX_DEPLOY_KEY`; temporary `CONVEX_DEPLOY_KEY_1` is a preview key and is not production-safe |
+| Convex URLs | deployment identity checks and studio quota ledger | canonical `CONVEX_URL`, `CONVEX_SITE_URL`; temporary `CONVEX_URL_1`, `CONVEX_SITE_URL_1` are mapped as fallbacks pending rename |
 | Convex environment variables | `report.sweepPing`, `/flipwatches` | `HUB_URL` + `HUB_CRON_SECRET` + `HUB_WEBHOOK_SECRET` |
 
 `HUB_WEBHOOK_SECRET` must be the **same value** in the Worker, Convex
@@ -34,7 +36,8 @@ They are not automatically copied into Worker runtime secrets.
 | `TELEGRAM_BOT_TOKEN` | Telegram (BotFather) | one bot may serve all projects | delivery |
 | `TELEGRAM_CHAT_ID` | Telegram | numeric chat id | delivery |
 | `TELEGRAM_WEBHOOK_SECRET` | Telegram | webhook secret token; required for inbound webhook requests | webhook auth |
-| `HUB_URL` | OpsHub | `https://<hub-host>` | Worker callbacks, studio event feed and Telegram webhook registration |
+| `HUB_URL` | OpsHub | `https://<worker-host>` | Worker callbacks, studio event feed and Telegram webhook registration (not Convex HTTP Actions) |
+| `CONVEX_SITE_URL` | Convex | `https://<deployment>.convex.site` | Studio image-quota reservations at `/ai-usage/reserve` |
 | `HUB_WEBHOOK_SECRET` | OpsHub | HMAC key for project webhooks, job writes and file operations | auth |
 | `HUB_CRON_SECRET` | Operator-generated | HMAC key for Convex `/sweep` and `/report-tick` calls only | scheduled calls |
 | `DASHBOARD_PASSWORD` | Operator-generated | HTTP Basic password for dashboard and private operator/read APIs; stored as an org secret and injected into Worker on deploy | dashboard access |

@@ -106,7 +106,7 @@ export function renderMarkdown(inventory, { refs, unknown, shadow, githubErrors 
   lines.push("Generated from `opshub/config/credentials.json` on " + date + ".");
   lines.push("This file stores names, scope and measured status only. It never stores a value.");
   lines.push("");
-  lines.push("Status values: VALID (the provider answered a real request), PRESENT (the name resolves but no provider call was made), MISSING (nothing provides it), NOT REQUIRED (deliberately absent), INACCESSIBLE (cannot be read with the current token).");
+  lines.push("Status values: VALID (the provider answered a real request), INVALID (present but rejected or unsafe for its intended use), PRESENT (the name resolves but no provider call was made), MISSING (nothing provides it), NOT REQUIRED (deliberately absent), INACCESSIBLE (cannot be read with the current token).");
   lines.push("");
   lines.push("## Summary");
   lines.push("");

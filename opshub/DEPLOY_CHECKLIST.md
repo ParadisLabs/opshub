@@ -44,7 +44,7 @@ Set each with `wrangler secret put <NAME>` from `opshub/` (or Sites → Secrets)
 | `CLOUDFLARE_API_TOKEN` | deploy, D1/R2 provisioning | your shell only |
 | `CLOUDFLARE_ACCOUNT_ID` | same | your shell only |
 | `GROQ_API_KEY`, `GEMINI_API_KEY` | studios (not the hub) | studio repos |
-| `HUB_URL` | hub origin the studios report to | studio GitHub secrets |
+| `HUB_URL` | OpsHub Worker origin for callbacks and job reports (not Convex HTTP Actions) | organization secret |
 | `D1_DATABASE_ID` | deploy-time injection; never committed | deploy environment |
 | `R2_BUCKET_NAME` | R2 bucket for renders/manifests (default `files`) | deploy environment |
 | `RETENTION_DAYS` | manual retention window (default 90); approved jobs preserved | Worker var/secret |
@@ -115,7 +115,7 @@ npm run deploy:worker
 
 `npm run deploy:worker` injects `D1_DATABASE_ID` and `R2_BUCKET_NAME` into a
 temporary config and never prints credentials. The Convex backend is deployed by
-`.github/workflows/deploy.yml`; the Worker and Convex are separate deployments.
+`.github/workflows/deploy-convex.yml`; the Worker and Convex are separate deployments. The deploy workflow rejects preview keys and validates the production or project key before changing secrets.
 
 Then verify against the deployed origin (`HUB` below):
 
@@ -131,7 +131,7 @@ secret is missing and the hub is open.
 
 ## 5. Register and verify the Telegram webhook
 
-Run **Actions → Register Telegram webhook** with the four repository secrets
+Run **Actions → Register Telegram webhook** with the four Actions secrets
 set (`HUB_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`,
 `TELEGRAM_CHAT_ID`). The script checks DNS, the hub `/health` response,
 Telegram's `ok=true`, and `getWebhookInfo` URL/allowed updates; it exits non-zero
@@ -141,8 +141,9 @@ the three Telegram auth names is missing.
 ## 6. Wire the studios
 
 In each of `trendscope-studio` (trendscope), `turkish-true-crime-studio` (true-crime),
-`deep-history-studio` (deep-history) set repo secrets `HUB_URL` and
-`HUB_WEBHOOK_SECRET`, and confirm the workflow has:
+`deep-history-studio` (deep-history) confirm the shared organization secrets
+`HUB_URL`, `HUB_WEBHOOK_SECRET`, and `CONVEX_SITE_URL` are available, and
+confirm the workflow has:
 
 ```yaml
 env:
