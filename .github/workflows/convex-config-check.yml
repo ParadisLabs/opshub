@@ -1,0 +1,155 @@
+name: Convex configuration check (read-only)
+
+# Validates the Convex credential set without mutating production.
+# It never prints secret values. It reports secret availability by name,
+# validates the production deploy key with a read-only Convex query, confirms
+# the deployment name matches the previous key (when parseable), and checks
+# that CONVEX_URL and CONVEX_SITE_URL match that deployment.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Report Convex secret availability by name
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          CONVEX_DEPLOY_KEY_1: ${{ secrets.CONVEX_DEPLOY_KEY_1 }}
+          CONVEX_URL: ${{ secrets.CONVEX_URL }}
+          CONVEX_URL_1: ${{ secrets.CONVEX_URL_1 }}
+          CONVEX_SITE_URL: ${{ secrets.CONVEX_SITE_URL }}
+          CONVEX_SITE_URL_1: ${{ secrets.CONVEX_SITE_URL_1 }}
+        run: |
+          set -euo pipefail
+          for name in \
+            CONVEX_DEPLOY_KEY CONVEX_DEPLOY_KEY_1 \
+            CONVEX_URL CONVEX_URL_1 \
+            CONVEX_SITE_URL CONVEX_SITE_URL_1; do
+            if [ -n "${!name:-}" ]; then
+              echo "PRESENT $name"
+            else
+              echo "ABSENT  $name"
+            fi
+          done
+
+      - name: Parse deployment identity from deploy keys
+        id: identity
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          CONVEX_DEPLOY_KEY_1: ${{ secrets.CONVEX_DEPLOY_KEY_1 }}
+        run: |
+          set -euo pipefail
+          test -n "${CONVEX_DEPLOY_KEY_1:-}" || {
+            echo "::error::CONVEX_DEPLOY_KEY_1 is not available to ParadisLabs/opshub."
+            exit 1
+          }
+          node <<'NODE' >> "$GITHUB_OUTPUT"
+          const key = String(process.env.CONVEX_DEPLOY_KEY_1 || "").trim();
+          const oldKey = String(process.env.CONVEX_DEPLOY_KEY || "").trim();
+          function parse(value) {
+            const parts = value.split("|");
+            if (parts.length < 2 || !parts[1]) return null;
+            const head = parts[0].split(":");
+            let type = "prod";
+            let name = head[0];
+            if (head.length === 2) {
+              type = head[0];
+              name = head[1];
+            } else if (head.length > 2) {
+              return { type: head[0], name: "" };
+            }
+            if (!/^[a-z0-9-]+$/i.test(name || "")) return null;
+            return { type, name };
+          }
+          const next = parse(key);
+          const old = oldKey ? parse(oldKey) : null;
+          if (!next || !next.name) {
+            console.error("::error::CONVEX_DEPLOY_KEY_1 is malformed; expected a production deployment key.");
+            process.exit(1);
+          }
+          if (next.type !== "prod") {
+            console.error(`::error::CONVEX_DEPLOY_KEY_1 targets a ${next.type} deployment, not production.`);
+            process.exit(1);
+          }
+          console.log(`deployment_name=${next.name}`);
+          console.log(`deployment_type=${next.type}`);
+          console.log(`expected_url=https://${next.name}.convex.cloud`);
+          console.log(`expected_site_url=https://${next.name}.convex.site`);
+          if (old && old.type === "prod" && old.name) {
+            console.log(`old_key_deployment_name=${old.name}`);
+            if (old.name !== next.name) {
+              console.error("::error::CONVEX_DEPLOY_KEY_1 targets a different deployment than the existing CONVEX_DEPLOY_KEY.");
+              process.exit(1);
+            }
+            console.log("deploy_key_deployment_match=yes");
+          } else {
+            console.log("deploy_key_deployment_match=old_key_unparseable");
+          }
+          NODE
+
+      - name: Validate production deploy key with read-only Convex query
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY_1 }}
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund >/dev/null
+          if ! npx convex env list 2>/dev/null | python3 -c '
+          import sys
+          names = []
+          for line in sys.stdin:
+              line = line.rstrip("\n")
+              if "=" in line:
+                  names.append(line.split("=", 1)[0])
+          names = sorted(names)
+          print("convex_auth=ok")
+          print("deployment_env_names=" + ",".join(names))
+          print("deployment_env_count=" + str(len(names)))
+          '; then
+            echo "::error::CONVEX_DEPLOY_KEY_1 failed the read-only Convex authentication check."
+            exit 1
+          fi
+
+      - name: Validate deployment URL and HTTP Actions URL
+        env:
+          CONVEX_URL_1: ${{ secrets.CONVEX_URL_1 }}
+          CONVEX_SITE_URL_1: ${{ secrets.CONVEX_SITE_URL_1 }}
+          EXPECTED_URL: ${{ steps.identity.outputs.expected_url }}
+          EXPECTED_SITE_URL: ${{ steps.identity.outputs.expected_site_url }}
+        run: |
+          set -euo pipefail
+          test -n "${CONVEX_URL_1:-}" || { echo "::error::CONVEX_URL_1 is not available."; exit 1; }
+          test -n "${CONVEX_SITE_URL_1:-}" || { echo "::error::CONVEX_SITE_URL_1 is not available."; exit 1; }
+          actual_url="${CONVEX_URL_1%/}"
+          actual_site="${CONVEX_SITE_URL_1%/}"
+          [ "$actual_url" = "$EXPECTED_URL" ] || {
+            echo "::error::CONVEX_URL_1 does not match the production deployment name from CONVEX_DEPLOY_KEY_1."
+            exit 1
+          }
+          [ "$actual_site" = "$EXPECTED_SITE_URL" ] || {
+            echo "::error::CONVEX_SITE_URL_1 does not match the production deployment name from CONVEX_DEPLOY_KEY_1."
+            exit 1
+          }
+          echo "CONVEX_URL_1 host matches the production deployment from the deploy key."
+          echo "CONVEX_SITE_URL_1 host matches the production deployment from the deploy key."
+          site_code="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' \
+            -X POST -H 'Content-Type: application/json' -d '{}' "$actual_site/ai-usage/reserve")" || {
+            echo "::error::HTTP Actions URL probe failed: request did not complete."
+            exit 1
+          }
+          if [ "$site_code" != "401" ]; then
+            echo "::error::HTTP Actions URL probe failed: /ai-usage/reserve returned HTTP $site_code instead of 401."
+            exit 1
+          fi
+          echo "HTTP Actions URL is live and serves /ai-usage/reserve (unauthenticated probe returned 401)."
