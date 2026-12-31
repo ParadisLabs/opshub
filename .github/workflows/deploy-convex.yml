@@ -32,16 +32,66 @@ jobs:
           test -n "$CONVEX_DEPLOY_KEY" || { echo "::error::CONVEX_DEPLOY_KEY is not configured."; exit 1; }
       - name: Install Convex CLI
         run: npm install --no-audit --no-fund
-      - name: Validate Convex deploy key before mutating secrets
+      - name: Classify Convex deploy key and select production target
+        id: key-type
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
         run: |
           set -euo pipefail
           test -n "$CONVEX_DEPLOY_KEY" || { echo "::error::CONVEX_DEPLOY_KEY is not configured."; exit 1; }
+          node <<'NODE' >> "$GITHUB_OUTPUT"
+          const key = String(process.env.CONVEX_DEPLOY_KEY || "").trim();
+          const slug = /^[A-Za-z0-9._-]+$/;
+          const parts = key.split("|");
+          if (parts.length < 2 || !parts[1]) {
+            console.error("::error::CONVEX_DEPLOY_KEY is malformed; expected a production deployment key or project deploy key.");
+            process.exit(1);
+          }
+          const header = parts[0];
+          if (header.startsWith("preview:")) {
+            console.error("::error::CONVEX_DEPLOY_KEY is a preview deploy key. Convex would create a preview deployment, not update production. No Worker or Convex secrets were changed. Replace it with a Production deployment key or project deploy key.");
+            process.exit(1);
+          }
+          if (header.startsWith("project:")) {
+            const p = header.split(":");
+            if (p.length !== 3 || !slug.test(p[1] || "") || !slug.test(p[2] || "")) {
+              console.error("::error::CONVEX_DEPLOY_KEY is a malformed project deploy key. No Worker or Convex secrets were changed.");
+              process.exit(1);
+            }
+            console.log("key_kind=project");
+            console.log("prod_flag=--prod");
+            process.exit(0);
+          }
+          const p = header.split(":");
+          let type = "prod";
+          let name = header;
+          if (p.length === 2) {
+            type = p[0];
+            name = p[1];
+          } else if (p.length > 2) {
+            console.error("::error::CONVEX_DEPLOY_KEY is malformed. No Worker or Convex secrets were changed.");
+            process.exit(1);
+          }
+          if (type !== "prod" || !slug.test(name || "")) {
+            console.error("::error::CONVEX_DEPLOY_KEY must target a production deployment. No Worker or Convex secrets were changed.");
+            process.exit(1);
+          }
+          console.log("key_kind=deployment");
+          console.log("prod_flag=");
+          console.log(`deployment_name=${name}`);
+          NODE
+          echo "Convex deploy key type accepted for production; no secrets changed yet."
+      - name: Validate Convex deploy key before mutating secrets
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          PROD_FLAG: ${{ steps.key-type.outputs.prod_flag }}
+        run: |
+          set -euo pipefail
+          test -n "$CONVEX_DEPLOY_KEY" || { echo "::error::CONVEX_DEPLOY_KEY is not configured."; exit 1; }
           # Read-only probe. If the key is old/revoked this fails BEFORE any
           # Convex or Worker secret is overwritten, so cron auth cannot desync.
-          if ! npx convex env list >/dev/null 2>&1; then
-            echo "::error::CONVEX_DEPLOY_KEY is invalid or expired. Create a new Production deployment key in the Convex dashboard (Settings -> Deploy Keys), replace the CONVEX_DEPLOY_KEY GitHub secret, and re-run. No Worker or Convex secrets were changed."
+          if ! npx convex env list --names-only ${PROD_FLAG:-} >/dev/null 2>&1; then
+            echo "::error::CONVEX_DEPLOY_KEY is invalid or expired for production. Create a new Production deployment key (or project deploy key) in the Convex dashboard, replace the CONVEX_DEPLOY_KEY GitHub secret, and re-run. No Worker or Convex secrets were changed."
             exit 1
           fi
           echo "Convex deploy key validated read-only; no secrets changed yet."
@@ -49,6 +99,7 @@ jobs:
         working-directory: .
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          PROD_FLAG: ${{ steps.key-type.outputs.prod_flag }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           HUB_URL: https://opshub.landryparadis012.workers.dev
@@ -60,8 +111,8 @@ jobs:
           cron_secret="$(openssl rand -hex 32)"
           # Update Convex first, then the Worker. A failure between the two
           # leaves the previous Worker value rather than a half-rotated pair.
-          npx convex env set HUB_URL "$HUB_URL"
-          npx convex env set HUB_CRON_SECRET "$cron_secret"
+          npx convex env set ${PROD_FLAG:-} HUB_URL "$HUB_URL"
+          npx convex env set ${PROD_FLAG:-} HUB_CRON_SECRET "$cron_secret"
           printf '%s' "$HUB_URL" | (cd opshub && npx wrangler@4 secret put HUB_URL --config wrangler.jsonc)
           printf '%s' "$cron_secret" | (cd opshub && npx wrangler@4 secret put HUB_CRON_SECRET --config wrangler.jsonc)
       - name: Deploy Convex functions

@@ -2,9 +2,11 @@ name: Convex configuration check (read-only)
 
 # Validates the Convex credential set without mutating production.
 # It never prints secret values. It reports secret availability by name,
-# resolves the production deployment identity using Convex's read-only APIs,
+# resolves the production deployment identity using safe read-only checks,
 # validates the production deploy key with a read-only Convex query, and
-# checks that CONVEX_URL and CONVEX_SITE_URL match that deployment.
+# checks that CONVEX_URL and CONVEX_SITE_URL match the existing production
+# deployment. Preview deploy keys are rejected because Convex would create a
+# preview deployment instead of updating production.
 on:
   workflow_dispatch:
 
@@ -76,7 +78,13 @@ jobs:
               }
               return { kind: "project", type: "project", team: p[1], project: p[2] };
             }
-            if (header.startsWith("preview:")) return { kind: "preview", type: "preview" };
+            if (header.startsWith("preview:")) {
+              const p = header.split(":");
+              if (p.length !== 3 || !slug.test(p[1] || "") || !slug.test(p[2] || "")) {
+                return { kind: "malformed", type: "preview" };
+              }
+              return { kind: "preview", type: "preview", team: p[1], project: p[2] };
+            }
             const p = header.split(":");
             let type = "prod";
             let name = header;
@@ -125,14 +133,6 @@ jobs:
               console.error("::error::CONVEX_DEPLOY_KEY_1 is malformed; expected a production deployment key or project deploy key.");
               process.exit(1);
             }
-            if (next.kind === "preview") {
-              console.error("::error::CONVEX_DEPLOY_KEY_1 is a preview key, not a production credential.");
-              process.exit(1);
-            }
-            if (next.kind === "deployment" && next.type !== "prod") {
-              console.error(`::error::CONVEX_DEPLOY_KEY_1 targets a ${next.type} deployment, not production.`);
-              process.exit(1);
-            }
             const oldName = old && old.kind === "deployment" && old.type === "prod" ? old.name : "";
             if (old && old.kind === "project" && next.kind === "project" &&
                 (old.team !== next.team || old.project !== next.project)) {
@@ -140,29 +140,48 @@ jobs:
               process.exit(1);
             }
 
-            let name;
-            let expectedUrl;
-            let expectedSiteUrl;
+            let name = oldName;
+            let expectedUrl = oldName ? `https://${oldName}.convex.cloud` : "";
+            let expectedSiteUrl = oldName ? `https://${oldName}.convex.site` : "";
             let prodFlag = "";
-            if (next.kind === "project") {
+            let productionDeployable = "no";
+            let keyKind = next.kind;
+            if (next.kind === "deployment") {
+              if (next.type !== "prod") {
+                console.error(`::error::CONVEX_DEPLOY_KEY_1 targets a ${next.type} deployment, not production.`);
+                process.exit(1);
+              }
+              name = next.name;
+              expectedUrl = `https://${name}.convex.cloud`;
+              expectedSiteUrl = `https://${name}.convex.site`;
+              productionDeployable = "yes";
+              if (oldName && oldName !== name) {
+                console.error("::error::CONVEX_DEPLOY_KEY_1 targets a different deployment than the existing production CONVEX_DEPLOY_KEY.");
+                process.exit(1);
+              }
+            } else if (next.kind === "project") {
               const resolved = await resolveProjectProdDeployment(next, key);
               name = resolved.name;
               expectedUrl = resolved.url;
               expectedSiteUrl = resolved.siteUrl;
               prodFlag = "--prod";
-              console.log(`key_kind=project`);
+              productionDeployable = "yes";
+              if (oldName && oldName !== name) {
+                console.error("::error::CONVEX_DEPLOY_KEY_1 targets a different deployment than the existing production CONVEX_DEPLOY_KEY.");
+                process.exit(1);
+              }
               console.log(`project_lookup=existing_production_deployment`);
-            } else {
-              name = next.name;
-              expectedUrl = `https://${name}.convex.cloud`;
-              expectedSiteUrl = `https://${name}.convex.site`;
-              console.log(`key_kind=deployment`);
+            } else if (next.kind === "preview") {
+              // A preview key cannot deploy production and must never be used
+              // with `convex deploy` because that creates a preview deployment.
+              console.log(`preview_key_scope=team_project`);
+              if (!name) {
+                console.log(`expected_identity_source=url_pair_consistency`);
+              }
             }
 
-            if (oldName && oldName !== name) {
-              console.error("::error::CONVEX_DEPLOY_KEY_1 targets a different deployment than the existing production CONVEX_DEPLOY_KEY.");
-              process.exit(1);
-            }
+            console.log(`key_kind=${keyKind}`);
+            console.log(`production_deployable=${productionDeployable}`);
             console.log(`deployment_name=${name}`);
             console.log(`deployment_type=prod`);
             console.log(`prod_flag=${prodFlag}`);
@@ -175,13 +194,71 @@ jobs:
           });
           NODE
 
+      - name: Validate deployment URL and HTTP Actions URL
+        env:
+          CONVEX_URL_1: ${{ secrets.CONVEX_URL_1 }}
+          CONVEX_SITE_URL_1: ${{ secrets.CONVEX_SITE_URL_1 }}
+          EXPECTED_URL: ${{ steps.identity.outputs.expected_url }}
+          EXPECTED_SITE_URL: ${{ steps.identity.outputs.expected_site_url }}
+        run: |
+          set -euo pipefail
+          test -n "${CONVEX_URL_1:-}" || { echo "::error::CONVEX_URL_1 is not available."; exit 1; }
+          test -n "${CONVEX_SITE_URL_1:-}" || { echo "::error::CONVEX_SITE_URL_1 is not available."; exit 1; }
+          actual_url="${CONVEX_URL_1%/}"
+          actual_site="${CONVEX_SITE_URL_1%/}"
+          if [ -n "$EXPECTED_URL" ] && [ -n "$EXPECTED_SITE_URL" ]; then
+            [ "$actual_url" = "$EXPECTED_URL" ] || {
+              echo "::error::CONVEX_URL_1 does not match the existing production deployment resolved from CONVEX_DEPLOY_KEY."
+              exit 1
+            }
+            [ "$actual_site" = "$EXPECTED_SITE_URL" ] || {
+              echo "::error::CONVEX_SITE_URL_1 does not match the existing production HTTP Actions URL resolved from CONVEX_DEPLOY_KEY."
+              exit 1
+            }
+            echo "CONVEX_URL_1 matches the existing production deployment URL."
+            echo "CONVEX_SITE_URL_1 matches the existing production HTTP Actions URL."
+          else
+            python3 - "$actual_url" "$actual_site" <<'PY'
+          import sys
+          from urllib.parse import urlparse
+          url, site = sys.argv[1], sys.argv[2]
+          u = urlparse(url)
+          s = urlparse(site)
+          if u.scheme != "https" or s.scheme != "https":
+              print("::error::Convex URL secrets must use HTTPS.")
+              sys.exit(1)
+          if not u.hostname or not u.hostname.endswith(".convex.cloud") or not s.hostname or not s.hostname.endswith(".convex.site"):
+              print("::error::Convex URL secrets do not have the expected .convex.cloud and .convex.site forms.")
+              sys.exit(1)
+          if u.hostname[:-len(".convex.cloud")] != s.hostname[:-len(".convex.site")]:
+              print("::error::CONVEX_URL_1 and CONVEX_SITE_URL_1 do not refer to the same deployment name.")
+              sys.exit(1)
+          print("CONVEX_URL_1 and CONVEX_SITE_URL_1 refer to the same deployment name.")
+          PY
+          fi
+          site_code="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' \
+            -X POST -H 'Content-Type: application/json' -d '{}' "$actual_site/ai-usage/reserve")" || {
+            echo "::error::HTTP Actions URL probe failed: request did not complete."
+            exit 1
+          }
+          if [ "$site_code" != "401" ]; then
+            echo "::error::HTTP Actions URL probe failed: /ai-usage/reserve returned HTTP $site_code instead of 401."
+            exit 1
+          fi
+          echo "HTTP Actions URL is live and serves /ai-usage/reserve (unauthenticated probe returned 401)."
+
       - name: Validate production deploy key with read-only Convex query
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY_1 }}
           PROD_FLAG: ${{ steps.identity.outputs.prod_flag }}
+          KEY_KIND: ${{ steps.identity.outputs.key_kind }}
           DEPLOYMENT_NAME: ${{ steps.identity.outputs.deployment_name }}
         run: |
           set -euo pipefail
+          if [ "$KEY_KIND" = "preview" ]; then
+            echo "::error::CONVEX_DEPLOY_KEY_1 is a preview deploy key. Convex would create a preview deployment, not update production ${DEPLOYMENT_NAME}. No deployment or secret was changed. Create a Production deployment key (or project deploy key) for the existing production deployment and replace the secret."
+            exit 1
+          fi
           if ! env_names="$(npx convex env list --names-only ${PROD_FLAG:-} 2>/dev/null)"; then
             echo "::error::CONVEX_DEPLOY_KEY_1 failed the read-only Convex authentication check for production deployment ${DEPLOYMENT_NAME}."
             exit 1
@@ -203,36 +280,3 @@ jobs:
               sys.exit(1)
           print("ops_environment_names=present")
           '
-
-      - name: Validate deployment URL and HTTP Actions URL
-        env:
-          CONVEX_URL_1: ${{ secrets.CONVEX_URL_1 }}
-          CONVEX_SITE_URL_1: ${{ secrets.CONVEX_SITE_URL_1 }}
-          EXPECTED_URL: ${{ steps.identity.outputs.expected_url }}
-          EXPECTED_SITE_URL: ${{ steps.identity.outputs.expected_site_url }}
-        run: |
-          set -euo pipefail
-          test -n "${CONVEX_URL_1:-}" || { echo "::error::CONVEX_URL_1 is not available."; exit 1; }
-          test -n "${CONVEX_SITE_URL_1:-}" || { echo "::error::CONVEX_SITE_URL_1 is not available."; exit 1; }
-          actual_url="${CONVEX_URL_1%/}"
-          actual_site="${CONVEX_SITE_URL_1%/}"
-          [ "$actual_url" = "$EXPECTED_URL" ] || {
-            echo "::error::CONVEX_URL_1 does not match the production deployment resolved from CONVEX_DEPLOY_KEY_1."
-            exit 1
-          }
-          [ "$actual_site" = "$EXPECTED_SITE_URL" ] || {
-            echo "::error::CONVEX_SITE_URL_1 does not match the production HTTP Actions URL resolved from CONVEX_DEPLOY_KEY_1."
-            exit 1
-          }
-          echo "CONVEX_URL_1 matches the existing production deployment URL."
-          echo "CONVEX_SITE_URL_1 matches the existing production HTTP Actions URL."
-          site_code="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' \
-            -X POST -H 'Content-Type: application/json' -d '{}' "$actual_site/ai-usage/reserve")" || {
-            echo "::error::HTTP Actions URL probe failed: request did not complete."
-            exit 1
-          }
-          if [ "$site_code" != "401" ]; then
-            echo "::error::HTTP Actions URL probe failed: /ai-usage/reserve returned HTTP $site_code instead of 401."
-            exit 1
-          fi
-          echo "HTTP Actions URL is live and serves /ai-usage/reserve (unauthenticated probe returned 401)."
