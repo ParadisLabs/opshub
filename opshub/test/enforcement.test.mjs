@@ -160,6 +160,98 @@ describe("scheduler sweep honours per-project intent", () => {
   });
 });
 
+describe("global stop blocks every dispatch path", () => {
+  beforeEach(() => { calls = []; });
+
+  test("dashboard dispatch routes refuse with 423 and no GitHub call", async () => {
+    const { env } = freshEnv();
+    const stop = await app.request("/dashboard/stop", { method: "POST", headers: HEADERS }, env);
+    assert.equal(stop.status, 200);
+    const routes = [
+      ["/dashboard/produce", { studio: "trendscope", topic: "blocked" }],
+      ["/dashboard/series/series-missing/episodes", { topic: "blocked" }],
+      ["/dashboard/icc/run", {}],
+      ["/dashboard/sync/flip", {}],
+      ["/dashboard/deals/search", {}],
+      ["/dashboard/deals/deal-1/status", { status: "contacted" }],
+      ["/dashboard/workflows/trendscope-studio/123/retry", {}],
+      ["/debug-dispatch", { repo: "trendscope-studio" }],
+    ];
+    for (const [path, body] of routes) {
+      const res = await app.request(path, {
+        method: "POST", headers: HEADERS, body: JSON.stringify(body),
+      }, env);
+      assert.equal(res.status, 423, path + " must be blocked by global stop");
+      const payload = await res.json();
+      assert.match(String(payload.error), /global stop/i, path + " should name global stop");
+    }
+    assert.equal(calls.filter((c) => c.url.includes("/dispatches")).length, 0,
+      "no dashboard route may dispatch while globally stopped");
+  });
+
+  test("signed dispatch and legacy emit refuse while globally stopped", async () => {
+    const { sqlite, env } = freshEnv();
+    await app.request("/dashboard/stop", { method: "POST", headers: HEADERS }, env);
+    const dispatchRaw = JSON.stringify({ studio: "trendscope", job_id: "stop-job-1", topic: "blocked" });
+    const dispatchRes = await app.request(
+      "/dispatch",
+      { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": sign(dispatchRaw, WEBHOOK_SECRET) }, body: dispatchRaw },
+      env,
+    );
+    assert.equal(dispatchRes.status, 423, "signed /dispatch must honour global stop");
+    assert.match(String((await dispatchRes.json()).error), /global stop/i);
+
+    const emitRaw = JSON.stringify({ repo: "trendscope-studio", client_payload: { job_id: "stop-job-2" } });
+    const emitRes = await app.request(
+      "/emit",
+      { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": sign(emitRaw, WEBHOOK_SECRET) }, body: emitRaw },
+      env,
+    );
+    assert.equal(emitRes.status, 200);
+    assert.equal((await emitRes.json()).dispatch, "blocked_global_stop");
+    assert.equal(calls.filter((c) => c.url.includes("/dispatches")).length, 0);
+    const jobs = sqlite.prepare("SELECT COUNT(*) AS n FROM productions WHERE job_id = 'stop-job-1'").get();
+    assert.equal(jobs.n, 0, "blocked signed dispatch must not create a production");
+  });
+
+  test("Telegram commands and scheduler sweep refuse while globally stopped", async () => {
+    const { env } = freshEnv();
+    await app.request("/dashboard/stop", { method: "POST", headers: HEADERS }, env);
+    const run = await telegram(env, "/run trendscope");
+    const runBody = await run.json();
+    assert.match(String(runBody.reply), /global stop/i);
+    const sync = await telegram(env, "/sync flip");
+    assert.match(String((await sync.json()).reply), /global stop/i);
+
+    const raw = "{}";
+    const sweep = await app.request(
+      "/sweep",
+      { method: "POST", headers: { "content-type": "application/json", "x-hub-cron-signature": sign(raw, CRON_SECRET) }, body: raw },
+      env,
+    );
+    assert.equal(sweep.status, 200);
+    const body = await sweep.json();
+    assert.equal(body.global_stop, true);
+    assert.equal(body.icc, "global_stop");
+    assert.equal(calls.filter((c) => c.url.includes("/dispatches")).length, 0,
+      "Telegram and scheduler may not dispatch while globally stopped");
+  });
+
+  test("resume unlocks manual dispatch again", async () => {
+    const { env } = freshEnv();
+    await app.request("/dashboard/stop", { method: "POST", headers: HEADERS }, env);
+    const resume = await app.request("/dashboard/resume", { method: "POST", headers: HEADERS }, env);
+    assert.equal(resume.status, 200);
+    const res = await app.request(
+      "/dashboard/produce",
+      { method: "POST", headers: HEADERS, body: JSON.stringify({ studio: "trendscope", topic: "unlocked" }) },
+      env,
+    );
+    assert.equal(res.status, 202);
+    assert.equal(calls.filter((c) => c.url.includes("trendscope-studio/dispatches")).length, 1);
+  });
+});
+
 describe("signed-write freshness", () => {
   const verifySignature = async (rawBody, header, secret) => {
     const expected = sign(rawBody, secret);

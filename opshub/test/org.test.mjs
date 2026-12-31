@@ -425,6 +425,55 @@ describe("studio operations and shared deliverables", () => {
     await owner(env, "/dashboard/resume", { method: "POST", body: {} });
   });
 
+  test("deliverable checksums verify stored bytes, flag tampering and invalidate on re-upload", async () => {
+    const { sqlite, env, r2 } = await setup();
+    dispatched.length = 0;
+    const trig = await owner(env, "/dashboard/produce", { method: "POST", body: { studio: "deep-history", topic: "Checksum job" } });
+    assert.equal(trig.status, 202);
+    const jobId = (await trig.json()).job_id;
+    const key = `jobs/${jobId}/video/final.mp4`;
+    const original = Buffer.from("verified-video-bytes");
+    const digest = createHash("sha256").update(original).digest("hex");
+    assert.equal((await upload(env, key, original, "video/mp4")).status, 200);
+    const row = sqlite.prepare("SELECT * FROM deliverables WHERE r2_key = ?").get(key);
+    assert.equal(row.sha256, digest, "upload hook must store the upload digest");
+    assert.equal(row.verify_status, "unverified");
+    const verified = await owner(env, `/dashboard/org/deliverables/${row.id}/verify`, { method: "POST", body: {} });
+    assert.equal(verified.status, 200);
+    const verifiedBody = await verified.json();
+    assert.equal(verifiedBody.verified, true);
+    assert.equal(verifiedBody.sha256, digest);
+    assert.equal(verifiedBody.deliverable.verify_status, "verified");
+    assert.ok(verifiedBody.deliverable.verified_at);
+    assert.ok(sqlite.prepare("SELECT COUNT(*) AS n FROM org_activity WHERE action = 'deliverable.verified' AND resource_id = ?").get(row.id).n >= 1);
+
+    // Tampering with the stored bytes must fail verification and stay recorded.
+    const stored = r2.map.get(key);
+    const altered = new TextEncoder().encode("tampered-video-bytes");
+    stored.bytes = altered;
+    const mismatch = await owner(env, `/dashboard/org/deliverables/${row.id}/verify`, { method: "POST", body: {} });
+    assert.equal(mismatch.status, 409);
+    const mismatchBody = await mismatch.json();
+    assert.equal(mismatchBody.verified, false);
+    assert.equal(mismatchBody.status, "mismatch");
+    assert.equal(sqlite.prepare("SELECT verify_status FROM deliverables WHERE id = ?").get(row.id).verify_status, "mismatch");
+    assert.equal(sqlite.prepare("SELECT verified_at FROM deliverables WHERE id = ?").get(row.id).verified_at, null);
+
+    // Re-uploading the same key resets verification, and the original bytes verify again.
+    assert.equal((await upload(env, key, original, "video/mp4")).status, 200);
+    assert.equal(sqlite.prepare("SELECT verify_status FROM deliverables WHERE id = ?").get(row.id).verify_status, "unverified");
+    assert.equal(sqlite.prepare("SELECT verified_at FROM deliverables WHERE id = ?").get(row.id).verified_at, null);
+    const again = await owner(env, `/dashboard/org/deliverables/${row.id}/verify`, { method: "POST", body: {} });
+    assert.equal(again.status, 200);
+    assert.equal((await again.json()).verified, true);
+
+    // A missing object is reported as missing, not verified.
+    await r2.delete(key);
+    const missing = await owner(env, `/dashboard/org/deliverables/${row.id}/verify`, { method: "POST", body: {} });
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).status, "missing");
+  });
+
   test("artifacts register automatically, stay private, download under permission and delivery is tracked separately", async () => {
     const { sqlite, env, r2 } = await setup();
     dispatched.length = 0;
@@ -451,8 +500,12 @@ describe("studio operations and shared deliverables", () => {
     assert.equal(rows.length, 4);
     const types = rows.map((r) => r.artifact_type).sort();
     assert.deepEqual(types, ["mp4", "package", "srt", "thumbnail"]);
-    assert.equal(rows.find((r) => r.artifact_type === "mp4").r2_key, `jobs/${jobId}/video/final.mp4`);
+    const mp4Row = rows.find((r) => r.artifact_type === "mp4");
+    assert.equal(mp4Row.r2_key, `jobs/${jobId}/video/final.mp4`);
+    assert.equal(mp4Row.sha256, createHash("sha256").update("fake-mp4-bytes").digest("hex"));
     assert.equal(rows.every((r) => r.studio === "deep-history" && r.status === "ready"), true);
+    assert.equal((await as(env, cr, `/dashboard/org/deliverables/${mp4Row.id}/verify`, { method: "POST", body: {} })).status, 403, "view-only reader cannot verify downloads");
+    assert.equal((await as(env, co, `/dashboard/org/deliverables/${mp4Row.id}/verify`, { method: "POST", body: {} })).status, 403, "other studio cannot verify");
 
     // Completed status propagates to the studio job row.
     const st = await signedJobStatus(env, jobId, { schema_version: "1.0", job_id: jobId, studio: "deep-history", status: "complete", stage: "done", progress: 100, detail: "done", qa: { verdict: "pass", synthetic: true, publishable: false } });

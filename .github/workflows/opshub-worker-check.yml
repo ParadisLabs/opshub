@@ -23,6 +23,8 @@ jobs:
         run: npm ci --prefix opshub
       - name: Run existing OpsHub tests
         run: npm test --prefix opshub
+      - name: Check canonical repository registry
+        run: npm run check:repo-registry --prefix opshub
       - name: Run read-only deployment preflight
         working-directory: opshub
         run: npm run preflight

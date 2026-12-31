@@ -138,7 +138,7 @@ export function dashboardAuthResponse(ctx) {
 export function registerProductionRoutes(app, deps) {
   const {
     ensureTables, recordJob, verifySignature, dispatchGitHub, projectBlock, HTTP_UNAVAILABLE,
-    checkSignedWrite, takeLimit, rateLimitKey, rateLimitBody,
+    globalStop, checkSignedWrite, takeLimit, rateLimitKey, rateLimitBody,
     projectCapabilities, capabilityWarnings, onProductionUpdated,
   } = deps;
 
@@ -369,8 +369,11 @@ export function registerProductionRoutes(app, deps) {
     if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN not configured" }, 400);
     try {
       await ensureTables(ctx.env.DB);
-      // A paused or stopped project must refuse new dispatches even when the
-      // request arrives signed from another service rather than the dashboard.
+      // Global stop and per-project intent both refuse new dispatches even when
+      // the request arrives signed from another service rather than the dashboard.
+      if (globalStop ? await globalStop(ctx.env.DB) : false) {
+        return ctx.json({ error: "Global stop is engaged; new dispatches are blocked." }, 423);
+      }
       const blocked = projectBlock ? await projectBlock(ctx.env.DB, STUDIO_REPO[studio]) : null;
       if (blocked) return ctx.json(blocked, 423);
       const limit = takeLimit

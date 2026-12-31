@@ -25,11 +25,11 @@ A feature is only `deployed` when the production URL serves it, and only
 | Repository | Branch | Commit | Purpose | Notes from this pass |
 |---|---|---|---|---|
 | `ParadisLabs/opshub` | `feat/dashboard-social-integration` | see below | Command centre: dashboard, D1/R2, lifecycle, research, media, schedules, social | Redesigned navigation + project workspaces, social centre integrated on the production lineage |
-| `ParadisLabs/faceless-studio` | `main` | `d8dedb1` | English short-form studio pipeline (Python) | Inspected only; no change. Tests not run in this pass |
-| `ParadisLabs/faceless-turkce-studio` | `main` | `d85ece0` | Turkish studio + QA→OpsHub adapter | Inspected only; no change |
+| `ParadisLabs/trendscope-studio` | `main` | `d8dedb1` | English short-form studio pipeline (Python) | Inspected only; no change. Tests not run in this pass |
+| `ParadisLabs/turkish-true-crime-studio` | `main` | `d85ece0` | Turkish studio + QA→OpsHub adapter | Inspected only; no change |
 | `ParadisLabs/deep-history-studio` | `main` | `854db58` | Historical documentary pipeline | Inspected only; no change |
 | `ParadisLabs/icc-engine` | `main` | `72d1022` | Market research, shadow/paper trading | Inspected only; no change |
-| `ParadisLabs/business-flip-` | `main` | `f5defc1` | Deal discovery and evaluation | Inspected only; no change |
+| `ParadisLabs/flip-broker` | `main` | `f5defc1` | Deal discovery and evaluation | Inspected only; no change |
 | `rwanda-crypto-access-platform` | — | — | Excluded by the mandate | **Excluded** |
 
 A previous audit branch (`audit/p0-dashboard-snapshot-safety`, `30234f1`) is **not** a superset of

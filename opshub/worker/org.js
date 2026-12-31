@@ -37,6 +37,11 @@ const numOrNull = (v) => {
 };
 const round4 = (v) => (Number.isFinite(v) ? Math.round(v * 10000) / 10000 : null);
 
+async function sha256HexBytes(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 const STUDIO_IDS = ORG_STUDIOS.map((s) => s.id);
 const STUDIO_LABEL = Object.fromEntries(ORG_STUDIOS.map((s) => [s.id, s.label]));
 
@@ -106,7 +111,8 @@ export const ORG_DDL = [
      content_type TEXT, size INTEGER, owner TEXT NOT NULL DEFAULT 'owner',
      assigned_users TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'ready',
      qa_status TEXT NOT NULL DEFAULT 'unknown', receipt TEXT NOT NULL DEFAULT '{}',
-     delivery_destination TEXT, delivery_platform TEXT,
+     sha256 TEXT, verified_at INTEGER, verify_status TEXT NOT NULL DEFAULT 'unverified',
+     verify_detail TEXT, delivery_destination TEXT, delivery_platform TEXT,
      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
    )`,
   `CREATE INDEX IF NOT EXISTS idx_deliverables_job ON deliverables(job_id)`,
@@ -148,11 +154,38 @@ export const ORG_DDL = [
 // Initialise schema once per database binding in this isolate. Cloudflare
 // Workers limit API requests per invocation; repeating ~35 DDL statements on
 // every organization request would leave too little budget for real work.
+const ORG_MIGRATIONS = [
+  { table: "deliverables", column: "sha256", sql: "ALTER TABLE deliverables ADD COLUMN sha256 TEXT" },
+  { table: "deliverables", column: "verified_at", sql: "ALTER TABLE deliverables ADD COLUMN verified_at INTEGER" },
+  { table: "deliverables", column: "verify_status", sql: "ALTER TABLE deliverables ADD COLUMN verify_status TEXT NOT NULL DEFAULT 'unverified'" },
+  { table: "deliverables", column: "verify_detail", sql: "ALTER TABLE deliverables ADD COLUMN verify_detail TEXT" },
+];
+
+async function orgColumnNames(db, table) {
+  try {
+    const rows = await db.prepare(`PRAGMA table_info(${table})`).all();
+    return new Set((rows.results || []).map((row) => String(row.name)));
+  } catch (_) {
+    return new Set();
+  }
+}
+
 const orgReady = new WeakSet();
 export async function ensureOrgTables(db) {
   if (orgReady.has(db)) return;
   await ensureUserTables(db);
   for (const sql of ORG_DDL) await db.prepare(sql).run();
+  // Existing production tables predate deliverable checksum verification.
+  for (const migration of ORG_MIGRATIONS) {
+    const columns = await orgColumnNames(db, migration.table);
+    if (columns.has(migration.column)) continue;
+    try {
+      await db.prepare(migration.sql).run();
+    } catch (e) {
+      const again = await orgColumnNames(db, migration.table);
+      if (!again.has(migration.column)) throw e;
+    }
+  }
   orgReady.add(db);
 }
 
@@ -575,23 +608,32 @@ async function assignedUsersForJob(db, jobId) {
   try { return JSON.parse(row.assigned_users || "[]"); } catch (_) { return []; }
 }
 
-async function registerDeliverable(db, { studio, jobId, title, key, filename, content_type, size, qa, assigned_users }) {
+async function registerDeliverable(db, { studio, jobId, title, key, filename, content_type, size, qa, assigned_users, sha256 }) {
   const existing = await db.prepare("SELECT id FROM deliverables WHERE r2_key = ?").bind(key).first();
-  if (existing) return { created: false, id: existing.id };
+  const digest = sha256 ? String(sha256).toLowerCase() : null;
+  const now = nowSec();
+  if (existing) {
+    // A re-upload of the same key must invalidate any earlier verification.
+    await db.prepare(
+      `UPDATE deliverables SET size = ?, content_type = COALESCE(?, content_type), sha256 = ?,
+         verify_status = 'unverified', verified_at = NULL, verify_detail = NULL, updated_at = ?
+       WHERE id = ?`
+    ).bind(Number(size) || null, content_type || null, digest, now, existing.id).run();
+    return { created: false, id: existing.id };
+  }
   const id = uid("dlv");
   const type = artifactTypeFromKey(key, filename);
-  const now = nowSec();
   const qaStatus = qaStatusOf(qa);
   await db.prepare(
     `INSERT INTO deliverables (id, studio, job_id, output_title, artifact_type, r2_key, filename, content_type, size,
-       owner, assigned_users, status, qa_status, receipt, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+       owner, assigned_users, status, qa_status, receipt, sha256, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   ).bind(
     id, studio, jobId, cleanText(title, 200), type, key, cleanText(filename, 200),
     contentTypeForArtifact(type, content_type), Number(size) || null, "owner",
     JSON.stringify(assigned_users || []), "ready", qaStatus,
     JSON.stringify({ qa: qa || {}, studio, job_id: jobId, artifact_type: type }).slice(0, 4000),
-    now, now,
+    digest, now, now,
   ).run();
   return { created: true, id };
 }
@@ -616,6 +658,7 @@ export async function onArtifactStored(env, key, meta = {}) {
     const result = await registerDeliverable(env.DB, {
       studio, jobId, title: job.topic || job.job_id, key, filename,
       content_type: meta.contentType, size: meta.size, qa: job.qa, assigned_users: assigned,
+      sha256: meta.sha256 || null,
     });
     await dbUpsertStudioJob(env.DB, {
       job_id: jobId, studio, title: job.topic || jobId, topic: job.topic || "",
@@ -793,6 +836,7 @@ async function hydrateDeliverable(db, row) {
     assigned_users: parseAssigned(row.assigned_users),
     receipt: (() => { try { return JSON.parse(row.receipt || "{}"); } catch (_) { return {}; } })(),
     delivery_records: records,
+    verified: row.verify_status === "verified" && Boolean(row.verified_at),
     download_url: `/dashboard/org/deliverables/${encodeURIComponent(row.id)}/file?disposition=inline`,
     file_url: `/dashboard/org/deliverables/${encodeURIComponent(row.id)}/file`,
     note: "Private R2 object. Access requires an authenticated session with the right studio permission.",
@@ -1409,6 +1453,61 @@ export function registerOrgRoutes(app, deps = {}) {
       return new Response(bytes, { status: 200, headers });
     } catch (e) {
       return ctx.json({ error: "deliverable read failed: " + String(e).slice(0, 160) }, 500);
+    }
+  });
+
+  // Read the stored object back and compare its digest with the upload digest
+  // (or the R2 custom metadata written by the signed upload route). A mismatch
+  // is stored as a durable verification failure, never silently accepted.
+  app.post("/dashboard/org/deliverables/:id/verify", async (ctx) => {
+    const actor = actorOf(ctx);
+    if (!ctx.env.DB) return ctx.json({ error: "No DB" }, 500);
+    try {
+      await ensureOrgTables(ctx.env.DB);
+      const id = ctx.req.param("id");
+      const row = await ctx.env.DB.prepare("SELECT * FROM deliverables WHERE id = ?").bind(id).first();
+      if (!row) return ctx.json({ error: "deliverable not found" }, 404);
+      if (!deliverableVisibleToActor(actor, row)) return forbid(ctx, "this deliverable is not visible to you");
+      if (!canDownload(actor, row.studio)) return forbid(ctx, `${studioGrant(row.studio, "download")} permission is required`);
+      if (!ctx.env.FILES || typeof ctx.env.FILES.get !== "function") return ctx.json({ error: "FILES binding not configured" }, 503);
+      const now = nowSec();
+      const saveStatus = async (status, detail, digest) => {
+        await ctx.env.DB.prepare(
+          `UPDATE deliverables SET verify_status = ?, verify_detail = ?, verified_at = ?,
+             sha256 = COALESCE(?, sha256), updated_at = ? WHERE id = ?`
+        ).bind(status, detail, status === "verified" ? now : null, digest || null, now, id).run();
+      };
+      const obj = await ctx.env.FILES.get(row.r2_key);
+      if (!obj) {
+        await saveStatus("missing", "R2 object not found", null);
+        return ctx.json({ ok: false, verified: false, status: "missing", error: "object not found" }, 404);
+      }
+      const bytes = new Uint8Array(await obj.arrayBuffer());
+      const actual = await sha256HexBytes(bytes);
+      const recorded = String(row.sha256 || "").toLowerCase();
+      const metadata = String((obj.customMetadata && obj.customMetadata.sha256) || "").toLowerCase();
+      const expected = recorded || metadata;
+      if (!expected) {
+        await saveStatus("unverifiable", "no upload digest recorded", actual);
+        return ctx.json({ ok: false, verified: false, status: "unverifiable", error: "no upload digest recorded for this object" }, 409);
+      }
+      if (actual !== expected) {
+        const detail = `expected ${expected.slice(0, 16)}… actual ${actual.slice(0, 16)}…`;
+        await saveStatus("mismatch", detail, null);
+        await recordActivity(ctx.env.DB, actor, "deliverable.verify_failed", "deliverable", id, {
+          job_id: row.job_id, studio: row.studio, filename: row.filename, expected, actual,
+        });
+        const fresh = await ctx.env.DB.prepare("SELECT * FROM deliverables WHERE id = ?").bind(id).first();
+        return ctx.json({ ok: false, verified: false, status: "mismatch", expected_sha256: expected, actual_sha256: actual, deliverable: await hydrateDeliverable(ctx.env.DB, fresh) }, 409);
+      }
+      await saveStatus("verified", null, actual);
+      await recordActivity(ctx.env.DB, actor, "deliverable.verified", "deliverable", id, {
+        job_id: row.job_id, studio: row.studio, filename: row.filename, sha256: actual, bytes: bytes.byteLength,
+      });
+      const fresh = await ctx.env.DB.prepare("SELECT * FROM deliverables WHERE id = ?").bind(id).first();
+      return ctx.json({ ok: true, verified: true, status: "verified", sha256: actual, bytes: bytes.byteLength, deliverable: await hydrateDeliverable(ctx.env.DB, fresh) }, 200, { "cache-control": "no-store" });
+    } catch (e) {
+      return ctx.json({ error: "deliverable verification failed: " + String(e).slice(0, 160) }, 500);
     }
   });
 

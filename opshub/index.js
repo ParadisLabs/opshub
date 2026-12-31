@@ -1774,10 +1774,10 @@ var Hono3 = class extends Hono {
 var app = new Hono3();
 var VERSION = "3.0.0";
 var REPOS = [
-  { name: "faceless-studio", event: "opshub.produce" },
-  { name: "faceless-turkce-studio", event: "opshub.produce" },
+  { name: "trendscope-studio", event: "opshub.produce" },
+  { name: "turkish-true-crime-studio", event: "opshub.produce" },
   { name: "deep-history-studio", event: "opshub.produce" },
-  { name: "business-flip-", event: "opshub.produce" },
+  { name: "flip-broker", event: "opshub.produce" },
   { name: "icc-engine", event: "icc.run" }
 ];
 var REPO_NAMES = REPOS.map((r) => r.name);
@@ -3479,7 +3479,7 @@ app.get("/settings", async (ctx) => {
 app.post("/debug-dispatch", async (ctx) => {
   try {
     const body = await ctx.req.json();
-    const repo = body.repo || "faceless-studio";
+    const repo = body.repo || "trendscope-studio";
     const token = ctx.env.HUB_GITHUB_TOKEN;
     if (!token) return ctx.json({ error: "HUB_GITHUB_TOKEN not set" }, 500);
     const success = await dispatchGitHub(token, repo, "opshub.produce", body.client_payload);

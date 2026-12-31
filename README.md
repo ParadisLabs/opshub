@@ -32,11 +32,11 @@ OpsHub monitors the current ParadisLabs project repositories:
 
 | Project | Role | Authority boundary |
 |---|---|---|
-| [TrendScope / English Studio](https://github.com/ParadisLabs/faceless-studio) | Trends and general-interest video production | Synthetic QA by default; real production remains explicitly gated |
-| [Turkish Studio](https://github.com/ParadisLabs/faceless-turkce-studio) | Turkish true-crime/documentary pipeline | Evidence-led research and synthetic QA; live production gated |
+| [TrendScope / English Studio](https://github.com/ParadisLabs/trendscope-studio) | Trends and general-interest video production | Synthetic QA by default; real production remains explicitly gated |
+| [Turkish Studio](https://github.com/ParadisLabs/turkish-true-crime-studio) | Turkish true-crime/documentary pipeline | Evidence-led research and synthetic QA; live production gated |
 | [Deep History](https://github.com/ParadisLabs/deep-history-studio) | Historical storytelling with native stick-figure rendering | Synthetic-only smoke tests; editorial and source checks remain separate |
 | [ICC Engine](https://github.com/ParadisLabs/icc-engine) | Market-data research, alerts, shadow and paper experiments | No live orders; cTrader adapter is demo/read-only and order methods fail closed |
-| [Business Flip](https://github.com/ParadisLabs/business-flip-) | Deal research and deal-state tracking | No purchases, seller messages or reposts; Apify discovery stays off unless explicitly budget-approved |
+| [Business Flip](https://github.com/ParadisLabs/flip-broker) | Deal research and deal-state tracking | No purchases, seller messages or reposts; Apify discovery stays off unless explicitly budget-approved |
 | [Rwanda Crypto Access](https://github.com/ParadisLabs/rwanda-crypto-access-platform) | RWF/mobile-money and wallet access prototype | Simulation-only; no real money or on-chain transactions |
 
 The five repositories listed in `.gitmodules` are pinned as submodules. After cloning, run:

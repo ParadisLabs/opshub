@@ -140,7 +140,7 @@ the three Telegram auth names is missing.
 
 ## 6. Wire the studios
 
-In each of `faceless-studio` (trendscope), `faceless-turkce-studio` (true-crime),
+In each of `trendscope-studio` (trendscope), `turkish-true-crime-studio` (true-crime),
 `deep-history-studio` (deep-history) set repo secrets `HUB_URL` and
 `HUB_WEBHOOK_SECRET`, and confirm the workflow has:
 

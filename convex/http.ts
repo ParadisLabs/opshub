@@ -5,8 +5,8 @@ import { internal } from "./_generated/api";
 const http = httpRouter();
 
 const STUDIO_KEYS = new Set([
-  "faceless-studio",
-  "faceless-turkce-studio",
+  "trendscope-studio",
+  "turkish-true-crime-studio",
   "deep-history-studio",
 ]);
 

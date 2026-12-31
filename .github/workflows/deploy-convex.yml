@@ -32,6 +32,19 @@ jobs:
           test -n "$CONVEX_DEPLOY_KEY" || { echo "::error::CONVEX_DEPLOY_KEY is not configured."; exit 1; }
       - name: Install Convex CLI
         run: npm install --no-audit --no-fund
+      - name: Validate Convex deploy key before mutating secrets
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$CONVEX_DEPLOY_KEY" || { echo "::error::CONVEX_DEPLOY_KEY is not configured."; exit 1; }
+          # Read-only probe. If the key is old/revoked this fails BEFORE any
+          # Convex or Worker secret is overwritten, so cron auth cannot desync.
+          if ! npx convex env list >/dev/null 2>&1; then
+            echo "::error::CONVEX_DEPLOY_KEY is invalid or expired. Create a new Production deployment key in the Convex dashboard (Settings -> Deploy Keys), replace the CONVEX_DEPLOY_KEY GitHub secret, and re-run. No Worker or Convex secrets were changed."
+            exit 1
+          fi
+          echo "Convex deploy key validated read-only; no secrets changed yet."
       - name: Generate and synchronize Worker cron authentication
         working-directory: .
         env:
@@ -45,10 +58,12 @@ jobs:
           test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN is not configured."; exit 1; }
           [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]] || { echo "::error::CLOUDFLARE_ACCOUNT_ID is missing or invalid."; exit 1; }
           cron_secret="$(openssl rand -hex 32)"
-          printf '%s' "$HUB_URL" | (cd opshub && npx wrangler@4 secret put HUB_URL --config wrangler.jsonc)
-          printf '%s' "$cron_secret" | (cd opshub && npx wrangler@4 secret put HUB_CRON_SECRET --config wrangler.jsonc)
+          # Update Convex first, then the Worker. A failure between the two
+          # leaves the previous Worker value rather than a half-rotated pair.
           npx convex env set HUB_URL "$HUB_URL"
           npx convex env set HUB_CRON_SECRET "$cron_secret"
+          printf '%s' "$HUB_URL" | (cd opshub && npx wrangler@4 secret put HUB_URL --config wrangler.jsonc)
+          printf '%s' "$cron_secret" | (cd opshub && npx wrangler@4 secret put HUB_CRON_SECRET --config wrangler.jsonc)
       - name: Deploy Convex functions
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
@@ -74,3 +89,18 @@ jobs:
               console.log("OpsHub Worker and Convex cron authentication are synchronized");
             });
           '
+      - name: Alert Telegram on Convex deployment failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
+            echo "Telegram secrets not configured; skipping failure alert"
+            exit 0
+          fi
+          text="OpsHub Convex deployment failed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          curl --silent --show-error --fail --max-time 15 \
+            -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${text}" >/dev/null
