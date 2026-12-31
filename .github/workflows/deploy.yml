@@ -25,6 +25,8 @@ jobs:
       - name: Run OpsHub worker regression suite
         working-directory: opshub
         run: npm ci && npm test
+      - name: Check canonical repository registry
+        run: npm run check:repo-registry --prefix opshub
       - name: Check Cloudflare provisioning script syntax
         run: node --check opshub/scripts/provision-cloudflare.mjs
 

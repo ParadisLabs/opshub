@@ -171,6 +171,57 @@ describe("dashboard", () => {
     }
   });
 
+  test("engine health labels stale workflow signals and separates provider/output/approval scope", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    const env = {
+      DB: d1(sqlite), DASHBOARD_PASSWORD: "dashboard-test-password",
+      HUB_GITHUB_TOKEN: "test-github-token", GITHUB_OWNER: "ParadisLabs",
+    };
+    const headers = { authorization: "Basic b3BlcmF0b3I6ZGFzaGJvYXJkLXRlc3QtcGFzc3dvcmQ=" };
+    const previousFetch = globalThis.fetch;
+    const nowIso = new Date().toISOString();
+    const oldIso = new Date(Date.now() - 72 * 3600 * 1000).toISOString();
+    try {
+      globalThis.fetch = async (url) => {
+        const target = String(url);
+        if (target.includes("/orgs/ParadisLabs/repos")) {
+          return new Response(JSON.stringify([{ name: "trendscope-studio" }, { name: "turkish-true-crime-studio" }]), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (target.includes("/repos/ParadisLabs/trendscope-studio/actions/runs")) {
+          return new Response(JSON.stringify({ workflow_runs: [{ name: "Phase 3", status: "completed", conclusion: "success", id: 1, event: "push", head_branch: "main", updated_at: nowIso, html_url: "https://github.com/ParadisLabs/trendscope-studio/actions/runs/1" }] }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (target.includes("/repos/ParadisLabs/turkish-true-crime-studio/actions/runs")) {
+          return new Response(JSON.stringify({ workflow_runs: [{ name: "Phase 3", status: "completed", conclusion: "success", id: 2, event: "push", head_branch: "main", updated_at: oldIso, html_url: "https://github.com/ParadisLabs/turkish-true-crime-studio/actions/runs/2" }] }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (target.includes("/actions/runs?per_page=1")) {
+          return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        throw new Error("unexpected network target: " + target);
+      };
+      const res = await app.request("/dashboard/data", { headers }, env);
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      const fresh = data.engines.find((e) => e.repo === "trendscope-studio");
+      const stale = data.engines.find((e) => e.repo === "turkish-true-crime-studio");
+      assert.equal(fresh.signal_kind, "github_workflow");
+      assert.equal(fresh.workflow_stale, false);
+      assert.equal(fresh.state, "completed");
+      assert.equal(fresh.result, "success");
+      assert.equal(fresh.provider_health, "unverified");
+      assert.equal(fresh.output_health, "see_productions");
+      assert.equal(fresh.approval_health, "see_productions");
+      assert.equal(stale.signal_kind, "github_workflow");
+      assert.equal(stale.workflow_stale, true);
+      assert.equal(stale.workflow_result, "success");
+      assert.equal(stale.state, "unknown");
+      assert.equal(stale.result, "stale", "a 72-hour-old success must not be shown as current");
+      assert.ok(stale.workflow_age_s >= 71 * 3600);
+      assert.equal(data.engines_stale_after_s, 48 * 3600);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
   test("publish request queue is approval-gated, idempotent and never uploads", async () => {
     const sqlite = new DatabaseSync(":memory:");
     const db = d1(sqlite);

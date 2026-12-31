@@ -3835,19 +3835,43 @@ async function buildDashboardSnapshot(ctx) {
     const statusRows = engineSignal && Array.isArray(engineSignal.rows) && engineSignal.rows.length
       ? engineSignal.rows
       : REPO_NAMES.map((repo) => ({ repo, wf: "—", state: "unknown", result: "unknown", at: null, url: null }));
-    const engines = statusRows.map((run) => ({
-      repo: run.repo,
-      workflow: run.wf || "—",
-      state: run.state || "unknown",
-      result: run.result || "unknown",
-      run_id: run.run_id || null,
-      controls_enabled: run.controls_enabled === true,
-      event: run.event || "",
-      branch: run.branch || "",
-      updated_at: run.at || null,
-      url: run.url || null,
-      last_activity: lastActivity.get(run.repo) || lastActivity.get(activityAliases[run.repo] || "") || null,
-    }));
+    const snapshotNow = nowSec();
+    const workflowStaleAfterS = 48 * 3600;
+    const engines = statusRows.map((run) => {
+      const workflowState = run.state || "unknown";
+      const workflowResult = run.result || "unknown";
+      const parsed = run.at ? Date.parse(run.at) : NaN;
+      const workflowAgeS = Number.isFinite(parsed) ? Math.max(0, snapshotNow - Math.floor(parsed / 1000)) : null;
+      const active = ["in_progress", "queued", "waiting", "requested", "pending"].includes(workflowState);
+      const missing = workflowAgeS === null;
+      const telemetryError = workflowState === "error";
+      const workflowStale = !active && (missing || workflowAgeS > workflowStaleAfterS);
+      return {
+        repo: run.repo,
+        workflow: run.wf || "—",
+        // Legacy state/result fields stay for existing clients, but a stale or
+        // missing workflow signal is never presented as a current success.
+        state: telemetryError ? workflowState : (workflowStale ? "unknown" : workflowState),
+        result: telemetryError ? workflowResult : (missing ? "unknown" : (workflowStale ? "stale" : workflowResult)),
+        run_id: run.run_id || null,
+        controls_enabled: run.controls_enabled === true,
+        event: run.event || "",
+        branch: run.branch || "",
+        updated_at: run.at || null,
+        url: run.url || null,
+        last_activity: lastActivity.get(run.repo) || lastActivity.get(activityAliases[run.repo] || "") || null,
+        signal_kind: "github_workflow",
+        workflow_state: workflowState,
+        workflow_result: workflowResult,
+        workflow_age_s: workflowAgeS,
+        workflow_stale: workflowStale,
+        provider_health: "unverified",
+        output_health: "see_productions",
+        delivery_health: "see_deliverables",
+        approval_health: "see_productions",
+        health_note: "GitHub workflow signal only; provider, output, delivery and approval health are tracked separately.",
+      };
+    });
     const snapshot = {
       generated_at: nowSec(),
       location: { place: (settings && settings.place) || "Cyprus", timezone: (settings && settings.tz) || "Europe/Nicosia", lat: (settings && settings.lat) || 35.17, lon: (settings && settings.lon) || 33.36 },
@@ -3856,6 +3880,7 @@ async function buildDashboardSnapshot(ctx) {
       engines_source: (engineSignal && engineSignal.source) || "unknown",
       engines_age_s: (engineSignal && engineSignal.age_s) || null,
       engines_degraded: (engineSignal && engineSignal.degraded) === true,
+      engines_stale_after_s: workflowStaleAfterS,
       engines,
       tasks: {
         ...counts,
@@ -6603,6 +6628,7 @@ registerProductionRoutes(app, {
   verifySignature,
   dispatchGitHub,
   projectBlock: dispatchBlockedByProject,
+  globalStop: globalStopEnabled,
   HTTP_UNAVAILABLE,
   checkSignedWrite,
   takeLimit,

@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "organization": "ParadisLabs",
+  "repositories": [
+    {
+      "name": "opshub",
+      "role": "control_plane",
+      "dispatchable": false,
+      "legacy_aliases": []
+    },
+    {
+      "name": "trendscope-studio",
+      "role": "studio",
+      "studio": "trendscope",
+      "dispatchable": true,
+      "submodule_path": "faceless-studio",
+      "legacy_aliases": ["faceless-studio"]
+    },
+    {
+      "name": "turkish-true-crime-studio",
+      "role": "studio",
+      "studio": "true-crime",
+      "dispatchable": true,
+      "submodule_path": "faceless-turkce-studio",
+      "legacy_aliases": ["faceless-turkce-studio"]
+    },
+    {
+      "name": "deep-history-studio",
+      "role": "studio",
+      "studio": "deep-history",
+      "dispatchable": true,
+      "submodule_path": "deep-history-studio",
+      "legacy_aliases": []
+    },
+    {
+      "name": "icc-engine",
+      "role": "engine",
+      "dispatchable": true,
+      "submodule_path": "icc-engine",
+      "legacy_aliases": []
+    },
+    {
+      "name": "flip-broker",
+      "role": "engine",
+      "dispatchable": true,
+      "submodule_path": "business-flip-",
+      "legacy_aliases": ["business-flip-"]
+    },
+    {
+      "name": "rwanda-crypto-access-platform",
+      "role": "monitored_project",
+      "dispatchable": false,
+      "legacy_aliases": []
+    }
+  ]
+}

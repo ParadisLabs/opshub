@@ -61,7 +61,7 @@ export function registerFileRoutes(app, deps) {
       // Register production artifacts (jobs/<job_id>/<kind>/<file>) in the
       // shared deliverable table. A registration failure never fails upload.
       if (typeof onStored === "function") {
-        try { await onStored(ctx, key, { contentType, size: bytes.byteLength }); } catch (_) { /* best effort */ }
+        try { await onStored(ctx, key, { contentType, size: bytes.byteLength, sha256: auth.bodyHash }); } catch (_) { /* best effort */ }
       }
       return json({ stored: true, path: key, sha256: auth.bodyHash, size: bytes.byteLength });
     } catch (e) {

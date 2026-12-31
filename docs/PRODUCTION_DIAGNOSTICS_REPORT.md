@@ -425,9 +425,9 @@ PR #134 (`9b4e5e1`) contain this work.
 |---|---|---|---|---|
 | 1 | opshub | `opshub/` | Cloudflare Worker hub: dashboard, Telegram webhook, D1/R2, engines, org ops | VERIFIED |
 | 2 | icc-engine | `icc-engine/` | ICC shadow/paper signal engine; market data, risk, Telegram outbound | VERIFIED |
-| 3 | business-flip- | `business-flip-/` | Flip broker discovery, deal state, comps | VERIFIED |
-| 4 | faceless-studio | `faceless-studio/` | TrendScope studio production pipeline | VERIFIED |
-| 5 | faceless-turkce-studio | `faceless-turkce-studio/` | Turkish True Crime studio pipeline | VERIFIED |
+| 3 | flip-broker | `business-flip-/` | Flip broker discovery, deal state, comps | VERIFIED |
+| 4 | trendscope-studio | `faceless-studio/` | TrendScope studio production pipeline | VERIFIED |
+| 5 | turkish-true-crime-studio | `faceless-turkce-studio/` | Turkish True Crime studio pipeline | VERIFIED |
 | 6 | deep-history-studio | `deep-history-studio/` | Deep History studio pipeline | VERIFIED |
 | 7 | rwanda-crypto-access-platform | `/tmp/rwanda` (cloned) | Simulation-only crypto access platform | VERIFIED |
 

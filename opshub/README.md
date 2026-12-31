@@ -1,6 +1,6 @@
 # OpsHub v2 — Telegram-first hub for the fleet
 
-**OpsHub** is the central hub that coordinates your five repos: `icc-engine`, `faceless-studio`, `faceless-turkce-studio`, `deep-history-studio`, and `business-flip-`.
+**OpsHub** is the central hub that coordinates your five dispatchable repos: `icc-engine`, `trendscope-studio`, `turkish-true-crime-studio`, `deep-history-studio`, and `flip-broker`. The canonical repository list lives in `config/repositories.json`.
 
 ## Philosophy: Telegram-first, web-API second
 
@@ -11,7 +11,7 @@ The primary human interface is **Telegram**. The web API (`/ingest`, `/emit`, et
 - **Idempotent delivery**: every event is deduped by `repo + event + signature/timestamp` hash. Duplicate deliveries are silently skipped.
 - **Delete is final**: clicking `[⏹ Stop repeating]` or calling `/delete <id>` flips a reminder's status to `cancelled`. Sweeps skip cancelled rows. A cancelled reminder can **never** resurrect itself.
 - **Repeating reminders advance in place**: the sweep cron advances a repeating reminder's state rather than recreating it. This is the structural fix for the "keeps repeating" bug.
-- **Webhook-based Telegram bot**: uses `setWebhook`, never polls `getUpdates`. This avoids colliding with your three existing `getUpdates` listeners in `faceless-studio`, `faceless-turkce-studio`, and `icc-engine`.
+- **Webhook-based Telegram bot**: uses `setWebhook`, never polls `getUpdates`. This avoids colliding with your three existing `getUpdates` listeners in `trendscope-studio`, `turkish-true-crime-studio`, and `icc-engine`.
 
 ## Quick start
 
@@ -24,7 +24,7 @@ wrangler deploy
 
 ### 2. Set secrets in all 5 repos
 
-Add these **GitHub Actions secrets** to each repo (icc-engine, faceless-studio, faceless-turkce-studio, deep-history-studio, business-flip-):
+Add these **GitHub Actions secrets** to each repo (icc-engine, trendscope-studio, turkish-true-crime-studio, deep-history-studio, flip-broker):
 
 | Secret name | Value |
 |---|---|

@@ -13,6 +13,7 @@
     "test:audit": "node test/audit.test.mjs",
     "test:all": "node --test test/*.test.mjs",
     "preflight": "node scripts/preflight.mjs",
+    "check:repo-registry": "node scripts/check-repo-registry.mjs",
     "deploy:worker": "node scripts/deploy-worker.mjs",
     "deploy:worker:dry": "node scripts/deploy-worker.mjs --dry-run",
     "provision:r2": "node scripts/provision-r2.mjs"

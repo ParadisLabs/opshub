@@ -20,7 +20,7 @@ export const STUDIOS = [
   {
     key: "turkce",
     brand: "true_crime",
-    repo: "ParadisLabs/faceless-turkce-studio",
+    repo: "ParadisLabs/turkish-true-crime-studio",
     label: "True Crime (Turkish)",
     language: "tr",
     maxEpisodes: 8,
@@ -28,7 +28,7 @@ export const STUDIOS = [
   {
     key: "english",
     brand: "trendscope",
-    repo: "ParadisLabs/faceless-studio",
+    repo: "ParadisLabs/trendscope-studio",
     label: "TrendScope (English)",
     language: "en",
     maxEpisodes: 8,

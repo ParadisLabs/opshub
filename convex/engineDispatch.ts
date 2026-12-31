@@ -9,7 +9,7 @@ const ENGINES = {
     label: "ICC Free Engine",
   },
   flip: {
-    repo: "ParadisLabs/business-flip-",
+    repo: "ParadisLabs/flip-broker",
     eventType: "opshub.flip",
     label: "Business Flip",
   },
