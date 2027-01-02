@@ -83,6 +83,8 @@ describe("lifecycle registry", () => {
     assert.equal(jobIsStale({ status: "running", updated_at: now - 60 }, now), false);
     assert.equal(jobIsStale({ status: "complete", updated_at: now - STALE_AFTER_S - 1 }, now), false);
     assert.equal(jobIsStale({ status: "running", updated_at: 0 }, now), false);
+    assert.equal(jobIsStale({ status: "awaiting_approval", updated_at: now - STALE_AFTER_S - 1 }, now), false);
+    assert.equal(jobIsStale({ status: "quality_review", updated_at: now - STALE_AFTER_S - 1 }, now), false);
   });
 
   test("buildLifecycle separates stale rows from active work", () => {
@@ -249,6 +251,23 @@ describe("lifecycle routes", () => {
     }, env);
     assert.equal(res.status, 200);
     assert.equal((await res.json()).recovered, 0);
+  });
+
+  test("recover never fails a completed production waiting for approval", async () => {
+    const { sqlite, env } = await freshEnv();
+    const now = Math.floor(Date.now() / 1000);
+    sqlite.prepare("INSERT INTO productions (job_id, studio, topic, status, stage, progress, detail, output, qa, approved_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("ep-awaiting", "deep-history", "old episode", "awaiting_approval", "approval", 100, "qa pass", "run", "{\"verdict\":\"pass\"}", null, now - 40000, now - 40000);
+    const view = await (await app.request("/dashboard/lifecycle", { headers: { authorization: AUTH } }, env)).json();
+    const studio = view.projects.find((p) => p.id === "deep-history-studio");
+    assert.equal(studio.active_jobs, 1);
+    assert.deepEqual(studio.stale_jobs, []);
+    const recovered = await app.request("/dashboard/lifecycle/deep-history-studio/recover", {
+      method: "POST", headers: { authorization: AUTH },
+    }, env);
+    assert.equal(recovered.status, 200);
+    assert.equal((await recovered.json()).recovered, 0);
+    assert.equal(sqlite.prepare("SELECT status FROM productions WHERE job_id = 'ep-awaiting'").get().status, "awaiting_approval");
   });
 
   test("dashboard ships lifecycle controls and hides nothing behind page load", async () => {

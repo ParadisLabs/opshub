@@ -94,13 +94,14 @@ export const STUDIO_PROJECT = {
   "deep-history": "deep-history-studio",
 };
 
-// Statuses that claim work is still in flight. `awaiting_approval` is included
-// because an approval request that never returns is exactly the silent stall
-// this module exists to surface.
+// Statuses that claim work is still in flight. `awaiting_approval` and
+// `quality_review` are completed renders waiting for an operator decision, so
+// they count as active work but are never closed as stale by recovery.
 export const ACTIVE_JOB_STATUSES = new Set([
   "dispatched", "accepted", "running", "queued", "in_progress",
   "quality_review", "awaiting_approval",
 ]);
+const APPROVAL_JOB_STATUSES = new Set(["quality_review", "awaiting_approval"]);
 
 // Four hours without a status update is not a healthy render.
 export const STALE_AFTER_S = 4 * 60 * 60;
@@ -150,6 +151,8 @@ export function isActiveStatus(status) {
 
 export function jobIsStale(job, nowS = Math.floor(Date.now() / 1000), staleAfterS = STALE_AFTER_S) {
   if (!job || !isActiveStatus(job.status)) return false;
+  // A finished render waiting for editorial approval is not abandoned work.
+  if (APPROVAL_JOB_STATUSES.has(String(job.status || "").toLowerCase())) return false;
   const updated = Number(job.updated_at) || 0;
   if (!updated) return false;
   return nowS - updated > staleAfterS;
